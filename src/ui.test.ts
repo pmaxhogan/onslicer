@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { AuthSettings, Doc, SlicerState } from "./types";
+import type { AuthSettings, Doc, Element, SlicerState } from "./types";
 import {
   listWord,
   autoSavedSummary,
   authConfigured,
   buildAuthInput,
+  countTabs,
   elementTypeLabel,
   esc,
   exportKey,
@@ -17,6 +18,7 @@ import {
   selectedSlicer,
   slicerName,
   slicerOptionLabel,
+  tabLayout,
   type AuthForm,
 } from "./ui";
 
@@ -189,5 +191,74 @@ describe("exportKey", () => {
   it("matches the Rust export_key format", () => {
     expect(exportKey("d", "e", null)).toBe("d/e/");
     expect(exportKey("d", "e", "JHD")).toBe("d/e/JHD");
+  });
+});
+
+const tab = (id: string): Element => ({
+  id,
+  name: id,
+  elementType: "PARTSTUDIO",
+  dataType: null,
+  microversionId: null,
+  printable: true,
+  thumbHref: null,
+});
+
+describe("tabLayout", () => {
+  const a = tab("a");
+  const b = tab("b");
+  const c = tab("c");
+
+  it("lists tabs flat without a tree", () => {
+    expect(tabLayout([a, b], null)).toEqual([
+      { kind: "tab", el: a },
+      { kind: "tab", el: b },
+    ]);
+  });
+
+  it("follows the tree's order and nesting", () => {
+    const layout = tabLayout(
+      [a, b, c],
+      [
+        { kind: "tab", id: "c" },
+        {
+          kind: "folder",
+          id: "f",
+          name: "Brackets",
+          children: [
+            { kind: "tab", id: "a" },
+            { kind: "folder", id: "g", name: "Inner", children: [{ kind: "tab", id: "b" }] },
+          ],
+        },
+      ],
+    );
+    expect(layout).toEqual([
+      { kind: "tab", el: c },
+      {
+        kind: "folder",
+        id: "f",
+        name: "Brackets",
+        children: [
+          { kind: "tab", el: a },
+          { kind: "folder", id: "g", name: "Inner", children: [{ kind: "tab", el: b }] },
+        ],
+      },
+    ]);
+    expect(countTabs(layout)).toBe(3);
+  });
+
+  it("skips hidden tabs, drops empty folders and appends tabs the tree misses", () => {
+    expect(
+      tabLayout(
+        [a, b],
+        [
+          { kind: "folder", id: "f", name: "Plates", children: [{ kind: "tab", id: "hidden" }] },
+          { kind: "tab", id: "b" },
+        ],
+      ),
+    ).toEqual([
+      { kind: "tab", el: b },
+      { kind: "tab", el: a },
+    ]);
   });
 });

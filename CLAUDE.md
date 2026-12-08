@@ -37,6 +37,9 @@ Tauri 2 desktop app (Windows, NSIS): browse Onshape documents, export STL, open 
 - `GET /assemblies/...` leaves composite-part instances out unless `includeNonSolids=true`.
   Assembly instances (`get_asm_items`) export through the part studio STL endpoint with the
   instance's `configuration`, and are cached in `cache/parts/` like part lists.
+- Tab folders (Onshape's tab-manager sidebar) come only from `GET /documents/d/{did}/w/{wid}/contents`
+  (`folders` tree, fetched next to `/elements`); `/elements` has no folder info. BOM tabs are not in
+  that tree.
 - No settings or cache migration code: change the stored shape and move existing data by hand.
 - Secrets: never in `settings.json`; keyring service `com.pmaxhogan.onslicer`, long values
   chunked (see `auth.rs`).

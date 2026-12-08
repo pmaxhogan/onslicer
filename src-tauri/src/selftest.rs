@@ -9,7 +9,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
 use crate::data;
-use crate::model::{export_key, Doc, Element, ExportTarget, Part, Refresh};
+use crate::model::{export_key, Doc, Element, ExportTarget, Part, Refresh, TabNode};
 use crate::onshape::Onshape;
 use crate::settings;
 
@@ -100,7 +100,12 @@ async fn steps(app: &AppHandle, out: &mut Vec<Step>) -> Result<(), String> {
         .data
         .items
         .iter()
-        .find(|d| d.name == "button holders")
+        .find(|d| {
+            // ONSLICER_SELFTEST_DOC picks another document by id or name.
+            let want = std::env::var("ONSLICER_SELFTEST_DOC");
+            let want = want.as_deref().unwrap_or("button holders");
+            d.id == want || d.name == want
+        })
         .or(docs.data.items.first())
         .cloned()
         .ok_or("no documents")?;
@@ -126,6 +131,14 @@ async fn steps(app: &AppHandle, out: &mut Vec<Step>) -> Result<(), String> {
             .map(|e| format!("{}:{}", e.name, e.element_type))
             .collect::<Vec<_>>()
             .join(", "),
+    );
+    step(
+        "folders",
+        els.data.tree.is_some(),
+        match &els.data.tree {
+            Some(tree) => describe_tree(tree, &els.data.items),
+            None => "folder fetch failed".into(),
+        },
     );
     step(
         "no-3mf-blobs",
@@ -457,4 +470,22 @@ fn stl_size(bytes: &[u8]) -> Option<[f32; 3]> {
         }
     }
     Some([hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]])
+}
+
+/// "a, Brackets[b, c]": tab and folder names in sidebar order (the id of a
+/// tab that is not listed).
+fn describe_tree(nodes: &[TabNode], items: &[Element]) -> String {
+    nodes
+        .iter()
+        .map(|n| match n {
+            TabNode::Tab { id } => items
+                .iter()
+                .find(|e| &e.id == id)
+                .map_or_else(|| id.clone(), |e| e.name.clone()),
+            TabNode::Folder { name, children, .. } => {
+                format!("{name}[{}]", describe_tree(children, items))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }

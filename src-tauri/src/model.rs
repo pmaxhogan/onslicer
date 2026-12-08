@@ -126,6 +126,60 @@ pub struct ElementsCache {
     #[serde(default)]
     pub with_thumbs: bool,
     pub items: Vec<Element>,
+    /// The tab folders, as Onshape's tab manager shows them: top-level
+    /// nodes in sidebar order. `None` when the folder fetch failed.
+    #[serde(default)]
+    pub tree: Option<Vec<TabNode>>,
+    /// The folder tree was fetched (successfully or not). A list cached
+    /// before folders existed lacks it and is refetched once.
+    #[serde(default)]
+    pub with_folders: bool,
+}
+
+/// One node of a document's tab tree: a folder or a reference to an element.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum TabNode {
+    Folder {
+        id: String,
+        name: String,
+        children: Vec<TabNode>,
+    },
+    Tab {
+        id: String,
+    },
+}
+
+/// A group of the `folders` tree of GET /documents/.../contents
+/// (`BTElementGroup-1458`), or an element reference inside one
+/// (`BTDocumentElementReference-2484`, which has `elementId`).
+#[derive(Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RawTabGroup {
+    pub group_name: Option<String>,
+    pub node_id: Option<String>,
+    pub element_id: Option<String>,
+    pub groups: Vec<RawTabGroup>,
+}
+
+/// The top-level nodes under the root group of a contents response.
+pub fn tab_tree(root: RawTabGroup) -> Vec<TabNode> {
+    root.groups.into_iter().filter_map(tab_node).collect()
+}
+
+fn tab_node(g: RawTabGroup) -> Option<TabNode> {
+    if let Some(id) = g.element_id {
+        return Some(TabNode::Tab { id });
+    }
+    let name = g.group_name?;
+    Some(TabNode::Folder {
+        id: g.node_id.unwrap_or_default(),
+        name,
+        children: tab_tree(RawTabGroup {
+            groups: g.groups,
+            ..Default::default()
+        }),
+    })
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -307,7 +361,7 @@ pub fn blob_ext(data_type: Option<&str>, name: &str) -> &'static str {
 /// current modifiedAt is `doc_modified_at`. A list without a recorded
 /// docModifiedAt, or fetched without thumbnails, is stale.
 pub fn elements_stale(old: &ElementsCache, doc_modified_at: Option<&str>) -> bool {
-    if !old.with_thumbs {
+    if !old.with_thumbs || !old.with_folders {
         return true;
     }
     match doc_modified_at {
@@ -763,7 +817,57 @@ mod tests {
             doc_modified_at: doc_modified_at.map(Into::into),
             with_thumbs: true,
             items: vec![],
+            tree: None,
+            with_folders: true,
         }
+    }
+
+    #[test]
+    fn tab_tree_keeps_sidebar_order_and_nesting() {
+        let raw: RawTabGroup = serde_json::from_str(
+            r#"{"btType":"BTElementGroup-1458","groupName":"","nodeId":"root","groups":[
+                {"btType":"BTDocumentElementReference-2484","nodeId":"n1","elementId":"e1"},
+                {"btType":"BTElementGroup-1458","groupName":"Brackets","nodeId":"f1","groups":[
+                    {"btType":"BTDocumentElementReference-2484","nodeId":"n2","elementId":"e2"},
+                    {"btType":"BTElementGroup-1458","groupName":"Old","nodeId":"f2","groups":[]}
+                ]},
+                {"btType":"BTDocumentElementReference-2484","nodeId":"n3","elementId":"e3"}
+            ]}"#,
+        )
+        .unwrap();
+        let tab = |id: &str| TabNode::Tab { id: id.into() };
+        assert_eq!(
+            tab_tree(raw),
+            vec![
+                tab("e1"),
+                TabNode::Folder {
+                    id: "f1".into(),
+                    name: "Brackets".into(),
+                    children: vec![
+                        tab("e2"),
+                        TabNode::Folder {
+                            id: "f2".into(),
+                            name: "Old".into(),
+                            children: vec![],
+                        },
+                    ],
+                },
+                tab("e3"),
+            ]
+        );
+    }
+
+    #[test]
+    fn tab_nodes_serialize_with_a_kind_tag() {
+        let json = serde_json::to_string(&TabNode::Tab { id: "e1".into() }).unwrap();
+        assert_eq!(json, r#"{"kind":"tab","id":"e1"}"#);
+    }
+
+    #[test]
+    fn elements_fetched_without_folders_are_stale() {
+        let mut old = cache(Some("2026-01-01T00:00:00Z"));
+        old.with_folders = false;
+        assert!(elements_stale(&old, Some("2026-01-01T00:00:00Z")));
     }
 
     #[test]

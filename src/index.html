@@ -280,6 +280,45 @@
         grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
         gap: 12px;
       }
+      .folder {
+        grid-column: 1 / -1;
+      }
+      .folder > .dgrid {
+        margin: 10px 0 4px 9px;
+        padding-left: 14px;
+        border-left: 2px solid var(--border);
+      }
+      .folder-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        text-align: left;
+        padding: 7px 10px;
+        font-size: 14px;
+      }
+      .folder-head .caret::before {
+        content: "b8";
+        display: inline-block;
+        width: 10px;
+      }
+      .folder.open > .folder-head .caret::before {
+        content: "be";
+      }
+      .folder-head svg {
+        color: var(--muted);
+        flex: none;
+      }
+      .folder-head .fname {
+        flex: 1;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .folder-head .count {
+        color: var(--muted);
+        font-size: 12px;
+      }
       .pgrid {
         display: grid;
         grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));

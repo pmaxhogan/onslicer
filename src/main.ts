@@ -19,6 +19,7 @@ import {
   authConfigured,
   autoSavedSummary,
   buildAuthInput,
+  countTabs,
   elementTypeLabel,
   esc,
   exportKey,
@@ -32,6 +33,8 @@ import {
   selectedSlicer,
   slicerName,
   slicerOptionLabel,
+  tabLayout,
+  type TabLayout,
 } from "./ui";
 
 function $<T extends HTMLElement = HTMLElement>(selector: string): T {
@@ -366,9 +369,23 @@ interface Entry {
   partRows: { p: Part; row: HTMLElement }[];
   expanded: boolean;
   autoExpanded: boolean;
+  // The tab folders this tab is in, outermost first.
+  folders: Folder[];
+}
+
+// A tab folder in the dialog, collapsible like in Onshape's tab manager.
+interface Folder {
+  name: string;
+  row: HTMLElement;
+  head: HTMLButtonElement;
+  body: HTMLElement;
+  // Every tab inside, nested folders included.
+  entries: Entry[];
+  open: boolean;
 }
 
 let dlgEntries: Entry[] = [];
+let dlgFolders: Folder[] = [];
 let dlgNote: HTMLElement | null = null;
 let dlgGen = 0;
 
@@ -421,6 +438,7 @@ async function openDoc(d: Doc, refresh: Refresh = "none"): Promise<void> {
   const gen = ++dlgGen;
   currentDoc = d;
   dlgEntries = [];
+  dlgFolders = [];
   dlgNote = null;
   $("#dlg-title").textContent = d.name;
   resetThumbObserver();
@@ -445,49 +463,7 @@ async function openDoc(d: Doc, refresh: Refresh = "none"): Promise<void> {
     const grid = document.createElement("div");
     grid.className = "dgrid";
     body.appendChild(grid);
-    for (const el of data.items) {
-      const { card, actions } = itemCard(el.name, elementTypeLabel(el));
-      if (!el.printable) card.classList.add("dim");
-      const entry: Entry = {
-        el,
-        row: card,
-        box: null,
-        expandBtn: null,
-        parts: null,
-        partRows: [],
-        expanded: false,
-        autoExpanded: false,
-      };
-      const word = listWord(el.elementType);
-      if (word) {
-        const expand = document.createElement("button");
-        expand.className = "expand";
-        expand.textContent = `\u25b8 ${word}`;
-        expand.title =
-          word === "parts"
-            ? "Show individual parts (1 API call to list them, then cached)"
-            : "Show the assembly's instances, each exportable in its own configuration (about 1 API call to list them, then cached)";
-        expand.onclick = () => void togglePartList(entry);
-        actions.appendChild(expand);
-        entry.expandBtn = expand;
-        entry.box = document.createElement("div");
-        entry.box.className = "parts";
-        entry.box.hidden = true;
-        // The whole card toggles the parts, except clicks on its buttons.
-        card.classList.add("clickable");
-        card.onclick = (ev) => {
-          if (!(ev.target as HTMLElement).closest("button")) void togglePartList(entry);
-        };
-      }
-      const spacer = document.createElement("span");
-      spacer.className = "grow";
-      actions.appendChild(spacer);
-      if (el.printable) addActions(actions, el, null, word ? "Print all" : "Print");
-      lazyThumb(card, () => api.getItemThumb(d, el, null));
-      grid.appendChild(card);
-      if (entry.box) grid.appendChild(entry.box);
-      dlgEntries.push(entry);
-    }
+    renderTabs(d, grid, tabLayout(data.items, data.tree), []);
     dlgNote = document.createElement("div");
     dlgNote.className = "dlg-note";
     dlgNote.hidden = true;
@@ -514,6 +490,79 @@ async function openDoc(d: Doc, refresh: Refresh = "none"): Promise<void> {
     $("#dlg-body").innerHTML = `<div style="padding:20px;color:#e74c3c">${esc(msg)}${gone}</div>`;
   } finally {
     if (gen === dlgGen) updateMeta().catch(() => {});
+  }
+}
+
+const FOLDER_ICON =
+  '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M1.5 3A1.5 1.5 0 0 1 3 1.5h3.4l1.6 1.8H13A1.5 1.5 0 0 1 14.5 4.8v7.7A1.5 1.5 0 0 1 13 14H3a1.5 1.5 0 0 1-1.5-1.5z"/></svg>';
+
+// One dialog grid: tab cards in sidebar order, each folder a collapsible
+// full-width row holding a grid of its own.
+function renderTabs(d: Doc, grid: HTMLElement, nodes: TabLayout[], folders: Folder[]): void {
+  for (const node of nodes) {
+    if (node.kind === "folder") {
+      const row = document.createElement("div");
+      row.className = "folder";
+      const head = document.createElement("button");
+      head.className = "folder-head";
+      const inner = document.createElement("div");
+      inner.className = "dgrid";
+      const f: Folder = { name: node.name, row, head, body: inner, entries: [], open: true };
+      head.innerHTML = `<span class="caret"></span>${FOLDER_ICON}<span class="fname">${esc(node.name)}</span><span class="count">${plural(countTabs(node.children), "tab")}</span>`;
+      head.onclick = () => {
+        f.open = !f.open;
+        applyDlgFilter();
+      };
+      row.append(head, inner);
+      grid.appendChild(row);
+      dlgFolders.push(f);
+      renderTabs(d, inner, node.children, [...folders, f]);
+      continue;
+    }
+    const el = node.el;
+    const { card, actions } = itemCard(el.name, elementTypeLabel(el));
+    if (!el.printable) card.classList.add("dim");
+    const entry: Entry = {
+      el,
+      row: card,
+      box: null,
+      expandBtn: null,
+      parts: null,
+      partRows: [],
+      expanded: false,
+      autoExpanded: false,
+      folders,
+    };
+    const word = listWord(el.elementType);
+    if (word) {
+      const expand = document.createElement("button");
+      expand.className = "expand";
+      expand.textContent = `\u25b8 ${word}`;
+      expand.title =
+        word === "parts"
+          ? "Show individual parts (1 API call to list them, then cached)"
+          : "Show the assembly's instances, each exportable in its own configuration (about 1 API call to list them, then cached)";
+      expand.onclick = () => void togglePartList(entry);
+      actions.appendChild(expand);
+      entry.expandBtn = expand;
+      entry.box = document.createElement("div");
+      entry.box.className = "parts";
+      entry.box.hidden = true;
+      // The whole card toggles the parts, except clicks on its buttons.
+      card.classList.add("clickable");
+      card.onclick = (ev) => {
+        if (!(ev.target as HTMLElement).closest("button")) void togglePartList(entry);
+      };
+    }
+    const spacer = document.createElement("span");
+    spacer.className = "grow";
+    actions.appendChild(spacer);
+    if (el.printable) addActions(actions, el, null, word ? "Print all" : "Print");
+    lazyThumb(card, () => api.getItemThumb(d, el, null));
+    grid.appendChild(card);
+    if (entry.box) grid.appendChild(entry.box);
+    dlgEntries.push(entry);
+    for (const f of folders) f.entries.push(entry);
   }
 }
 
@@ -583,7 +632,8 @@ function applyDlgFilter(fromInput = false): void {
   let shown = 0;
   const unsearched: Entry[] = [];
   for (const e of dlgEntries) {
-    const nameHit = !q || hit(e.el.name);
+    // A folder that matches by name shows all its tabs.
+    const nameHit = !q || hit(e.el.name) || e.folders.some((f) => hit(f.name));
     // Only match part names when the query misses the studio name; a studio
     // that matches by name shows all its parts.
     const partOnly = Boolean(q) && !nameHit && Boolean(e.parts?.some((p) => hit(p.name)));
@@ -597,6 +647,14 @@ function applyDlgFilter(fromInput = false): void {
     e.row.classList.toggle("open", open);
     e.expandBtn.textContent = `${open ? "\u25be" : "\u25b8"} ${listWord(e.el.elementType) ?? ""}`;
     for (const { p, row } of e.partRows) row.hidden = partOnly && !hit(p.name);
+  }
+  // A folder without a matching tab hides; while filtering, the others open
+  // so their matches show.
+  for (const f of dlgFolders) {
+    f.row.hidden = !f.entries.some((e) => !e.row.hidden);
+    const open = f.open || Boolean(q);
+    f.body.hidden = !open;
+    f.row.classList.toggle("open", open);
   }
   const note = dlgNote;
   if (!note) return;

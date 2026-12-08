@@ -58,12 +58,18 @@ export interface DocsResult {
   changed?: number;
 }
 
+// A document's tab folders as Onshape's tab manager shows them, in sidebar order.
+export type TabNode =
+  { kind: "folder"; id: string; name: string; children: TabNode[] } | { kind: "tab"; id: string };
+
 // invoke("get_elements", { doc, refresh })
 export interface ElementsResult {
   fetchedAt: string;
   docModifiedAt: string | null;
   withThumbs: boolean;
   items: Element[];
+  // Null when the folder fetch failed: show the tabs flat.
+  tree?: TabNode[] | null;
   fromCache: boolean;
   staleError?: string;
 }

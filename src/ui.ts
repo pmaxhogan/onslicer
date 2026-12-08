@@ -1,5 +1,14 @@
 // Pure UI helpers (no DOM, no Tauri), unit-tested in ui.test.ts.
-import type { AuthInput, AuthMode, AuthSettings, Doc, Element, Slicer, SlicerState } from "./types";
+import type {
+  AuthInput,
+  AuthMode,
+  AuthSettings,
+  Doc,
+  Element,
+  Slicer,
+  SlicerState,
+  TabNode,
+} from "./types";
 
 export function fmtDate(iso: string | null | undefined): string {
   return iso
@@ -124,4 +133,36 @@ export function slicerName(state: SlicerState | null): string {
 
 export function slicerOptionLabel(s: Slicer): string {
   return s.manual ? `${s.name} (added manually)` : s.name;
+}
+
+export type TabLayout =
+  | { kind: "folder"; id: string; name: string; children: TabLayout[] }
+  | { kind: "tab"; el: Element };
+
+// The dialog's tab layout: the folder tree with its tab ids resolved to the
+// listed elements. Ids not listed (hidden tabs) are skipped, folders left
+// without a tab are dropped, and listed tabs the tree misses go last. Without
+// a tree, the tabs are listed flat.
+export function tabLayout(items: Element[], tree: TabNode[] | null | undefined): TabLayout[] {
+  const byId = new Map(items.map((el) => [el.id, el]));
+  const placed = new Set<string>();
+  const walk = (nodes: TabNode[]): TabLayout[] =>
+    nodes.flatMap((n): TabLayout[] => {
+      if (n.kind === "tab") {
+        const el = byId.get(n.id);
+        if (!el || placed.has(n.id)) return [];
+        placed.add(n.id);
+        return [{ kind: "tab", el }];
+      }
+      const children = walk(n.children);
+      return children.length ? [{ kind: "folder", id: n.id, name: n.name, children }] : [];
+    });
+  const out = walk(tree ?? []);
+  for (const el of items) if (!placed.has(el.id)) out.push({ kind: "tab", el });
+  return out;
+}
+
+// Number of tabs inside a folder, nested folders included.
+export function countTabs(nodes: TabLayout[]): number {
+  return nodes.reduce((n, c) => n + (c.kind === "tab" ? 1 : countTabs(c.children)), 0);
 }

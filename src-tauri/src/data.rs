@@ -311,6 +311,28 @@ async fn fetch_elements(app: &AppHandle, doc: &Doc) -> Result<Vec<Element>, Stri
         .collect())
 }
 
+/// The tab folder tree (1 call). `None` on any failure: folders are only
+/// layout, so the dialog then shows the tabs flat.
+async fn fetch_tab_tree(app: &AppHandle, doc: &Doc) -> Option<Vec<TabNode>> {
+    #[derive(Deserialize)]
+    struct Contents {
+        folders: Option<RawTabGroup>,
+    }
+    let ws = workspace(doc).ok()?;
+    let res = fetch(
+        app,
+        &format!("/api/v6/documents/d/{}/w/{ws}/contents", doc.id),
+        JSON_ACCEPT,
+    )
+    .await
+    .ok()?;
+    if !res.status().is_success() {
+        return None;
+    }
+    let contents: Contents = body_json("contents", res).await.ok()?;
+    Some(tab_tree(contents.folders?))
+}
+
 /// `Refresh::Normal` refetches the element list (1 call) and drops only the
 /// part lists of elements whose microversionId changed (or is unknown);
 /// `Refresh::Full` drops every part list of this doc, as an escape hatch.
@@ -337,7 +359,8 @@ pub async fn get_elements(
             }
         }
     }
-    let items = match fetch_elements(app, doc).await {
+    let (items, tree) = tokio::join!(fetch_elements(app, doc), fetch_tab_tree(app, doc));
+    let items = match items {
         Ok(items) => items,
         // An automatic (staleness-driven) refetch must never hide a usable
         // cache, e.g. offline or with the API allocation exhausted.
@@ -351,6 +374,10 @@ pub async fn get_elements(
         doc_modified_at: doc.modified_at.clone(),
         with_thumbs: true,
         items,
+        // A failed folder fetch keeps the last known folders; tabs they no
+        // longer match are shown outside them.
+        tree: tree.or_else(|| old.as_ref().and_then(|o| o.tree.clone())),
+        with_folders: true,
     };
 
     let mv = |items: &[Element]| -> HashMap<String, Option<String>> {
