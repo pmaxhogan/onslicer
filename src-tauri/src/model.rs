@@ -90,6 +90,11 @@ pub struct ItemSource {
     /// instances of the same part in the assembly, for display; often empty.
     #[serde(default)]
     pub config_label: String,
+    /// The instance's "Reference designator" property (set per instance in
+    /// Onshape's Instance properties dialog), with those of the
+    /// sub-assemblies it sits in: "M1 / smol". Often empty.
+    #[serde(default)]
+    pub designator: String,
 }
 
 /// cache/docs.json
@@ -527,6 +532,8 @@ pub struct AsmInstance {
     #[serde(rename = "type")]
     pub kind: String,
     pub suppressed: bool,
+    /// The "Reference designator" instance property; "" when unset.
+    pub designator: String,
     pub document_id: String,
     pub element_id: String,
     pub part_id: String,
@@ -550,37 +557,55 @@ pub struct AsmPart {
 /// Sub-assemblies nest no deeper than this; deeper is taken for a cycle.
 const MAX_ASM_DEPTH: usize = 16;
 
-/// A part instance found by [`assembly_items`], with its id path and its
-/// display name from the root.
+/// A part instance found by [`assembly_items`], with its id path, its
+/// display name and its reference designators from the root.
 struct FoundInstance<'a> {
     path: String,
     name: String,
+    designator: String,
     inst: &'a AsmInstance,
+}
+
+/// Where `walk_instances` is in the tree: the id path, display name and
+/// reference designators of the sub-assembly instance it walks.
+#[derive(Default)]
+struct WalkAt {
+    path: String,
+    name: String,
+    designator: String,
+}
+
+/// `parent / child`, or whichever of the two is not empty.
+fn join_path(parent: &str, child: &str) -> String {
+    match (parent.is_empty(), child.is_empty()) {
+        (true, _) => child.to_owned(),
+        (_, true) => parent.to_owned(),
+        _ => format!("{parent} / {child}"),
+    }
 }
 
 fn walk_instances<'a>(
     def: &'a AssemblyDef,
     insts: &'a [AsmInstance],
-    path: &str,
-    name: &str,
+    at: &WalkAt,
     depth: usize,
     out: &mut Vec<FoundInstance<'a>>,
 ) {
     for i in insts.iter().filter(|i| !i.suppressed) {
-        let path = if path.is_empty() {
-            i.id.clone()
-        } else {
-            format!("{path}/{}", i.id)
-        };
-        let name = if name.is_empty() {
-            i.name.clone()
-        } else {
-            format!("{name} / {}", i.name)
+        let here = WalkAt {
+            path: if at.path.is_empty() {
+                i.id.clone()
+            } else {
+                format!("{}/{}", at.path, i.id)
+            },
+            name: join_path(&at.name, &i.name),
+            designator: join_path(&at.designator, i.designator.trim()),
         };
         match i.kind.as_str() {
             "Part" if !i.part_id.is_empty() => out.push(FoundInstance {
-                path,
-                name,
+                path: here.path,
+                name: here.name,
+                designator: here.designator,
                 inst: i,
             }),
             "Assembly" if depth < MAX_ASM_DEPTH => {
@@ -590,7 +615,7 @@ fn walk_instances<'a>(
                         && s.full_configuration == i.full_configuration
                 });
                 if let Some(sub) = sub {
-                    walk_instances(def, &sub.instances, &path, &name, depth + 1, out);
+                    walk_instances(def, &sub.instances, &here, depth + 1, out);
                 }
             }
             _ => {}
@@ -605,7 +630,13 @@ fn walk_instances<'a>(
 /// sees the other tabs of its own document.
 pub fn assembly_items(def: &AssemblyDef, doc_id: &str, workspace: &str) -> Vec<Part> {
     let mut found = Vec::new();
-    walk_instances(def, &def.root_assembly.instances, "", "", 0, &mut found);
+    walk_instances(
+        def,
+        &def.root_assembly.instances,
+        &WalkAt::default(),
+        0,
+        &mut found,
+    );
     let body_type = |i: &AsmInstance| {
         def.parts
             .iter()
@@ -659,6 +690,7 @@ pub fn assembly_items(def: &AssemblyDef, doc_id: &str, workspace: &str) -> Vec<P
                     part_id: i.part_id.clone(),
                     configuration: i.configuration.clone(),
                     config_label: config_label(&i.full_configuration, &configs_of(i)),
+                    designator: f.designator.clone(),
                 }),
             })
         })
@@ -712,10 +744,16 @@ fn config_value(v: &str) -> String {
 }
 
 /// The file name (before `sanitize`, which would turn the brackets into
-/// underscores) of an assembly instance's export:
-/// "motor <1> / casing <2>" -> "motor 1 - casing 2".
-pub fn item_file_stem(name: &str) -> String {
-    name.replace(" / ", " - ").replace(['<', '>'], "")
+/// underscores) of an assembly instance's export, its reference designators
+/// last so instances of one part tell apart:
+/// ("motor <1> / casing <2>", "M1 / C2") -> "motor 1 - casing 2 - M1 - C2".
+pub fn item_file_stem(name: &str, designator: &str) -> String {
+    let stem = name.replace(" / ", " - ").replace(['<', '>'], "");
+    if designator.is_empty() {
+        stem
+    } else {
+        format!("{stem} - {}", designator.replace(" / ", " - "))
+    }
 }
 
 impl AssemblyDef {
@@ -1125,7 +1163,8 @@ mod tests {
                  "elementId": "ps", "partId": "JhD",
                  "configuration": "depth=0.04+meter;show=false",
                  "fullConfiguration": "depth=0.04+meter;show=false"},
-                {"type": "Part", "id": "i2", "name": "mount <2>", "documentId": "d",
+                {"type": "Part", "id": "i2", "name": "mount <2>", "designator": " big ",
+                 "documentId": "d",
                  "elementId": "ps", "partId": "JhD",
                  "configuration": "depth=0.06+meter;show=false",
                  "fullConfiguration": "depth=0.06+meter;show=false"},
@@ -1134,12 +1173,14 @@ mod tests {
                 {"type": "Part", "id": "i4", "name": "skin <1>", "documentId": "d",
                  "elementId": "ps", "partId": "JmD", "configuration": "default",
                  "fullConfiguration": "default"},
-                {"type": "Assembly", "id": "a/1", "name": "motor <1>", "documentId": "d",
+                {"type": "Assembly", "id": "a/1", "name": "motor <1>", "designator": "M1",
+                 "documentId": "d",
                  "elementId": "sub", "fullConfiguration": "default"}
               ]},
               "subAssemblies": [{"documentId": "d", "elementId": "sub",
                 "fullConfiguration": "default", "instances": [
-                {"type": "Part", "id": "s1", "name": "shaft <1>", "documentId": "other",
+                {"type": "Part", "id": "s1", "name": "shaft <1>", "designator": "S1",
+                 "documentId": "other",
                  "elementId": "ext", "partId": "JPD", "configuration": "default",
                  "fullConfiguration": "default", "documentVersion": "ver"}
               ]}],
@@ -1166,6 +1207,9 @@ mod tests {
         assert!(items[2].part_id.starts_with('x'));
         assert_eq!((src(2).wvm.as_str(), src(2).wvm_id.as_str()), ("v", "ver"));
         assert_eq!(src(2).config_label, "");
+        assert_eq!(src(0).designator, "", "unset stays empty");
+        assert_eq!(src(1).designator, "big");
+        assert_eq!(src(2).designator, "M1 / S1");
     }
 
     #[test]
@@ -1186,8 +1230,11 @@ mod tests {
 
     #[test]
     fn item_file_stem_reads_well_after_sanitizing() {
-        let stem = item_file_stem("motor <1> / casing <2>");
+        let stem = item_file_stem("motor <1> / casing <2>", "");
         assert_eq!(stem, "motor 1 - casing 2");
+        assert_eq!(sanitize(&stem), stem);
+        let stem = item_file_stem("motor <1> / casing <2>", "M1 / big one");
+        assert_eq!(stem, "motor 1 - casing 2 - M1 - big one");
         assert_eq!(sanitize(&stem), stem);
     }
 

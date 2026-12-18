@@ -415,19 +415,24 @@ function resetThumbObserver(): void {
   );
 }
 
-// A gallery card: image placeholder with a type badge, the name (and an
-// optional muted line under it), and an actions row the caller fills.
+// A gallery card: image placeholder with a type badge, the name (then an
+// optional reference designator and a muted line under it), and an actions
+// row the caller fills.
 function itemCard(
   name: string,
   badge: string,
   sub = "",
+  designator = "",
 ): { card: HTMLElement; actions: HTMLElement } {
   const card = document.createElement("div");
   card.className = "card item";
+  const desigLine = designator
+    ? `<div class="desig" title="Reference designator">${esc(designator)}</div>`
+    : "";
   const subLine = sub ? `<div class="sub" title="${esc(sub)}">${esc(sub)}</div>` : "";
   card.innerHTML = `
     <div class="thumb"><div class="noimg">\u2026</div><span class="badge">${esc(badge)}</span></div>
-    <div class="info"><div class="name" title="${esc(name)}">${esc(name)}</div>${subLine}</div>
+    <div class="info"><div class="name" title="${esc(name)}">${esc(name)}</div>${desigLine}${subLine}</div>
     <div class="actions"></div>`;
   const actions = card.querySelector<HTMLElement>(".actions");
   if (!actions) throw new Error("card without actions");
@@ -581,7 +586,12 @@ function renderParts(entry: Entry, items: Part[]): void {
   grid.className = "pgrid";
   box.appendChild(grid);
   for (const p of items) {
-    const { card, actions } = itemCard(p.name, p.bodyType || "part", p.source?.configLabel ?? "");
+    const { card, actions } = itemCard(
+      p.name,
+      p.bodyType || "part",
+      p.source?.configLabel ?? "",
+      p.source?.designator ?? "",
+    );
     const spacer = document.createElement("span");
     spacer.className = "grow";
     actions.appendChild(spacer);
@@ -629,6 +639,7 @@ async function togglePartList(entry: Entry): Promise<void> {
 function applyDlgFilter(fromInput = false): void {
   const q = $<HTMLInputElement>("#dlg-filter").value.trim().toLowerCase();
   const hit = (s: string | null | undefined) => (s ?? "").toLowerCase().includes(q);
+  const partHit = (p: Part) => hit(p.name) || hit(p.source?.designator);
   let shown = 0;
   const unsearched: Entry[] = [];
   for (const e of dlgEntries) {
@@ -636,7 +647,7 @@ function applyDlgFilter(fromInput = false): void {
     const nameHit = !q || hit(e.el.name) || e.folders.some((f) => hit(f.name));
     // Only match part names when the query misses the studio name; a studio
     // that matches by name shows all its parts.
-    const partOnly = Boolean(q) && !nameHit && Boolean(e.parts?.some((p) => hit(p.name)));
+    const partOnly = Boolean(q) && !nameHit && Boolean(e.parts?.some(partHit));
     e.row.hidden = !(nameHit || partOnly);
     if (!e.row.hidden) shown++;
     if (!e.box || !e.expandBtn) continue;
@@ -646,7 +657,7 @@ function applyDlgFilter(fromInput = false): void {
     e.box.hidden = !open;
     e.row.classList.toggle("open", open);
     e.expandBtn.textContent = `${open ? "\u25be" : "\u25b8"} ${listWord(e.el.elementType) ?? ""}`;
-    for (const { p, row } of e.partRows) row.hidden = partOnly && !hit(p.name);
+    for (const { p, row } of e.partRows) row.hidden = partOnly && !partHit(p);
   }
   // A folder without a matching tab hides; while filtering, the others open
   // so their matches show.

@@ -47,6 +47,9 @@ export interface ItemSource {
   // The configuration values that tell this instance apart from the other
   // instances of the same part, e.g. "motor_depth 60 mm"; often "".
   configLabel: string;
+  // The instance's "Reference designator" property, with those of the
+  // sub-assemblies it sits in ("M1 / smol"); often "".
+  designator: string;
 }
 
 // invoke("get_docs", { refresh })

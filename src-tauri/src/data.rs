@@ -646,8 +646,8 @@ pub async fn save(app: &AppHandle, target: &ExportTarget) -> Result<SaveResult, 
         other => return Err(format!("unsupported element type {other}")),
     };
 
-    let part_name = part.as_ref().map(|p| match p.source {
-        Some(_) => item_file_stem(&p.name),
+    let part_name = part.as_ref().map(|p| match &p.source {
+        Some(s) => item_file_stem(&p.name, &s.designator),
         None => p.name.clone(),
     });
     let (_, rel) = export_rel(&doc.name, &el.name, part_name.as_deref(), ext);

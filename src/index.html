@@ -233,9 +233,13 @@
         font-size: 12px;
       }
       .card .sub {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        overflow-wrap: anywhere;
+      }
+      .card .desig {
+        color: var(--accent);
+        font-size: 13px;
+        font-weight: 600;
+        overflow-wrap: anywhere;
       }
       dialog {
         background: var(--panel);
