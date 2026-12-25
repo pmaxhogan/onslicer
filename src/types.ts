@@ -252,6 +252,8 @@ export interface Pending {
   webCheck: { url: string; cookie: string } | null;
   // The user used the menu item in Onshape.
   picked: Pick | null;
+  // Why the menu item does not reach this app.
+  menuProblem: string | null;
 }
 
 // invoke("read_link"): what the user points at in Onshape.

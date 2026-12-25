@@ -9,12 +9,13 @@
 //! only after a click.
 //! Onshape also adds who the user is, which is neither used nor logged.
 
+use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
@@ -23,12 +24,14 @@ use serde::Serialize;
 use tokio::net::TcpListener;
 
 use crate::model::{check_id, part_file_id};
+use crate::server;
 
 /// Part of the addresses registered with Onshape.
 const PORT: u16 = 47631;
 const SITE: &str = "https://cad.onshape.com";
+const MAX_CONNECTIONS: usize = 16;
 /// Another copy of the app may have the port and end some time.
-const TRY_AGAIN: Duration = Duration::from_secs(30);
+const TRY_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 30_000 });
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -167,6 +170,7 @@ pub enum Received {
     Waits,
     /// An earlier one is not finished.
     Dropped,
+    TooSoon,
 }
 
 type Receive = Arc<dyn Fn(Pick) -> Received + Send + Sync>;
@@ -195,23 +199,25 @@ fn refused(status: StatusCode, why: &str) -> Response {
     answer(status, "Not sent", why)
 }
 
-/// A person who opened the address, not a page that loads it as a picture or
-/// a script, and not through another host name.
-fn opened_by_hand(headers: &HeaderMap, port: u16) -> bool {
+/// Somebody went to the address, and not a page that loads it as a picture or
+/// a script or ahead of time, and not through another host name.
+fn opened(method: &Method, headers: &HeaderMap, port: u16) -> bool {
     let is = |name: &str, wanted: &[&str]| {
         headers
             .get(name)
-            .is_none_or(|v| wanted.iter().any(|w| v.as_bytes() == w.as_bytes()))
+            .is_some_and(|v| wanted.iter().any(|w| v.as_bytes() == w.as_bytes()))
     };
     let hosts = ["localhost", "127.0.0.1", "[::1]"].map(|h| format!("{h}:{port}"));
-    headers.contains_key(header::HOST)
+    let ahead = ["sec-purpose", "purpose", "x-purpose", "x-moz"];
+    method == Method::GET
+        && !ahead.iter().any(|name| headers.contains_key(*name))
         && is("host", &hosts.each_ref().map(String::as_str))
         && is("sec-fetch-mode", &["navigate"])
         && is("sec-fetch-dest", &["document"])
 }
 
 async fn send(State((receive, port)): State<(Receive, u16)>, request: Request) -> Response {
-    if !opened_by_hand(request.headers(), port) {
+    if !opened(request.method(), request.headers(), port) {
         return refused(StatusCode::FORBIDDEN, "Use the menu item in Onshape.");
     }
     match read_query(request.uri().query().unwrap_or_default()) {
@@ -222,21 +228,22 @@ async fn send(State((receive, port)): State<(Receive, u16)>, request: Request) -
                 Received::Waits => {
                     sent("Open the Onshape tab in the app to go on. You can close this tab.")
                 }
-                Received::Dropped => {
-                    eprintln!("dropped what the menu item sent: an earlier one is still open");
-                    refused(
-                        StatusCode::CONFLICT,
-                        "What you sent before is still open in the app. Finish or close it \
+                Received::Dropped => refused(
+                    StatusCode::CONFLICT,
+                    "What you sent before is still open in the app. Finish or close it \
                          there, then send this again.",
-                    )
-                }
+                ),
+                Received::TooSoon => refused(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "That was too soon after the last one. Wait a minute, then send this again.",
+                ),
             }
         }
         Err(why) => refused(StatusCode::BAD_REQUEST, &why),
     }
 }
 
-async fn serve(listener: TcpListener, port: u16, receive: Receive) -> std::io::Result<()> {
+async fn serve(listener: TcpListener, port: u16, receive: Receive) {
     let app = Router::new()
         .route("/send", get(send))
         .route(
@@ -245,43 +252,74 @@ async fn serve(listener: TcpListener, port: u16, receive: Receive) -> std::io::R
         )
         .fallback(|| async { refused(StatusCode::NOT_FOUND, "There is nothing here.") })
         .with_state((receive, port));
-    axum::serve(listener, app).await
+    server::serve_app(listener, app, MAX_CONNECTIONS).await;
+}
+
+/// Whether an address of this computer is missing, not taken.
+fn not_there(e: &std::io::Error) -> bool {
+    e.kind() == ErrorKind::AddrNotAvailable || e.kind() == ErrorKind::Unsupported
 }
 
 /// Listens on both addresses "localhost" can mean, as soon as they are free.
-/// The rest of the app does not depend on it.
-pub fn start(receive: impl Fn(Pick) -> Received + Send + Sync + 'static) {
-    let receive: Receive = Arc::new(receive);
+/// The browser takes either, so the menu item only works for sure with both.
+/// `problem` gets what is wrong, and None once nothing is.
+pub fn start(
+    receive: impl Fn(Pick) -> Received + Send + Sync + 'static,
+    problem: impl Fn(Option<String>) + Send + Sync + 'static,
+) {
     // Another port is for tests.
     let port = std::env::var("ONSLICER_SEND_PORT")
         .ok()
         .and_then(|p| p.parse().ok())
         .unwrap_or(PORT);
-    for ip in [
+    tauri::async_runtime::spawn(listen(port, Arc::new(receive), problem));
+}
+
+async fn listen(port: u16, receive: Receive, problem: impl Fn(Option<String>) + Send + 'static) {
+    let mut missing = vec![
         IpAddr::from(Ipv4Addr::LOCALHOST),
         IpAddr::from(Ipv6Addr::LOCALHOST),
-    ] {
-        let receive = receive.clone();
-        tauri::async_runtime::spawn(async move {
-            let mut said = false;
-            loop {
-                let failed = match TcpListener::bind((ip, port)).await {
-                    Ok(listener) => serve(listener, port, receive.clone()).await.err(),
-                    Err(e) => Some(e),
-                };
-                if let Some(e) = failed.filter(|_| !said) {
-                    eprintln!("not listening for Onshape's menu item on {ip} port {port}: {e}");
-                    said = true;
+    ];
+    let mut said = false;
+    loop {
+        let mut taken = vec![];
+        for ip in missing {
+            match TcpListener::bind((ip, port)).await {
+                Ok(listener) => {
+                    tokio::spawn(serve(listener, port, receive.clone()));
                 }
-                tokio::time::sleep(TRY_AGAIN).await;
+                // Then "localhost" cannot mean that one either.
+                Err(e) if ip.is_ipv6() && not_there(&e) => {}
+                Err(e) => {
+                    if !said {
+                        eprintln!("not listening for Onshape's menu item on {ip} port {port}: {e}");
+                    }
+                    taken.push(ip);
+                }
             }
-        });
+        }
+        missing = taken;
+        if missing.is_empty() {
+            return if said {
+                problem(None)
+            };
+        }
+        if !said {
+            said = true;
+            problem(Some(format!(
+                "Onshape's menu item does not work: another program, or a second window of \
+                 this app, uses port {port}."
+            )));
+        }
+        tokio::time::sleep(TRY_AGAIN).await;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+
+    use axum::http::HeaderValue;
 
     use super::*;
 
@@ -367,30 +405,70 @@ mod tests {
         });
         tokio::spawn(serve(listener, port, receive));
         let client = crate::onshape::http_client();
-        let get = |path: &str, name: &'static str, value: &str| {
-            let request = client.get(format!("http://127.0.0.1:{port}{path}"));
-            let request = request.header(name, value);
+        // As a browser sends it after a click on a link, but for one header.
+        let ask = |method: Method, path: &str, name: &'static str, value: Option<&str>| {
+            let mut headers = HeaderMap::new();
+            headers.insert("sec-fetch-mode", HeaderValue::from_static("navigate"));
+            headers.insert("sec-fetch-dest", HeaderValue::from_static("document"));
+            headers.remove(name);
+            if let Some(value) = value {
+                headers.insert(name, value.parse().unwrap());
+            }
+            let request = client.request(method, format!("http://127.0.0.1:{port}{path}"));
+            let request = request.headers(headers);
             async move {
                 let answer = request.send().await.unwrap();
                 (answer.status().as_u16(), answer.text().await.unwrap())
             }
         };
+        let get = |path: &str| ask(Method::GET, path, "accept", None);
         let send = format!("/send?{IDS}&c=&{ADDED}");
-        let (code, text) = get(&send, "sec-fetch-mode", "navigate").await;
+        for (name, value) in [
+            ("host", Some("evil.example:47631")),
+            ("sec-fetch-mode", Some("no-cors")),
+            ("sec-fetch-mode", None),
+            ("sec-fetch-dest", Some("iframe")),
+            ("sec-fetch-dest", None),
+            ("sec-purpose", Some("prefetch")),
+            ("sec-purpose", Some("prefetch;prerender")),
+            ("purpose", Some("prefetch")),
+        ] {
+            let (code, _) = ask(Method::GET, &send, name, value).await;
+            assert_eq!(code, 403, "{name}: {value:?}");
+        }
+        assert_eq!(ask(Method::HEAD, &send, "accept", None).await.0, 403);
+        assert_eq!(ask(Method::POST, &send, "accept", None).await.0, 405);
+        assert_eq!(got.lock().unwrap().len(), 0);
+
+        let (code, text) = get(&send).await;
         assert_eq!(code, 200);
         assert!(text.contains("Sent to Onslicer"));
         assert_eq!(got.lock().unwrap().len(), 1);
-        let (code, text) = get(&send, "sec-fetch-mode", "navigate").await;
+        let (code, text) = get(&send).await;
         assert_eq!(code, 409);
         assert!(!text.contains("Sent to Onslicer"));
-        assert_eq!(get(&send, "host", "evil.example:47631").await.0, 403);
-        assert_eq!(get(&send, "sec-fetch-mode", "no-cors").await.0, 403);
-        let odd = format!("/send?{IDS}&p=%3Cscript%3E");
-        let (code, text) = get(&odd, "sec-fetch-mode", "navigate").await;
+        let (code, text) = get(&format!("/send?{IDS}&p=%3Cscript%3E")).await;
         assert_eq!(code, 400);
         assert!(!text.contains("script"));
-        assert_eq!(get("/oauth?code=1", "accept", "*/*").await.0, 200);
-        assert_eq!(get("/api/health", "accept", "*/*").await.0, 404);
+        assert_eq!(get("/oauth?code=1").await.0, 200);
+        assert_eq!(get("/api/health").await.0, 404);
         assert_eq!(got.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn one_address_that_somebody_else_has_is_a_problem() {
+        // Not every computer has the other one.
+        let Ok(other) = TcpListener::bind("[::1]:0").await else {
+            return;
+        };
+        let port = other.local_addr().unwrap().port();
+        let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
+        let problem = move |p| tell.send(p).unwrap();
+        tokio::spawn(listen(port, Arc::new(|_| Received::Shown), problem));
+        let first = told.recv().await.unwrap().unwrap();
+        assert!(first.contains(&port.to_string()), "{first}");
+        drop(other);
+        assert_eq!(told.recv().await.unwrap(), None);
+        assert!(told.recv().await.is_none(), "and nothing more");
     }
 }

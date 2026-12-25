@@ -2,6 +2,8 @@
 //! own windows; the embedded mode (server.rs) has none. Left out are the
 //! commands that open a system dialog or start a slicer: the host does those.
 
+use std::time::Instant;
+
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tauri::ipc::{InvokeResponseBody, IpcResponse};
@@ -120,7 +122,12 @@ pub async fn call(app: &AppHandle, command: &str, args: Value) -> Result<Answer,
             done(Ok(()))
         }
         "pick_closed" => {
-            app.state::<Embedded>().pick_closed();
+            let failed = a.get("failed")?;
+            app.state::<Embedded>().pick_closed(failed, Instant::now());
+            done(Ok(()))
+        }
+        "pick_open" => {
+            app.state::<Embedded>().pick_open(Instant::now());
             done(Ok(()))
         }
         // For a host that cannot show the check: a window of our own.
@@ -175,6 +182,7 @@ mod tests {
         let embedded_only = [
             "cancel_web_check",
             "pick_closed",
+            "pick_open",
             "set_open_project",
             "take_picked",
             "web_check_here",

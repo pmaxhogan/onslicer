@@ -15,17 +15,23 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use hyper::server::conn::http1;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::service::TowerToHyperService;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::sync::{watch, Semaphore};
 
 use crate::receiver::Pick;
 
 /// Of `onslicer/bridge/protocol.json` in the host's repo.
 pub const PROTOCOL: u32 = 1;
 const MAX_BODY: usize = 32 << 20;
+const MAX_CONNECTIONS: usize = 200;
+/// For the head of a request, not for its body or the answer.
+const HEADER_TIMEOUT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
 /// How long a request for news is held. Below the usual 30 s and 60 s limits.
 pub const HOLD: Duration = Duration::from_secs(25);
 const PAGE_POLICY: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; \
@@ -52,6 +58,8 @@ pub struct Pending {
     pub web_check: Option<WebCheck>,
     /// Pointed at in Onshape, until the page took it.
     pub picked: Option<Pick>,
+    /// Why Onshape's menu item does not reach this app.
+    pub menu_problem: Option<String>,
 }
 
 /// Onshape wants to see a browser, and maybe a person (waf.rs).
@@ -262,7 +270,35 @@ pub async fn serve<B: Backend>(
             own_requests_only::<B>,
         ))
         .with_state(shared);
-    axum::serve(listener, app).await
+    serve_app(listener, app, MAX_CONNECTIONS).await;
+    Ok(())
+}
+
+/// Like `axum::serve`, for as long as the program runs, but nobody can keep
+/// it busy with half a request. One request for each connection: a client
+/// never sends one into a connection that is just being closed.
+pub async fn serve_app(listener: TcpListener, app: Router, most: usize) {
+    let places = Arc::new(Semaphore::new(most));
+    let mut http = http1::Builder::new();
+    http.timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT)
+        .keep_alive(false);
+    while let Ok(place) = places.clone().acquire_owned().await {
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(_) => {
+                // Too many open files, say.
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+        };
+        let app = TowerToHyperService::new(app.clone());
+        let connection = http.serve_connection(TokioIo::new(stream), app);
+        tokio::spawn(async move {
+            let _ = connection.await;
+            drop(place);
+        });
+    }
 }
 
 #[cfg(test)]
@@ -270,6 +306,8 @@ mod tests {
     use std::sync::Mutex;
 
     use reqwest::{Client, RequestBuilder};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
 
     use super::*;
 
@@ -397,6 +435,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn half_a_request_does_not_keep_others_out() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new().route("/", get(|| async { "hello" }));
+        tokio::spawn(serve_app(listener, app, 4));
+        let mut slow = vec![];
+        for _ in 0..12 {
+            let mut half = TcpStream::connect(addr).await.unwrap();
+            half.write_all(b"GET / HTTP/1.1\r\nHost: x").await.unwrap();
+            slow.push(half);
+        }
+        let get = crate::onshape::http_client().get(format!("http://{addr}/"));
+        let answer = tokio::time::timeout(Duration::from_secs(5), get.send()).await;
+        assert_eq!(answer.unwrap().unwrap().text().await.unwrap(), "hello");
+        let mut rest = vec![];
+        let end = slow[0].read_to_end(&mut rest);
+        let ended = tokio::time::timeout(Duration::from_secs(5), end).await;
+        assert!(ended.is_ok(), "it is closed");
+    }
+
+    #[tokio::test]
     async fn commands_answer_like_through_tauri() {
         let s = start().await;
         let echo = s.post("/api/call/echo", json!({ "a": 1 })).send().await;
@@ -433,7 +492,7 @@ mod tests {
         let first: Value = ask("").send().await.unwrap().json().await.unwrap();
         assert_eq!(
             first,
-            json!({ "version": 0, "webCheck": null, "picked": null })
+            json!({ "version": 0, "webCheck": null, "picked": null, "menuProblem": null })
         );
         let waiting = tokio::spawn(ask("?after=0").send());
         tokio::time::sleep(Duration::from_millis(50)).await;

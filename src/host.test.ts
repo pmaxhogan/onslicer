@@ -11,7 +11,7 @@ describe("Host", () => {
   it("matches each answer to its message", async () => {
     const { h, sent } = host();
     const a = h.send("host.openProject", { path: "/a.3mf" });
-    const b = h.send("host.focus", {});
+    const b = h.send("host.saveTemplate", { path: "/t.3mf" });
     expect(sent[0]).toEqual({
       v: 1,
       id: "1",
@@ -26,13 +26,15 @@ describe("Host", () => {
 
   it("has a reason when the host gives none, or is not there", async () => {
     const { h } = host();
-    const a = h.send("host.focus", {});
+    const a = h.send("host.saveTemplate", { path: "/t.3mf" });
     h.receive({ type: "host.result", id: "1", ok: false });
     await expect(a).rejects.toContain("could not");
     const alone = new Host(() => {
       throw new TypeError("no wx");
     });
-    await expect(alone.send("host.focus", {})).rejects.toContain("does not answer");
+    await expect(alone.send("host.saveTemplate", { path: "/t.3mf" })).rejects.toContain(
+      "does not answer",
+    );
   });
 
   it("knows what the host can do only from the host", async () => {

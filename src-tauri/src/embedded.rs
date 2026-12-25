@@ -20,8 +20,13 @@ use crate::waf;
 
 /// How long an export waits for the user to pass Onshape's check.
 const WEB_CHECK_TIMEOUT: Duration = Duration::from_secs(300);
-/// How long an unfinished pick holds up the next, should its page be lost.
-const PICK_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long an unfinished pick holds up the next once its page is not heard of
+/// any more; the page says every 20 s that it still shows it.
+const PICK_TIMEOUT: Duration = Duration::from_secs(60);
+/// The least time between two picks, doubled for each one in a row that came
+/// to nothing. Any web page can send them, and each asks Onshape something.
+const PICK_EVERY: Duration = Duration::from_secs(3);
+const PICK_RARELY: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Options {
@@ -103,14 +108,24 @@ struct Waiting {
     answer: oneshot::Sender<Passed>,
 }
 
+/// Room for one pick at a time.
+#[derive(Default)]
+struct Slot {
+    /// When the one that is open was last heard of.
+    open: Option<Instant>,
+    not_before: Option<Instant>,
+    failed: u32,
+    /// Whether the log already says that one was dropped.
+    said: bool,
+}
+
 /// Managed state, only there in embedded mode.
 pub struct Embedded {
     token: String,
     options: Options,
     pending: watch::Sender<Pending>,
     waiting: Mutex<Option<Waiting>>,
-    /// Since when a pick is open that the user did not finish.
-    pick_open: Mutex<Option<Instant>>,
+    pick: Mutex<Slot>,
 }
 
 /// Withdraws the question when the wait ends in any way.
@@ -130,7 +145,7 @@ impl Embedded {
             options,
             pending: watch::channel(Pending::default()).0,
             waiting: Mutex::default(),
-            pick_open: Mutex::default(),
+            pick: Mutex::default(),
         }
     }
 
@@ -191,11 +206,22 @@ impl Embedded {
 
     /// Shows what the user pointed at in Onshape, one at a time.
     fn picked(&self, pick: Pick, now: Instant) -> Received {
-        let mut open = self.pick_open.lock().unwrap_or_else(|e| e.into_inner());
-        if open.is_some_and(|since| now < since + PICK_TIMEOUT) {
-            return Received::Dropped;
+        let mut slot = self.slot();
+        let open = slot.open.is_some_and(|heard| now < heard + PICK_TIMEOUT);
+        if open || slot.not_before.is_some_and(|t| now < t) {
+            if !slot.said {
+                eprintln!("dropped what the menu item sent: too soon after the one before");
+            }
+            slot.said = true;
+            return if open {
+                Received::Dropped
+            } else {
+                Received::TooSoon
+            };
         }
-        *open = Some(now);
+        slot.open = Some(now);
+        slot.not_before = Some(now + PICK_EVERY);
+        slot.said = false;
         // Before the change, which ends the page's request.
         let page = self.pending.receiver_count() > 0;
         self.show(|p| p.picked = Some(pick));
@@ -211,13 +237,35 @@ impl Embedded {
         self.show(|p| p.picked = None);
     }
 
-    /// The page is done with the pick it took, or was loaded again without it.
-    pub fn pick_closed(&self) {
-        let mut open = self.pick_open.lock().unwrap_or_else(|e| e.into_inner());
-        // One that no page took yet stays.
-        if self.pending.borrow().picked.is_none() {
-            *open = None;
+    fn slot(&self) -> std::sync::MutexGuard<'_, Slot> {
+        self.pick.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The page still shows the pick it took.
+    pub fn pick_open(&self, now: Instant) {
+        if let Some(heard) = &mut self.slot().open {
+            *heard = now;
         }
+    }
+
+    /// The page is done with the pick it took, or was loaded again without it.
+    /// `failed`: before the user had anything to decide.
+    pub fn pick_closed(&self, failed: bool, now: Instant) {
+        let mut slot = self.slot();
+        // One that no page took yet stays.
+        if self.pending.borrow().picked.is_some() || slot.open.take().is_none() {
+            return;
+        }
+        slot.failed = if failed { slot.failed + 1 } else { 0 };
+        if failed {
+            let pause = PICK_EVERY * 2_u32.pow(slot.failed.min(5));
+            slot.not_before = Some(now + pause.min(PICK_RARELY));
+        }
+    }
+
+    /// Whether Onshape's menu item reaches this app.
+    fn menu_problem(&self, problem: Option<String>) {
+        self.show(|p| p.menu_problem = problem);
     }
 
     /// The user does not want to do the check now.
@@ -286,14 +334,18 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
         .and_then(|()| out.flush())
         .map_err(|e| format!("cannot tell the host the port: {e}"))?;
     let picks = app.clone();
-    receiver::start(move |pick| {
-        let now = Instant::now();
-        let received = picks.state::<Embedded>().picked(pick, now);
-        if received != Received::Dropped {
-            picks.state::<Checks>().to_front(now);
-        }
-        received
-    });
+    let menu = app.clone();
+    receiver::start(
+        move |pick| {
+            let now = Instant::now();
+            let received = picks.state::<Embedded>().picked(pick, now);
+            if matches!(received, Received::Shown | Received::Waits) {
+                picks.state::<Checks>().to_front(now);
+            }
+            received
+        },
+        move |problem| menu.state::<Embedded>().menu_problem(problem),
+    );
     exit_with_host(app.clone());
     Ok(())
 }
@@ -361,7 +413,7 @@ mod tests {
         assert_eq!(e.picked(pick.clone(), now), Received::Waits, "no page");
         let page = e.pending.subscribe();
         // A page that starts has nothing open, but did not take it yet.
-        e.pick_closed();
+        e.pick_closed(false, now);
         assert_eq!(page.borrow().picked, Some(pick.clone()));
         assert_eq!(e.picked(pick.clone(), now), Received::Dropped);
         e.take_picked();
@@ -370,11 +422,48 @@ mod tests {
         let other = receiver::read_link(&link.replace("e1", "e2")).unwrap();
         assert_eq!(e.picked(other.clone(), now), Received::Dropped, "on screen");
         assert_eq!(page.borrow().picked, None);
-        let late = now + PICK_TIMEOUT;
+        // As long as the page says that it is open, however long that is.
+        let soon = PICK_TIMEOUT - Duration::from_secs(1);
+        e.pick_open(now + soon);
+        assert_eq!(e.picked(other.clone(), now + 2 * soon), Received::Dropped);
+        let late = now + soon + PICK_TIMEOUT;
         assert_eq!(e.picked(other, late), Received::Shown, "its page is lost");
         e.take_picked();
-        e.pick_closed();
-        assert_eq!(e.picked(pick, late), Received::Shown);
+        e.pick_closed(false, late);
+        assert_eq!(e.picked(pick, late + PICK_EVERY), Received::Shown);
+    }
+
+    #[test]
+    fn a_page_that_sends_picks_all_the_time_gets_few_through() {
+        let pick = receiver::read_link("https://cad.onshape.com/documents/d1/w/w1/e/e1").unwrap();
+        let start = Instant::now();
+        // Three a second for ten minutes, each closed at once.
+        let count = |failed: bool| {
+            let e = embedded();
+            let _page = e.pending.subscribe();
+            let times = (0..1800).map(|i| start + Duration::from_millis(333) * i);
+            let shown = times.filter(|now| {
+                let shown = e.picked(pick.clone(), *now) == Received::Shown;
+                if shown {
+                    e.take_picked();
+                    e.pick_closed(failed, *now);
+                }
+                shown
+            });
+            shown.count()
+        };
+        assert!((180..=200).contains(&count(false)), "{}", count(false));
+        assert!((10..=14).contains(&count(true)), "{}", count(true));
+        // The user finished one after some that failed: no more waiting.
+        let e = embedded();
+        for failed in [true, true, false] {
+            e.slot().not_before = None;
+            e.picked(pick.clone(), start);
+            e.take_picked();
+            e.pick_closed(failed, start);
+        }
+        assert_eq!(e.picked(pick.clone(), start), Received::TooSoon);
+        assert_eq!(e.picked(pick, start + PICK_EVERY), Received::Waits);
     }
 
     fn passed(cookie: &str) -> Passed {

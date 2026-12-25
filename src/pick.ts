@@ -23,16 +23,6 @@ export function readsAtOnce(auth: AuthSettings | null): boolean {
   return auth?.mode === "password" || auth?.mode === "session";
 }
 
-// True at most once every `ms`.
-export function atMostEvery(ms: number): (now: number) => boolean {
-  let last = -Infinity;
-  return (now) => {
-    if (now - last < ms) return false;
-    last = now;
-    return true;
-  };
-}
-
 // Something typed into the search field that is an address, not a search.
 export function isLink(text: string): boolean {
   return /^\s*https?:\/\/[^\s/]+\/documents\/\S+\s*$/.test(text);

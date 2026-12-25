@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { atMostEvery, isLink, pickTarget, readsAtOnce } from "./pick";
+import { isLink, pickTarget, readsAtOnce } from "./pick";
 import type { AuthMode, AuthSettings, Pick } from "./types";
 
 const part: Pick = {
@@ -43,17 +43,5 @@ describe("what any web page can cause", () => {
     expect(readsAtOnce(auth("session"))).toBe(true);
     expect(readsAtOnce(auth("apiKey"))).toBe(false);
     expect(readsAtOnce(null)).toBe(false);
-  });
-
-  it("does not bring the app to the front again and again", () => {
-    const front = atMostEvery(5000);
-    expect([0, 1000, 4999, 5000, 9999, 20000].map(front)).toEqual([
-      true,
-      false,
-      false,
-      true,
-      false,
-      true,
-    ]);
   });
 });
