@@ -33,6 +33,8 @@ the_real_tool` - projects made, extended and updated by the real tool
 - `ONSLICER_CAPTURES=<folder> cargo test --lib -- --ignored captures` - the parsers on saved real answers (private,
   never in this public repo)
 - `node scripts/signed-in-check.mjs` - what only a real sign-in shows, step by step with a person (see its head)
+- `scripts/stand-in-engine.mjs serve --port 0` - the real engine with a made-up document, no sign-in and no call to
+  Onshape; takes the place of the engine for work on the program around it (see its head)
 - `ci/build-helper.sh`, `ci/test.sh` - for the CI of the program around the engine
 
 ## Layout
