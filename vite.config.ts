@@ -20,8 +20,9 @@ export default defineConfig({
   build: {
     outDir: "../dist",
     emptyOutDir: true,
-    // WebView2 on Windows is Chromium; 105 is Tauri's documented floor.
-    target: "chrome105",
+    // WebView2 on Windows is Chromium; 105 is Tauri's documented floor. macOS
+    // has WKWebView, version 16 on the oldest system the bundle allows (13).
+    target: ["chrome105", "safari16"],
     minify: !debug,
     sourcemap: debug,
   },

@@ -76,10 +76,14 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # Windows to match the release build (build.yml) and to skip the webkit2gtk system
-  # packages a Linux Tauri build needs. --locked fails when Cargo.lock is out of sync.
+  # The two systems build.yml releases for (a Linux Tauri build would need webkit2gtk
+  # system packages). --locked fails when Cargo.lock is out of sync.
   rust:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: src-tauri

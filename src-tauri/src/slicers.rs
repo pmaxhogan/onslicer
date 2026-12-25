@@ -105,11 +105,42 @@ pub fn launch(app: &AppHandle, slicers: &Slicers, file: &Path) -> Result<(), Str
             "The selected slicer is no longer at {exe}. Choose another one in Settings."
         ));
     }
-    std::process::Command::new(&exe)
-        .arg(file)
-        .spawn()
-        .map_err(|e| format!("Could not start the slicer at {exe}: {e}"))?;
+    let fail = |e: String| format!("Could not start the slicer at {exe}: {e}");
+    match app_bundle_of(Path::new(&exe)) {
+        // macOS: running the binary inside a bundle starts a second copy
+        // every time. `open` hands the file to the running copy, or starts
+        // one, like a double click in Finder. It returns at once.
+        Some(bundle) => {
+            let out = std::process::Command::new("/usr/bin/open")
+                .arg("-a")
+                .arg(bundle)
+                .arg(file)
+                .output()
+                .map_err(|e| fail(e.to_string()))?;
+            if !out.status.success() {
+                return Err(fail(String::from_utf8_lossy(&out.stderr).trim().into()));
+            }
+        }
+        None => {
+            std::process::Command::new(&exe)
+                .arg(file)
+                .spawn()
+                .map_err(|e| fail(e.to_string()))?;
+        }
+    }
     Ok(())
+}
+
+/// The `.app` bundle `exe` is the main binary of
+/// (`X.app/Contents/MacOS/<exe>`), on macOS.
+fn app_bundle_of(exe: &Path) -> Option<&Path> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let bin_dir = exe.parent()?;
+    let bundle = bin_dir.parent()?.parent()?;
+    (bin_dir.ends_with("Contents/MacOS") && bundle.extension()?.eq_ignore_ascii_case("app"))
+        .then_some(bundle)
 }
 
 /// Current state. The first call of a process scans; later calls reuse the
@@ -278,18 +309,29 @@ fn pick_executable(app: &AppHandle) -> Result<Option<PathBuf>, String> {
     Ok(Some(app_bundle_executable(path)))
 }
 
-/// macOS file pickers return `.app` bundles, which are directories; launch the
-/// binary inside instead. Elsewhere the path is returned unchanged.
+/// macOS file pickers return `.app` bundles, which are directories; a slicer
+/// is identified by the binary inside: the one named like the bundle, else
+/// the only one there is. Elsewhere the path is returned unchanged.
 fn app_bundle_executable(path: PathBuf) -> PathBuf {
-    if cfg!(target_os = "macos") && path.is_dir() {
-        if let Some(stem) = path.file_stem() {
-            let inner = path.join("Contents").join("MacOS").join(stem);
-            if inner.is_file() {
-                return inner;
-            }
+    if !cfg!(target_os = "macos") || !path.is_dir() {
+        return path;
+    }
+    let bin_dir = path.join("Contents").join("MacOS");
+    if let Some(inner) = path.file_stem().map(|stem| bin_dir.join(stem)) {
+        if inner.is_file() {
+            return inner;
         }
     }
-    path
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&bin_dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_file())
+        .collect();
+    match files.len() {
+        1 => files.remove(0),
+        _ => path,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -713,6 +755,27 @@ mod tests {
             WINDOWS_CANDIDATES[0].paths[0],
             "Bambu Studio/bambu-studio.exe"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_bundles_and_their_binaries_find_each_other() {
+        let tree = TempTree::new();
+        let apps = tree.root("Applications");
+        let bambu = tree.file(&apps, "BambuStudio.app/Contents/MacOS/BambuStudio");
+        let odd = tree.file(&apps, "My Slicer.app/Contents/MacOS/slicer-bin");
+        let bundle = |name: &str| apps.join(name);
+        assert_eq!(
+            app_bundle_of(Path::new(&bambu)),
+            Some(bundle("BambuStudio.app").as_path())
+        );
+        assert_eq!(app_bundle_of(Path::new("/usr/local/bin/slicer")), None);
+        for (name, exe) in [("BambuStudio.app", &bambu), ("My Slicer.app", &odd)] {
+            assert_eq!(app_bundle_executable(bundle(name)), PathBuf::from(exe));
+        }
+        let found = detect(MACOS_CANDIDATES, &Roots(vec![apps.clone()]));
+        assert_eq!(names(&found), ["Bambu Studio"]);
+        assert_eq!(found[0].path, bambu);
     }
 
     #[test]

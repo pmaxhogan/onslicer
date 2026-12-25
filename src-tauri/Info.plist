@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Auto-save checks Onshape while the window is in the background or
+       covered; App Nap would stretch its timer to many minutes. -->
+  <key>NSAppSleepDisabled</key>
+  <true/>
+</dict>
+</plist>

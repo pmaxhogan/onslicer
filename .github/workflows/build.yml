@@ -23,7 +23,16 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
       contains(fromJSON('["push","workflow_dispatch"]'), github.event.workflow_run.event))
-    runs-on: windows-latest
+    # One after the other, Windows first: the first job creates the release and its
+    # latest.json (the updater's manifest), the second adds its platform to both. In
+    # parallel they would race for latest.json. A failed Windows build cancels the
+    # macOS one, so a release never lacks the Windows entry installed copies look for.
+    strategy:
+      max-parallel: 1
+      fail-fast: true
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     permissions:
       contents: write
     steps:
@@ -59,6 +68,8 @@ jobs:
           $conf | ConvertTo-Json -Depth 20 | Set-Content src-tauri/tauri.conf.json
           Write-Host "building version $version"
 
+      # macOS: ad-hoc signed and not notarized (tauri.macos.conf.json). The updater does
+      # not care: it checks the same minisign signature as on Windows.
       - uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 
 use reqwest::header::{HeaderMap, SET_COOKIE};
 use reqwest::{Response, StatusCode, Url};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::utils::config::BackgroundThrottlingPolicy;
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub const TOKEN_COOKIE: &str = "aws-waf-token";
 const LABEL: &str = "onshape-check";
@@ -61,6 +62,64 @@ pub fn probe_url(challenged: &Url) -> Result<Url, String> {
     .map_err(|e| format!("bad security check URL: {e}"))
 }
 
+/// The WAF token in the webview's cookie store. Reading cookies must not
+/// happen on the main thread (WebView2 deadlock); `solve` runs on the async
+/// runtime.
+fn webview_token(window: &WebviewWindow, url: &Url) -> Option<String> {
+    // On macOS wry's cookies_for_url wants the cookie's domain to equal the
+    // host, which drops the token when it is set for all of .onshape.com.
+    let cookies = if cfg!(target_os = "macos") {
+        window.cookies()
+    } else {
+        window.cookies_for_url(url.clone())
+    };
+    let host = url.host_str()?;
+    cookies
+        .ok()?
+        .iter()
+        .find(|c| {
+            c.name() == TOKEN_COOKIE
+                && !c.value().is_empty()
+                && c.domain().is_none_or(|d| domain_matches(d, host))
+        })
+        .map(|c| c.value().to_owned())
+}
+
+/// Whether a cookie of `domain` is sent to `host`.
+fn domain_matches(domain: &str, host: &str) -> bool {
+    let domain = domain.trim_start_matches('.');
+    host.strip_suffix(domain)
+        .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+}
+
+/// The selftest's WAF check, which needs no account: a plain request must be
+/// challenged and the same request with a solved token must get through.
+pub async fn selfcheck(app: &AppHandle, client: &reqwest::Client) -> Result<String, String> {
+    let url = probe_url(&Url::parse(crate::onshape::BASE).map_err(|e| e.to_string())?)?;
+    let get = |cookie: Option<String>| {
+        let mut req = client.get(url.clone());
+        if let Some(c) = cookie {
+            req = req.header(reqwest::header::COOKIE, c);
+        }
+        async { req.send().await.map_err(|e| e.to_string()) }
+    };
+    let first = get(None).await?;
+    let Some(wants) = action(&first) else {
+        return Ok(format!("not challenged ({})", first.status()));
+    };
+    let started = Instant::now();
+    let token = solve(app, &url, wants == "captcha", None).await?;
+    let took = started.elapsed().as_secs_f32();
+    let second = get(Some(format!("{TOKEN_COOKIE}={token}"))).await?;
+    match action(&second) {
+        None => Ok(format!(
+            "{wants} solved in {took:.1} s, then {}",
+            second.status()
+        )),
+        Some(again) => Err(format!("still challenged ({again}) after {took:.1} s")),
+    }
+}
+
 /// Runs the check in a webview and returns the new token. `stale` is the
 /// token the WAF just turned down; the webview's cookie store may still hold
 /// it, so it does not count as an answer.
@@ -79,6 +138,8 @@ pub async fn solve(
         .inner_size(520.0, 680.0)
         .center()
         .visible(captcha)
+        // macOS slows down the scripts of a window that is not on screen.
+        .background_throttling(BackgroundThrottlingPolicy::Disabled)
         .build()
         .map_err(|e| format!("could not open the Onshape security check: {e}"))?;
     let started = Instant::now();
@@ -90,17 +151,8 @@ pub async fn solve(
                 "the Onshape security check was closed before it finished - try again".into(),
             );
         }
-        // Reading cookies must not happen on the main thread (WebView2
-        // deadlock); this runs on the async runtime.
-        if let Ok(cookies) = window.cookies_for_url(url.clone()) {
-            let token = cookies
-                .iter()
-                .find(|c| c.name() == TOKEN_COOKIE && !c.value().is_empty())
-                .map(|c| c.value().to_owned())
-                .filter(|t| Some(t.as_str()) != stale);
-            if let Some(token) = token {
-                break Ok(token);
-            }
+        if let Some(token) = webview_token(&window, &url).filter(|t| Some(t.as_str()) != stale) {
+            break Ok(token);
         }
         let elapsed = started.elapsed();
         if elapsed > SHOW_AFTER && !shown {
@@ -133,6 +185,15 @@ mod tests {
                 "https://cad.onshape.com/api/v6/partstudios/d/{PROBE_ID}/w/{PROBE_ID}/e/{PROBE_ID}/stl"
             )
         );
+    }
+
+    #[test]
+    fn cookie_domains_cover_their_subdomains_only() {
+        assert!(domain_matches("cad.onshape.com", "cad.onshape.com"));
+        assert!(domain_matches(".onshape.com", "cad.onshape.com"));
+        assert!(domain_matches("onshape.com", "cad.onshape.com"));
+        assert!(!domain_matches("shape.com", "cad.onshape.com"));
+        assert!(!domain_matches("eu.onshape.com", "cad.onshape.com"));
     }
 
     #[test]

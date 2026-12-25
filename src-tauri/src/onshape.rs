@@ -353,6 +353,10 @@ impl Onshape {
         }
     }
 
+    pub fn client(&self) -> &reqwest::Client {
+        &self.client
+    }
+
     pub fn session_calls(&self) -> u64 {
         self.session_calls.load(Ordering::Relaxed)
     }

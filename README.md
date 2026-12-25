@@ -13,7 +13,10 @@ automatically) - no export -> save -> import dance.
 
 ## Setup
 
-1. Grab the latest installer from [Releases](https://github.com/pmaxhogan/onslicer/releases/latest).
+1. Grab the latest installer from [Releases](https://github.com/pmaxhogan/onslicer/releases/latest):
+   the `-setup.exe` for Windows, the `.dmg` for macOS 13+ on Apple Silicon. The macOS app is not
+   notarized: on the first start macOS refuses to open it; allow it under System Settings >
+   Privacy & Security > Open Anyway.
 2. Open the settings (&#x2699;) and choose how to sign in to Onshape:
    - **API keys**: create a key pair in the
      [Onshape developer portal](https://cad.onshape.com/appstore/dev-portal) (read scopes are
@@ -24,8 +27,8 @@ automatically) - no export -> save -> import dance.
    - **Browser session**: paste the `Cookie` header of any request to cad.onshape.com from your
      browser's DevTools (Network tab). Paste a fresh one when it expires.
 
-   Passwords, keys and sessions are stored in the Windows Credential Manager and only ever sent
-   to onshape.com.
+   Passwords, keys and sessions are stored in the Windows Credential Manager or the macOS
+   Keychain and only ever sent to onshape.com.
 
 3. Pick your slicer in the same dialog. Common slicers (Bambu Studio, OrcaSlicer, PrusaSlicer,
    Cura, Creality Print and more) are detected from their default install folders and the first
@@ -53,7 +56,8 @@ calls, the disk caches, exports and the slicer launch live in the Rust backend (
 
 End-to-end check against the real Onshape account (no window, no slicer): run the app with
 `ONSLICER_SELFTEST=1`. It prints one JSON line, writes `selftest-result.json` to the app data
-dir and exits 0 on success, 1 on failure.
+dir and exits 0 on success, 1 on failure. `ONSLICER_SELFTEST=waf` runs only the check of
+Onshape's firewall page, which needs no sign-in.
 
 Built with [Tauri v2](https://v2.tauri.app/). Every push to `main` builds a release;
 installed apps pick it up automatically.

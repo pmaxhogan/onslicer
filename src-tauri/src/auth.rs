@@ -10,8 +10,8 @@
 //! - non-secret settings live in the tauri-plugin-store file `settings.json`
 //!   under the key `auth`: `{ "mode": "apiKey" | "password" | "session",
 //!   "username": "..." }`
-//! - secrets live in the OS credential store (keyring crate, Windows
-//!   Credential Manager), service `com.pmaxhogan.onslicer`, accounts
+//! - secrets live in the OS credential store (keyring crate: Windows
+//!   Credential Manager, macOS login Keychain), service `com.pmaxhogan.onslicer`, accounts
 //!   `api-access-key`, `api-secret-key`, `password`, `session`. Values longer
 //!   than one credential blob allows are split across `<account>.<n>` entries
 //!   (see `write_secret`).
@@ -542,6 +542,22 @@ mod tests {
         assert_eq!(chunk("", 3), vec![""]);
         assert_eq!(chunk("abcdefg", 3), vec!["abc", "def", "g"]);
         assert_eq!(chunk(&"x".repeat(2500), 1000).len(), 3);
+    }
+
+    /// Touches the real credential store, so it is not part of a normal run:
+    /// `cargo test credential_store -- --ignored`. The keyring crate silently
+    /// falls back to an in-memory mock on a platform whose feature is not
+    /// enabled; a second, new entry finds nothing there.
+    #[test]
+    #[ignore]
+    fn credential_store_keeps_a_long_secret() {
+        let account = "selftest-round-trip";
+        let value = "k=v; ".repeat(700);
+        write_secret(account, &value).unwrap();
+        let read = read_secret(account);
+        delete_secret(account).unwrap();
+        assert_eq!(read.unwrap().as_deref(), Some(value.as_str()));
+        assert_eq!(read_secret(account).unwrap(), None);
     }
 
     #[test]

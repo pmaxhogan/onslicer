@@ -1,5 +1,6 @@
 //! Headless end-to-end check against the real Onshape account. Runs instead of
-//! the UI when ONSLICER_SELFTEST=1: prints one JSON line to stdout, writes
+//! the UI when ONSLICER_SELFTEST=1 (or =waf for the firewall check alone,
+//! which needs no sign-in): prints one JSON line to stdout, writes
 //! selftest-result.json in the app data dir, exits 0 on success and 1 on
 //! failure. Never launches a slicer.
 
@@ -12,11 +13,16 @@ use crate::data;
 use crate::model::{export_key, Doc, Element, ExportTarget, Part, Refresh, TabNode};
 use crate::onshape::Onshape;
 use crate::settings;
+use crate::waf;
 
 pub const ENV_VAR: &str = "ONSLICER_SELFTEST";
 
 pub fn requested() -> bool {
-    std::env::var(ENV_VAR).as_deref() == Ok("1")
+    matches!(std::env::var(ENV_VAR).as_deref(), Ok("1" | "waf"))
+}
+
+fn waf_only() -> bool {
+    std::env::var(ENV_VAR).as_deref() == Ok("waf")
 }
 
 #[derive(Serialize, Debug)]
@@ -88,6 +94,12 @@ async fn steps(app: &AppHandle, out: &mut Vec<Step>) -> Result<(), String> {
     let mut step = |name: &'static str, ok: bool, detail: String| {
         out.push(Step { name, ok, detail });
     };
+
+    if waf_only() {
+        let res = waf::selfcheck(app, app.state::<Onshape>().client()).await;
+        step("waf", res.is_ok(), res.unwrap_or_else(|e| e));
+        return Ok(());
+    }
 
     let docs = data::get_docs(app, Refresh::Normal).await?;
     let n = docs.data.items.len();
