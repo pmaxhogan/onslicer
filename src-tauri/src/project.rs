@@ -15,7 +15,7 @@ use crate::files;
 use crate::library::ObjectLayout;
 use crate::link;
 use crate::model::sanitize;
-use crate::names::clean_source;
+use crate::names::clean_link;
 use crate::pinned::{self, Pinned, Snapshots};
 use crate::settings::now_iso;
 use crate::source::{sig16, Kind, Source};
@@ -838,9 +838,7 @@ pub async fn read_links(project: &Path) -> Result<(Value, HashSet<String>), Stri
         .ok_or("this project has no Onshape links")?;
     link::parse(&data)?;
     let links = data["links"].as_array_mut().into_iter().flatten();
-    for source in links.filter_map(|l| l.get_mut("source")) {
-        clean_source(source);
-    }
+    links.for_each(clean_link);
     let names = data["links"].as_array().into_iter().flatten();
     let used = names
         .filter_map(|l| l["mesh_file"].as_str())

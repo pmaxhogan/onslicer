@@ -7,17 +7,28 @@
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-/// In characters. More than fits anywhere it is shown.
+/// In bytes; the host takes no longer ones.
 const MAX: usize = 200;
 
-/// On one line, without control characters, and not endless.
-pub fn cleaned(name: &str) -> String {
-    let plain = |c: char| match c {
+/// Without control characters, so also without line breaks.
+fn plain(c: char) -> char {
+    match c {
         '\u{2028}' | '\u{2029}' => ' ',
         c if c.is_control() => ' ',
         c => c,
-    };
-    name.chars().take(MAX).map(plain).collect()
+    }
+}
+
+/// On one line, and not endless.
+pub fn cleaned(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars().map(plain) {
+        if out.len() + c.len_utf8() > MAX {
+            break;
+        }
+        out.push(c);
+    }
+    out
 }
 
 pub fn clean<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
@@ -32,8 +43,27 @@ pub fn list<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     Vec::<String>::deserialize(d).map(|l| l.iter().map(|s| cleaned(s)).collect())
 }
 
+/// All texts of a raw link: it may come from somebody else's project, and the
+/// host takes none with a control character.
+pub fn clean_link(link: &mut Value) {
+    fn walk(v: &mut Value) {
+        match v {
+            Value::String(s) if s.chars().any(|c| plain(c) != c) => {
+                *s = s.chars().map(plain).collect();
+            }
+            Value::Array(all) => all.iter_mut().for_each(walk),
+            Value::Object(all) => all.values_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    walk(link);
+    if let Some(source) = link.get_mut("source") {
+        clean_source(source);
+    }
+}
+
 /// The names in the raw `source` of a link, see `source::Source`.
-pub fn clean_source(source: &mut Value) {
+fn clean_source(source: &mut Value) {
     const NAMES: [&str; 4] = [
         "document_name",
         "element_name",
@@ -69,7 +99,9 @@ mod tests {
             cleaned("Geh\u{e4}use \"5 mm\" <1>"),
             "Geh\u{e4}use \"5 mm\" <1>"
         );
-        assert_eq!(cleaned(&"\u{e4}".repeat(5000)).chars().count(), MAX);
+        // Two bytes each, after one of one.
+        let long = cleaned(&format!("a{}", "\u{e4}".repeat(5000)));
+        assert_eq!(long.len(), MAX - 1);
     }
 
     fn read<T: serde::de::DeserializeOwned>(v: Value) -> T {
@@ -108,10 +140,10 @@ mod tests {
         ] {
             assert_eq!(name, GOOD);
         }
-        let mut same = raw;
-        clean_source(&mut same);
-        assert_eq!(read::<Source>(same.clone()), source);
-        assert!(!same.to_string().contains("\\n"));
+        let mut link = json!({ "source": raw, "history": [{ "event": "a\nb" }] });
+        clean_link(&mut link);
+        assert_eq!(link["history"][0]["event"], "a b");
+        assert_eq!(read::<Source>(link["source"].take()), source);
     }
 
     #[test]

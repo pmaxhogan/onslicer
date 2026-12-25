@@ -15,6 +15,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use hmac::{Hmac, KeyInit, Mac};
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
@@ -34,6 +35,7 @@ const MAX_CONNECTIONS: usize = 200;
 const HEADER_TIMEOUT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
 /// How long a request for news is held. Below the usual 30 s and 60 s limits.
 pub const HOLD: Duration = Duration::from_secs(25);
+const CHALLENGE: &str = "x-onslicer-challenge";
 const PAGE_POLICY: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; \
     img-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
@@ -84,6 +86,8 @@ pub trait Backend: Send + Sync + 'static {
 struct Shared<B> {
     backend: B,
     token: [u8; 32],
+    /// For [`proof`].
+    key: Hmac<Sha256>,
     /// The only Host this server answers to.
     host: String,
 }
@@ -119,12 +123,27 @@ async fn own_requests_only<B: Backend>(
     next.run(request).await
 }
 
-async fn with_token<B: Backend>(State(app): App<B>, request: Request, next: Next) -> Response {
-    let given = header(request.headers(), header::AUTHORIZATION)
+fn has_token<B>(app: &Shared<B>, headers: &HeaderMap) -> bool {
+    header(headers, header::AUTHORIZATION)
         .and_then(|v| v.strip_prefix("Bearer "))
         // Hashes, so that the time a comparison takes tells nothing.
-        .is_some_and(|t| digest(t) == app.token);
-    if !given {
+        .is_some_and(|t| digest(t) == app.token)
+}
+
+/// That we know the token of `key`: 64 hex digits, for 64 of them.
+fn proof(key: &Hmac<Sha256>, challenge: &str) -> Option<String> {
+    let random = challenge.len() == 64 && challenge.bytes().all(|b| b.is_ascii_hexdigit());
+    random.then(|| {
+        let mut mac = key.clone();
+        mac.update(b"onslicer-engine:");
+        mac.update(challenge.as_bytes());
+        let code = mac.finalize().into_bytes();
+        code.iter().map(|b| format!("{b:02x}")).collect()
+    })
+}
+
+async fn with_token<B: Backend>(State(app): App<B>, request: Request, next: Next) -> Response {
+    if !has_token(&app, request.headers()) {
         return refuse(StatusCode::UNAUTHORIZED, "no valid token");
     }
     let mut response = next.run(request).await;
@@ -134,13 +153,24 @@ async fn with_token<B: Backend>(State(app): App<B>, request: Request, next: Next
     response
 }
 
-async fn health() -> Response {
-    Json(json!({
+/// Also for a host that has not given its token yet: it asks with a random
+/// challenge, and only who knows the token can give the right proof.
+async fn health<B: Backend>(State(app): App<B>, headers: HeaderMap) -> Response {
+    let challenge = headers.get(CHALLENGE).and_then(|v| v.to_str().ok());
+    let proof = challenge.and_then(|c| proof(&app.key, c));
+    if proof.is_none() && !has_token(&app, &headers) {
+        return refuse(StatusCode::UNAUTHORIZED, "no valid token");
+    }
+    let mut answer = json!({
         "ok": true,
         "protocol": PROTOCOL,
         "version": env!("CARGO_PKG_VERSION"),
-    }))
-    .into_response()
+    });
+    if let Some(proof) = proof {
+        answer["proof"] = proof.into();
+    }
+    let headers = [(header::CACHE_CONTROL, "no-store")];
+    (headers, Json(answer)).into_response()
 }
 
 async fn call<B: Backend>(
@@ -247,10 +277,10 @@ pub async fn serve<B: Backend>(
     let shared = Arc::new(Shared {
         backend,
         token: digest(token),
+        key: Hmac::new_from_slice(token.as_bytes()).map_err(std::io::Error::other)?,
         host: listener.local_addr()?.to_string(),
     });
     let api = Router::new()
-        .route("/health", get(health))
         .route("/pending", get(pending::<B>))
         .route("/call/{command}", post(call::<B>))
         .route("/host/web-check", post(web_check::<B>))
@@ -263,6 +293,7 @@ pub async fn serve<B: Backend>(
             with_token::<B>,
         ));
     let app = Router::new()
+        .route("/api/health", get(health::<B>))
         .nest("/api", api)
         .fallback(get(page::<B>))
         .layer(middleware::from_fn_with_state(
@@ -386,6 +417,30 @@ mod tests {
 
     async fn status(request: RequestBuilder) -> u16 {
         request.send().await.unwrap().status().as_u16()
+    }
+
+    #[tokio::test]
+    async fn the_host_can_check_who_answers_before_it_gives_its_token() {
+        // The same in the tests of the host.
+        let key = Hmac::new_from_slice("a".repeat(64).as_bytes()).unwrap();
+        assert_eq!(
+            proof(&key, &"0".repeat(64)).unwrap(),
+            "2539ae8a14bf0e20b297afe87d8270433dde47ab279dd9c3349d476b632d1f3d"
+        );
+        let r = start().await;
+        let ask = |path: &str, challenge: &str| r.get(path).header(CHALLENGE, challenge);
+        let challenge = "0f".repeat(32);
+        let answer = ask("/api/health", &challenge).send().await.unwrap();
+        assert_eq!(answer.status(), 200);
+        let answer: Value = answer.json().await.unwrap();
+        let key = Hmac::new_from_slice(TOKEN.as_bytes()).unwrap();
+        assert_eq!(answer["proof"], proof(&key, &challenge).unwrap());
+        assert_eq!(answer["ok"], true);
+        for wrong in ["", "0f", &"0g".repeat(32), &"0f".repeat(33)] {
+            assert_eq!(status(ask("/api/health", wrong)).await, 401, "{wrong}");
+        }
+        // It opens nothing else.
+        assert_eq!(status(ask("/api/pending", &challenge)).await, 401);
     }
 
     #[tokio::test]

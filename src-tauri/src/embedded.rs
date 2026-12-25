@@ -328,6 +328,10 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
         "protocol": server::PROTOCOL,
         "port": port,
         "version": env!("CARGO_PKG_VERSION"),
+        // Asked for in `server::health`.
+        "proof": true,
+        // The template and exports are below it, meshes beside their project.
+        "dataDir": crate::data::app_data_dir(app)?,
     });
     let mut out = std::io::stdout();
     writeln!(out, "{ready}")

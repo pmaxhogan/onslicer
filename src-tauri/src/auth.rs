@@ -1032,6 +1032,8 @@ mod tests {
     #[tokio::test]
     async fn nothing_was_sent_without_a_connection() {
         let mut f = Fake::new(None, &[&signed_in()]);
+        // Windows tries for two seconds.
+        f.auth.client = crate::onshape::http_client();
         let url = std::mem::replace(&mut f.url, "http://127.0.0.1:1/".parse().unwrap());
         f.request().await.unwrap_err();
         f.url = url;
