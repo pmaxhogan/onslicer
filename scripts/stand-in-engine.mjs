@@ -198,11 +198,12 @@ engine.stdout.on("data", (chunk) => {
       const chunks = [];
       for await (const part of request) chunks.push(part);
       let body = Buffer.concat(chunks);
-      const { authorization, "content-type": type } = request.headers;
-      const headers = {
-        ...(authorization && { authorization }),
-        ...(type && { "content-type": type }),
-      };
+      const { authorization } = request.headers;
+      const headers = Object.fromEntries(
+        ["authorization", "content-type", "x-onslicer-challenge"]
+          .filter((name) => request.headers[name])
+          .map((name) => [name, request.headers[name]]),
+      );
       const pass = async (path, content) => {
         const answer = await fetch(real + path, {
           method: request.method,
