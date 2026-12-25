@@ -22,6 +22,7 @@ const unsure = (name: string): UnsurePart => ({
   meshFile: `${name}.stl`,
   unclear: false,
   readings: [],
+  stuck: null,
   sizeBefore: [],
   sizeAfter: [1, 2, 3],
   stayed: null,
@@ -62,9 +63,9 @@ describe("an old cut that can be read in several ways", () => {
   });
 
   it("cannot be answered when nobody can tell", () => {
-    const [part] = ask({ ...bar, readings: [] })?.parts ?? [];
+    const [part] = ask({ ...bar, readings: [], stuck: "too old" })?.parts ?? [];
     expect(part.options).toHaveLength(1);
-    expect(part.lines[0]).toContain("cannot be made again");
+    expect(part.lines).toEqual(["too old"]);
   });
 
   it("keeps the answers in the order of the questions", () => {

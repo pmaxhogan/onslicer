@@ -16,6 +16,7 @@ use crate::bridge;
 use crate::checks::Checks;
 use crate::receiver::{self, Pick, Received};
 use crate::server::{self, Answer, Backend, CallError, Passed, Pending, WebCheck};
+use crate::tool;
 use crate::waf;
 
 /// How long an export waits for the user to pass Onshape's check.
@@ -268,6 +269,10 @@ impl Embedded {
         self.show(|p| p.menu_problem = problem);
     }
 
+    fn tool_problem(&self, problem: Option<String>) {
+        self.show(|p| p.tool_problem = problem);
+    }
+
     /// The user does not want to do the check now.
     pub fn cancel_web_check(&self) {
         self.set_waiting(None);
@@ -350,6 +355,13 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
         },
         move |problem| menu.state::<Embedded>().menu_problem(problem),
     );
+    let page = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Some(problem) = tool::problem(tool::Cli::find()).await {
+            eprintln!("{problem}");
+            page.state::<Embedded>().tool_problem(Some(problem));
+        }
+    });
     exit_with_host(app.clone());
     Ok(())
 }

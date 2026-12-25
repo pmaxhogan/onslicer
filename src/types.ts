@@ -256,6 +256,8 @@ export interface Pending {
   picked: Pick | null;
   // Why the menu item does not reach this app.
   menuProblem: string | null;
+  // Why not everything here can be done with projects.
+  toolProblem: string | null;
 }
 
 // invoke("read_link"): what the user points at in Onshape.
@@ -292,8 +294,11 @@ export interface UnsurePart {
   link: string;
   meshFile: string;
   // First of all it has to be said where the old cut was: one of `readings`.
+  // Only for closed projects; the program around the page does not send these.
   unclear: boolean;
   readings: { n: number; text: string; likely: boolean; pieces: string[] }[];
+  // Why there are none.
+  stuck: string | null;
   sizeBefore: number[];
   sizeAfter: number[];
   stayed: number | null;

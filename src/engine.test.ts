@@ -81,6 +81,7 @@ it("watch shows each state once and survives errors", async () => {
     webCheck: null,
     picked: null,
     menuProblem: null,
+    toolProblem: null,
   });
   const answers: (Pending | Error)[] = [p(0), p(0), new Error("down"), p(2)];
   const asked: (number | undefined)[] = [];

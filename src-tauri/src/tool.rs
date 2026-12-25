@@ -87,7 +87,11 @@ pub struct Abilities {
     pub add: bool,
     /// Make one object of several parts.
     pub group: bool,
+    /// Take an answer to how an old cut is to be read.
+    pub reading: bool,
 }
+
+const TOO_OLD: &str = "This build's project tool is older than the app expects";
 
 impl Abilities {
     pub fn of(version: &Value) -> Result<Self, String> {
@@ -97,8 +101,34 @@ impl Abilities {
         Ok(Self {
             add: contract >= 2,
             group: contract >= 2,
+            reading: version["features"]
+                .as_array()
+                .is_some_and(|all| all.contains(&"reading".into())),
         })
     }
+
+    /// What the page offers and this version cannot do.
+    fn lacks(self) -> Option<String> {
+        let all = [
+            (self.add, "add parts to a project"),
+            (self.group, "make one object of several parts"),
+            (
+                self.reading,
+                "update a part whose old cut can be read in several ways",
+            ),
+        ];
+        let not: Vec<_> = all.iter().filter(|(can, _)| !can).map(|a| a.1).collect();
+        (!not.is_empty()).then(|| format!("{TOO_OLD}: it cannot {}.", not.join(", nor ")))
+    }
+}
+
+/// Why projects cannot be written, or not everything can be done with them.
+pub async fn problem(tool: Result<Cli, String>) -> Option<String> {
+    let abilities = match tool {
+        Ok(tool) => tool.abilities().await,
+        Err(e) => Err(e),
+    };
+    abilities.map_or_else(Some, Abilities::lacks)
 }
 
 /// What came of a call. Only `Done` has written anything.
@@ -152,6 +182,8 @@ pub struct Unsure {
     pub unclear: bool,
     /// What can be answered to that. None: the part cannot be updated.
     pub readings: Vec<Reading>,
+    /// Why there is no answer.
+    pub stuck: Option<String>,
     /// In mm, along x, y and z.
     pub size_before: Vec<f64>,
     pub size_after: Vec<f64>,
@@ -225,26 +257,36 @@ pub fn skipped(json: &Value) -> Vec<String> {
     all.map(|s| text(&s["link"])).collect()
 }
 
-fn unsure(u: &Value) -> Unsure {
+/// `current`: the tool says its contract in each result, as it does since
+/// it takes an answer to the question.
+fn unsure(u: &Value, current: bool) -> Unsure {
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
     let sizes = |v: &Value| list(v).iter().filter_map(Value::as_f64).collect();
-    let readings = list(&u["readings"]);
+    let unclear = list(&u["reasons"]).contains(&"cut-inferred-ambiguous".into());
+    let readings: Vec<_> = list(&u["readings"])
+        .iter()
+        .filter(|r| r["selectable"] == true)
+        .filter_map(|r| {
+            Some(Reading {
+                n: r["n"].as_u64()?,
+                text: text(&r["text"]),
+                likely: r["used"] == true,
+                pieces: list(&r["pieces"]).iter().map(text).collect(),
+            })
+        })
+        .collect();
+    let stuck = (unclear && readings.is_empty()).then(|| match current {
+        true => {
+            "It cannot be told how the part was turned, so its cut cannot be made again.".into()
+        }
+        false => format!("{TOO_OLD}: it cannot be told which cut is the right one."),
+    });
     Unsure {
         link: text(&u["link"]),
         mesh_file: text(&u["mesh_file"]),
-        unclear: list(&u["reasons"]).contains(&"cut-inferred-ambiguous".into()),
-        readings: readings
-            .iter()
-            .filter(|r| r["selectable"] == true)
-            .filter_map(|r| {
-                Some(Reading {
-                    n: r["n"].as_u64()?,
-                    text: text(&r["text"]),
-                    likely: r["used"] == true,
-                    pieces: list(&r["pieces"]).iter().map(text).collect(),
-                })
-            })
-            .collect(),
+        unclear,
+        readings,
+        stuck,
         size_before: sizes(&u["size_before"]),
         size_after: sizes(&u["size_after"]),
         stayed: u["stayed"].as_f64(),
@@ -279,7 +321,11 @@ pub fn outcome(code: i32, json: &Value) -> Outcome {
                 return Outcome::Moved { parts };
             }
             let all = json["decision"]["unsure"].as_array();
-            let parts: Vec<_> = all.into_iter().flatten().map(unsure).collect();
+            let parts: Vec<_> = {
+                let current = json["contract"].is_u64();
+                let all = all.into_iter().flatten();
+                all.map(|u| unsure(u, current)).collect()
+            };
             // Every part we name has a link, and the answer goes by it.
             if parts.is_empty() || parts.iter().any(|p| p.unclear && p.link.is_empty()) {
                 let error = "the project tool asks something this version does not know".into();
@@ -326,8 +372,35 @@ mod tests {
         let of = |v: Value| Abilities::of(&v);
         assert!(of(json!({})).is_err());
         assert_eq!(of(json!({ "contract": 1 })), Ok(Abilities::default()));
-        let new = of(json!({ "contract": 3 })).unwrap();
-        assert!(new.add && new.group);
+        let two = of(json!({ "contract": 2 })).unwrap();
+        assert!(two.add && two.group);
+        let said = two.lacks().unwrap();
+        assert!(said.contains("older than the app expects"), "{said}");
+        assert!(
+            said.contains("old cut") && !said.contains("add parts"),
+            "{said}"
+        );
+        let new = of(json!({ "contract": 4, "features": ["add", "reading", "x"] }));
+        assert_eq!(new.unwrap().lacks(), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_tool_that_is_too_old_is_told_at_the_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::files::tests::TempDir::new();
+        let file = dir.0.join("tool");
+        let says = |version: &str| {
+            std::fs::write(&file, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
+            std::fs::set_permissions(&file, PermissionsExt::from_mode(0o700)).unwrap();
+            problem(Ok(Cli(file.clone())))
+        };
+        let old = says(r#"{"contract": 2}"#).await.unwrap();
+        assert!(old.contains("older than the app expects"), "{old}");
+        let new = says(r#"{"contract": 3, "features": ["reading"]}"#).await;
+        assert_eq!(new, None);
+        assert!(says("").await.is_some());
+        assert_eq!(problem(Err("missing".into())).await, Some("missing".into()));
     }
 
     #[test]
@@ -354,6 +427,21 @@ mod tests {
     }
 
     #[test]
+    fn a_question_without_an_answer_says_why() {
+        let unsure = json!({ "link": "l_0", "reasons": ["cut-inferred-ambiguous"],
+            "readings": [{ "n": 1, "text": "x", "used": true }] });
+        let why = |mut result: Value| {
+            result["decision"] = json!({ "unsure": [unsure] });
+            match outcome(4, &result) {
+                Outcome::Unsure { parts } => parts[0].stuck.clone().unwrap(),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(why(json!({ "contract": 3 })).contains("turned"));
+        assert!(why(json!({})).contains("older than the app expects"));
+    }
+
+    #[test]
     fn only_readings_that_can_be_chosen_are_offered() {
         let reading = |n: u64, selectable: Value| {
             json!({ "n": n, "text": "cut at x = 1.00 mm", "used": n == 3,
@@ -368,7 +456,10 @@ mod tests {
             ];
             let unsure = json!({ "link": link, "mesh_file": "bar.stl", "readings": readings,
                 "reasons": ["cut-large-change", "cut-inferred-ambiguous"] });
-            outcome(4, &json!({ "decision": { "unsure": [unsure] } }))
+            outcome(
+                4,
+                &json!({ "contract": 3, "decision": { "unsure": [unsure] } }),
+            )
         };
         let Outcome::Unsure { parts } = asked(json!("l_0")) else {
             panic!("not a question")
@@ -377,6 +468,7 @@ mod tests {
         let offered: Vec<_> = parts[0].readings.iter().map(|r| (r.n, r.likely)).collect();
         assert_eq!(offered, [(2, false), (3, true)]);
         assert_eq!(parts[0].readings[0].pieces, ["bar_A", "bar_B"]);
+        assert_eq!(parts[0].stuck, None);
         // The answer could not say for which part it is.
         assert!(matches!(asked(Value::Null), Outcome::Failed { .. }));
     }

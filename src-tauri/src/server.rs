@@ -62,6 +62,8 @@ pub struct Pending {
     pub picked: Option<Pick>,
     /// Why Onshape's menu item does not reach this app.
     pub menu_problem: Option<String>,
+    /// See `tool::problem`.
+    pub tool_problem: Option<String>,
 }
 
 /// Onshape wants to see a browser, and maybe a person (waf.rs).
@@ -550,7 +552,8 @@ mod tests {
         let first: Value = ask("").send().await.unwrap().json().await.unwrap();
         assert_eq!(
             first,
-            json!({ "version": 0, "webCheck": null, "picked": null, "menuProblem": null })
+            json!({ "version": 0, "webCheck": null, "picked": null, "menuProblem": null,
+                "toolProblem": null })
         );
         let waiting = tokio::spawn(ask("?after=0").send());
         tokio::time::sleep(Duration::from_millis(50)).await;

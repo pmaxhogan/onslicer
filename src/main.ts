@@ -151,9 +151,12 @@ function onPending(p: Pending): void {
   const check = JSON.stringify(p.webCheck);
   if (check !== webCheckShown) showWebCheck(p.webCheck);
   webCheckShown = check;
-  const menu = $("#menu-problem");
-  menu.hidden = !p.menuProblem;
-  menu.textContent = p.menuProblem ?? "";
+  const tell = (id: string, problem: string | null) => {
+    $(id).hidden = !problem;
+    $(id).textContent = problem ?? "";
+  };
+  tell("#menu-problem", p.menuProblem);
+  tell("#tool-problem", p.toolProblem);
   if (p.picked) void takePicked(p.picked);
 }
 

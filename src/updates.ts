@@ -87,9 +87,7 @@ export function question(outcome: Outcome): Question | null {
         "one. Where was it cut? Positions are those in the Onshape part.",
       parts: unclear.map((p) => ({
         name: partName(p.meshFile),
-        lines: p.readings.length
-          ? []
-          : ["It cannot be told how the part was turned, so its cut cannot be made again."],
+        lines: p.stuck ? [p.stuck] : [],
         options: readingOptions(p),
       })),
       choices: [{ label: "Continue", answers: {} }],
