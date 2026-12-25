@@ -1961,4 +1961,42 @@ pub mod tests {
             }
         }
     }
+
+    /// One body gone and another one new: maybe the same, and maybe not.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_does_not_guess_about_a_replaced_body() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap());
+        let dir = TempDir::new();
+        let (project, mesh) = (dir.0.join("split.3mf"), dir.0.join("part.stl"));
+        std::fs::copy(sample.join("split-not-recorded.3mf"), &project).unwrap();
+        std::fs::copy(sample.join("split/part.stl"), &mesh).unwrap();
+        // Without the body beyond x = 70, the third one.
+        let new = std::fs::read(sample.join("split/added/part.stl")).unwrap();
+        let x = |t: &&[u8]| f32::from_le_bytes(t[12..16].try_into().unwrap());
+        let left: Vec<_> = new[84..].chunks(50).filter(|t| x(t) < 70.0).collect();
+        let count = u32::try_from(left.len()).unwrap().to_le_bytes();
+        let new = [&new[..80], &count, &left.concat()].concat();
+        let mut part = parts(&dir.0.join("cache"), &sources("e1", &["JHD"])).await[0].clone();
+        part.pinned.file = dir.0.join("new.stl");
+        part.pinned.export.fp = crate::mesh::fingerprint(&new).unwrap();
+        std::fs::write(&part.pinned.file, new).unwrap();
+        let before = (
+            std::fs::read(&project).unwrap(),
+            std::fs::read(&mesh).unwrap(),
+        );
+        let change = [change("l_0", &part)];
+        let done = update(&tool, &project, &change, &Answers::default()).await;
+        let Outcome::Refused { reasons } = done.unwrap().outcome else {
+            panic!("not refused");
+        };
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert!(reasons[0].contains("part.stl_3. Delete that part"));
+        let after = (
+            std::fs::read(&project).unwrap(),
+            std::fs::read(&mesh).unwrap(),
+        );
+        assert!(before == after, "nothing may change");
+    }
 }

@@ -245,6 +245,23 @@ fn refusal(finding: &Value, said: String) -> String {
         (Some("cut-body-added"), _) => {
             return said + " (This part was split. Open the project and update it there.)";
         }
+        // Not what comes after that: the new shape is not always added.
+        (Some("cut-body-replaced"), _) => {
+            let names = finding["parts"].as_array().into_iter().flatten();
+            let names: Vec<_> = names.filter_map(Value::as_str).collect();
+            let (which, what) = match names.len() {
+                0 | 1 => ("One part of this split", "that part"),
+                _ => ("Some parts of this split", "those parts"),
+            };
+            let names = match names.is_empty() {
+                true => String::new(),
+                false => format!(": {}", names.join(", ")),
+            };
+            return format!(
+                "{which} changed so much that the new shape cannot be matched{names}. Delete \
+                 {what} in the slicer, save, and update again."
+            );
+        }
         (Some("old-mesh-differs"), _) | (Some("split-part"), Some("not-in-old-file")) => {
             "It no longer matches the mesh that it was made from"
         }
@@ -435,6 +452,20 @@ mod tests {
             assert!(text.starts_with("a.stl: ") && text.contains(said), "{text}");
             assert!(text.contains("add the part again"), "{text}");
         }
+        let replaced = |parts: Value| {
+            let finding = json!({ "level": "refuse", "code": "cut-body-replaced", "text": "no",
+                "parts": parts, "new_bodies": [[1, 2, 3]] });
+            findings(&json!({ "findings": [finding] }), &["refuse"]).join("")
+        };
+        let one = replaced(json!(["x.stl_3"]));
+        assert!(one.contains("matched: x.stl_3. Delete that part"), "{one}");
+        assert!(!one.contains("added") && !one.contains("Open the project"));
+        let two = replaced(json!(["x.stl_2", "x.stl_3"]));
+        assert!(
+            two.contains("x.stl_2, x.stl_3. Delete those parts"),
+            "{two}"
+        );
+        assert!(replaced(Value::Null).contains("matched. Delete that part"));
         assert_eq!(why("cut-bodies-merged", None), "a.stl: no");
         // Later tools only warn of it: they have done it themselves.
         let added = json!({ "level": "warn", "code": "cut-body-added", "text": "new" });
