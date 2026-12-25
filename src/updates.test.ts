@@ -137,6 +137,10 @@ describe("question", () => {
     const asked = question({ kind: "moved", parts });
     expect(asked?.parts).toEqual([{ name: "lid", lines: ["Keep: s", "Move: f"] }]);
     expect(asked?.choices.map((c) => c.answers.whenMoved)).toEqual(["stay", "follow"]);
+    expect(asked?.text).toContain("seems to have moved");
+    expect(asked?.text).not.toContain("grew");
+    const cut = question({ kind: "moved", parts: [{ ...parts[0], cut: true }] });
+    expect(cut?.text).toContain("If it only grew at one end, keep the place.");
   });
 
   it("shows how much a cut part changed", () => {

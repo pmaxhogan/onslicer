@@ -86,8 +86,14 @@ export function addAnswers(all: Answers, more: Answers): Answers {
 // first choice is the careful one.
 export function question(outcome: Outcome): Question | null {
   if (outcome.kind === "moved") {
+    // A cut part that only grew at one end looks the same to the tool.
+    const cut = outcome.parts.some((p) => p.cut);
     return {
-      text: "The whole part was moved inside its Onshape tab. Should it move on the plate as well?",
+      text:
+        "The part seems to have moved as a whole inside its Onshape tab. " +
+        (cut
+          ? "Should it, or its cut, move here as well? If it only grew at one end, keep the place."
+          : "Should it move on the plate as well?"),
       parts: outcome.parts.map((p) => ({
         name: partName(p.meshFile),
         lines: [`Keep: ${p.stay}`, `Move: ${p.follow}`],
