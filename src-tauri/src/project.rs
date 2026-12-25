@@ -2272,9 +2272,6 @@ pub mod tests {
         part.pinned.export.fp = crate::mesh::fingerprint(&new).unwrap();
         std::fs::write(&part.pinned.file, new).unwrap();
         let change = [change("l_0", &part)];
-        // Writes the link data of the sample as ours are, once.
-        let careful = Answers::careful();
-        update(&tool, &project, &change, &careful).await.unwrap();
         let before = (
             std::fs::read(&project).unwrap(),
             std::fs::read(&mesh).unwrap(),
@@ -2323,34 +2320,77 @@ pub mod tests {
         assert!(kept.any(|f| f == before.0));
     }
 
+    /// Changes one text file inside a project.
+    fn rewrite(project: &Path, name: &str, change: impl Fn(String) -> String) {
+        use std::io::Read;
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(project).unwrap()).unwrap();
+        let mut entries = vec![];
+        for i in 0..zip.len() {
+            let (mut entry, mut bytes) = (zip.by_index(i).unwrap(), vec![]);
+            entry.read_to_end(&mut bytes).unwrap();
+            let at = entry.name().unwrap().to_string();
+            if at == name {
+                bytes = change(String::from_utf8(bytes).unwrap()).into_bytes();
+            }
+            entries.push((at, bytes));
+        }
+        let entries: Vec<_> = entries.iter().map(|(n, b)| (n.as_str(), &b[..])).collect();
+        write_zip(project, &entries);
+    }
+
+    /// The user can name any part like a linked one. It is left alone, and said.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_says_which_part_only_has_the_name() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let template = PathBuf::from(std::env::var_os("ONSLICER_TEMPLATE").unwrap());
+        let (dir, fake) = (TempDir::new(), Fake::new());
+        let (cache, from) = (dir.0.join("cache"), sources("e1", &["JHD", "JFD"]));
+        let mut both = vec![];
+        for (source, (rev, size)) in from.iter().zip([("t1", 5.0), ("t2", 9.0)]) {
+            fake.change(rev, &[("e1", rev)], size);
+            let s = state(&fake, &cache, rev).await;
+            let export = pinned::export(&fake, &cache, source, &s).await.unwrap();
+            both.push(NewPart::new(export, &s));
+        }
+        let made = create(&tool, &dir.0, "box", &template, &both, PER_PART).await;
+        let project = made.unwrap().path.unwrap();
+        rewrite(&project, "Metadata/model_settings.config", |text| {
+            text.replace("JFD", "JHD")
+        });
+        rewrite(&project, LINK_ENTRY, |text| {
+            let mut data: Value = serde_json::from_str(&text).unwrap();
+            data["links"].as_array_mut().unwrap().truncate(1);
+            data.to_string()
+        });
+        fake.change("t3", &[("e1", "t3")], 5.5);
+        let s = state(&fake, &cache, "t3").await;
+        let export = pinned::export(&fake, &cache, &from[0], &s).await.unwrap();
+        let new = change(&linked(&project).links[0].id, &NewPart::new(export, &s));
+        let done = update(&tool, &project, &[new], &Answers::default())
+            .await
+            .unwrap();
+        assert_eq!(done.updated, 1, "{done:?}");
+        let said = |w: &String| w.starts_with("JHD.stl: ") && w.contains("same name");
+        assert!(done.warnings.iter().any(said), "{:?}", done.warnings);
+    }
+
     /// An older app saves projects whose parts have no guid.
     #[tokio::test]
     #[ignore = "needs onslicer-cli"]
     async fn the_real_tool_updates_the_right_part_without_a_guid() {
-        use std::io::Read;
         let tool = crate::tool::Cli::find().unwrap();
         let template = PathBuf::from(std::env::var_os("ONSLICER_TEMPLATE").unwrap());
         let dir = TempDir::new();
         let both = parts(&dir.0.join("cache"), &sources("e1", &["JHD", "JFD"])).await;
         let made = create(&tool, &dir.0, "box", &template, &both, PER_PART).await;
         let project = made.unwrap().path.unwrap();
-        let mut zip = zip::ZipArchive::new(std::fs::File::open(&project).unwrap()).unwrap();
-        let mut entries = vec![];
-        for i in 0..zip.len() {
-            let (mut entry, mut bytes) = (zip.by_index(i).unwrap(), vec![]);
-            entry.read_to_end(&mut bytes).unwrap();
-            let name = entry.name().unwrap().to_string();
-            if name == "Metadata/model_settings.config" {
-                let text = String::from_utf8(bytes).unwrap();
-                let mut pieces = text.split(" uuid=\"");
-                let first = pieces.next().unwrap().to_string();
-                let rest = pieces.map(|p| p.split_once('"').unwrap().1);
-                bytes = rest.fold(first, |all, p| all + p).into_bytes();
-            }
-            entries.push((name, bytes));
-        }
-        let entries: Vec<_> = entries.iter().map(|(n, b)| (n.as_str(), &b[..])).collect();
-        write_zip(&project, &entries);
+        rewrite(&project, "Metadata/model_settings.config", |text| {
+            let mut pieces = text.split(" uuid=\"");
+            let first = pieces.next().unwrap().to_string();
+            let rest = pieces.map(|p| p.split_once('"').unwrap().1);
+            rest.fold(first, |all, p| all + p)
+        });
 
         let links = linked(&project).links;
         let look = async || {
