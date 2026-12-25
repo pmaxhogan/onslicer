@@ -378,23 +378,6 @@ pub mod tests {
         zip.finish().unwrap();
     }
 
-    /// A copy of a project with other link data.
-    pub fn with_data(from: &Path, to: &Path, data: &Value) {
-        let mut zip = zip::ZipArchive::new(File::open(from).unwrap()).unwrap();
-        let mut entries = vec![(LINK_ENTRY.to_string(), data.to_string().into_bytes())];
-        for at in 0..zip.len() {
-            let mut entry = zip.by_index(at).unwrap();
-            let name = entry.name().unwrap().into_owned();
-            if name != LINK_ENTRY {
-                let mut bytes = vec![];
-                entry.read_to_end(&mut bytes).unwrap();
-                entries.push((name, bytes));
-            }
-        }
-        let entries: Vec<_> = entries.iter().map(|(n, b)| (n.as_str(), &b[..])).collect();
-        write_zip(to, &entries);
-    }
-
     pub fn link_json(id: &str, source: &Source, sig: &str, cad: &str) -> Value {
         json!({
             "id": id,
