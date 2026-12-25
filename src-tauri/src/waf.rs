@@ -19,6 +19,8 @@ use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::webview::Cookie;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
+use crate::embedded;
+
 pub const TOKEN_COOKIE: &str = "aws-waf-token";
 const LABEL: &str = "onshape-check";
 /// A silent challenge usually finishes in a second or two in the hidden
@@ -175,7 +177,12 @@ pub async fn solve(
     if let Some(old) = app.get_webview_window(LABEL) {
         let _ = old.destroy();
     }
-    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(url.clone()))
+    let mut window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(url.clone()));
+    if let Some(dir) = embedded::data_dir(app) {
+        // On Windows; else its files go to the user's profile. macOS ignores it.
+        window = window.data_directory(dir.join("browser"));
+    }
+    let window = window
         .title("onslicer - Onshape security check")
         .inner_size(520.0, 680.0)
         .center()

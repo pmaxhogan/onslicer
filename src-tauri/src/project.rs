@@ -2280,22 +2280,23 @@ pub mod tests {
             assert_eq!(parts[0].replaced[0].size_after.len(), 3);
             parts[0].replaced_id.clone()
         };
-        let yes = |id: String| Answers {
+        let yes = async |id: String| Answers {
             same_part: [("l_0".to_string(), id)].into(),
+            project_state: project_state(&project, &change).await,
             ..Answers::default()
         };
         let seen = id(&ask(Answers::default()).await);
         // An answer to another question.
         let other = seen.chars().rev().collect::<String>();
         assert_ne!(other, seen);
-        assert_eq!(id(&ask(yes(other)).await), seen);
+        assert_eq!(id(&ask(yes(other).await).await), seen);
         assert!(same(), "asked again");
         let careful = ask(Answers::careful()).await;
         assert_eq!((careful.updated, careful.skipped), (0, 1), "{careful:?}");
         assert!(!careful.warnings.is_empty());
         assert!(same(), "each write costs a backup, and only some are kept");
 
-        let done = ask(yes(seen)).await;
+        let done = ask(yes(seen).await).await;
         assert_eq!((done.updated, done.skipped), (1, 0), "{done:?}");
         let about = |w: &String| w.starts_with("part.stl_3: ") && w.contains("same part");
         assert!(done.warnings.iter().any(about), "{:?}", done.warnings);

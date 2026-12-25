@@ -123,6 +123,11 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   only for the project they were listed for (`Answers::project_state`). Without a user it is `Answers::careful`.
   A body of a split part may be another part now (`Unsure::replaced`): `--same-part` goes out only after the user said yes
   to that very question (`replaced_id`), never by itself.
+- Every answer of the user holds only for what was asked about (`Answers::project_state`: the saved project, and the new
+  version of each part); anything else in the call gives "changed", and the user is asked again.
+- What an open project has and its file does not is in `Checks::unsaved` / `added`: go by it, not only by the file.
+- Whether a project is ahead of this computer is decided by Onshape's own time of the document (`doc_modified_at`), not
+  by a clock of ours.
 - `--old-part` only when the project keeps no mesh for the link (`applied.src_entry` in `inspect`): the mesh beside it can be
   older, and then stops the update.
 - After an update that was refused or declined, the old mesh is put back beside the project: never advise "Reload from

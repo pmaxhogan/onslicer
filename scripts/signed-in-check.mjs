@@ -7,8 +7,9 @@
 //
 // The scratch document needs the tabs Box (one part, a list input "Size" with
 // the options Small, the default, and Large), Bodies (several parts) and Asm
-// (an assembly of parts of both, some in a subassembly). The record holds real
-// ids: keep it out of the repo.
+// (an assembly of parts of both, some in a subassembly), and maybe Derived (one
+// part, derived from the small one in Box). The record holds real ids: keep it
+// out of the repo.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -285,6 +286,18 @@ try {
     const lost = notes.states.filter((s) => !/current|updateAvailable/.test(s));
     check(lost.join("; "), lost.length === 0);
   });
+
+  // The engine goes by the state of the part's own tab. If Onshape keeps that
+  // when only the source changes, such a change would be missed.
+  if (tabs.some((t) => t.name === "Derived")) {
+    await send("Derived", null, "derived");
+    await ask('Tab "Box": make the option Small 2 mm taller. Do not open the tab "Derived"');
+    await step("a part derived from another tab follows its source", async (notes, check) => {
+      Object.assign(notes, await changed());
+      const inDerived = notes.waiting.filter((w) => w.startsWith("derived/"));
+      check("the change was missed", inDerived.length === 1);
+    });
+  }
 
   const link = await keyboard.question(
     "\n>> Paste the link of a tab with number inputs in a real document. It is only read.\n   Link, or nothing to skip: ",
