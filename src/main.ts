@@ -474,7 +474,7 @@ async function applyToOpen(
       const message = answers ? { ...payload, answers } : payload;
       const applied = await host.apply(type, message as AddParts & ReloadLinked);
       results = applied.results;
-      const asked = applied.question && question(applied.question);
+      const asked = applied.question && question(applied.question, true);
       if (!asked) break;
       const answer = await askQuestion(name, asked);
       if (!answer) {
@@ -880,7 +880,7 @@ async function askQuestion(name: string, asked: Question): Promise<Picked | null
     button.textContent = choice.label;
     button.onclick = () => {
       const picked = [...dlg.querySelectorAll<HTMLInputElement>("#question-parts input:checked")];
-      const options = asked.parts.filter((part) => part.options);
+      const options = asked.parts.filter((part) => part.options && !choice.forAll);
       const given = options
         .map((part, at) => part.options?.[Number(picked[at].value)].answers ?? {})
         .reduce(addAnswers, choice.answers);

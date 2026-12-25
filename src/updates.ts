@@ -1,7 +1,15 @@
 // The pure half of bringing projects up to date: what is new, what the open
 // project already has, and what is said about a result.
 import type { ApplyResult } from "./host";
-import type { Answers, LinkView, Outcome, ProjectUpdate, ProjectView, UnsurePart } from "./types";
+import type {
+  Answers,
+  LinkView,
+  MovedPart,
+  Outcome,
+  ProjectUpdate,
+  ProjectView,
+  UnsurePart,
+} from "./types";
 import { problem } from "./send";
 import { plural } from "./ui";
 
@@ -33,7 +41,8 @@ export interface Question {
   text: string;
   // `options`: one of them has to be chosen for the part.
   parts: { name: string; lines: string[]; link?: string; options?: Option[] }[];
-  choices: { label: string; answers: Picked }[];
+  // `forAll`: whatever is chosen for the parts.
+  choices: { label: string; answers: Picked; forAll?: boolean }[];
 }
 
 const partName = (file: string) => file.replace(/\.stl$/i, "");
@@ -186,6 +195,7 @@ export function addAnswers(all: Picked, more: Picked): Picked {
     samePart: { ...all.samePart, ...more.samePart },
     sameName: [...(all.sameName ?? []), ...(more.sameName ?? [])],
     leave: [...(all.leave ?? []), ...(more.leave ?? [])],
+    ...(all.moves || more.moves ? { moves: { ...all.moves, ...more.moves } } : {}),
     ...(leaveCut.length ? { leaveCut } : {}),
   };
 }
@@ -198,28 +208,73 @@ export function nextAnswers(all: Answers, more: Answers): Answers {
   return toSend(addAnswers({ ...all, sameName: before }, more));
 }
 
-// What the user has to decide before the update can go on, if anything. The
-// first choice is the careful one.
-export function question(outcome: Outcome): Question | null {
-  if (outcome.kind === "moved") {
-    // A cut part that only grew at one end looks the same to the tool.
-    const cut = outcome.parts.some((p) => p.cut);
+const along = (by: number[] = []) =>
+  by
+    .map((mm, axis) => [Number(mm.toFixed(2)), "XYZ"[axis]] as const)
+    .filter(([mm]) => mm)
+    .map(([mm, axis]) => `${mm} mm along ${axis}`)
+    .join(", ");
+
+function movedQuestion(moved: MovedPart[], oneAnswer: boolean): Question {
+  const many = moved.length > 1;
+  const cut = moved.some((p) => p.cut);
+  const text =
+    (many
+      ? "These parts seem to have moved as a whole inside their Onshape tabs. "
+      : "The part seems to have moved as a whole inside its Onshape tab. ") +
+    // A cut part that only grew can look the same to the tool.
+    (cut
+      ? `Should ${many ? "they, or their cuts," : "it, or its cut,"} move here as well? ` +
+        `If ${many ? "one" : "it"} only grew, keep the place.`
+      : `Should ${many ? "they" : "it"} move on the plate as well?`) +
+    (oneAnswer && many ? " Your answer goes for all of them." : "");
+  const links = [...new Set(moved.map((p) => p.link ?? ""))];
+  if (oneAnswer || links.length < 2 || links.includes("")) {
     return {
-      text:
-        "The part seems to have moved as a whole inside its Onshape tab. " +
-        (cut
-          ? "Should it, or its cut, move here as well? If it only grew at one end, keep the place."
-          : "Should it move on the plate as well?"),
-      parts: outcome.parts.map((p) => ({
+      text,
+      parts: moved.map((p) => ({
         name: partName(p.meshFile),
-        lines: [`Keep: ${p.stay}`, `Move: ${p.follow}`],
+        lines: [along(p.by), `Keep: ${p.stay}`, `Move: ${p.follow}`].filter(Boolean),
       })),
       choices: [
-        { label: "Keep its place", answers: { whenMoved: "stay" } },
-        { label: "Move it along", answers: { whenMoved: "follow" } },
+        { label: many ? "Keep their places" : "Keep its place", answers: { whenMoved: "stay" } },
+        { label: many ? "Move them along" : "Move it along", answers: { whenMoved: "follow" } },
       ],
     };
   }
+  const answer = (link: string, move: "stay" | "follow") => ({ moves: { [link]: move } });
+  return {
+    text,
+    // A cut and a whole part can be of one link.
+    parts: links.map((link) => {
+      const parts = moved.filter((p) => p.link === link);
+      const say = (key: "stay" | "follow") => [...new Set(parts.map((p) => p[key]))].join(" ");
+      return {
+        link,
+        name: partName(parts[0].meshFile),
+        lines: [...new Set(parts.map((p) => along(p.by)))].filter(Boolean),
+        options: [
+          { label: `Keep: ${say("stay")}`, answers: answer(link, "stay"), first: true },
+          { label: `Move: ${say("follow")}`, answers: answer(link, "follow"), first: false },
+        ],
+      };
+    }),
+    choices: [
+      { label: "Continue", answers: {} },
+      {
+        label: "Move all along",
+        answers: links.map((link) => answer(link, "follow")).reduce(addAnswers, {}),
+        forAll: true,
+      },
+    ],
+  };
+}
+
+// What the user has to decide before the update can go on, if anything. The
+// first choice is the careful one. The program around the page takes only one
+// answer for all moved parts (`oneAnswer`).
+export function question(outcome: Outcome, oneAnswer = false): Question | null {
+  if (outcome.kind === "moved") return movedQuestion(outcome.parts, oneAnswer);
   // Before anything else about cuts: "Update anyway" would take the likely one.
   const parts = outcome.kind === "unsure" ? outcome.parts : [];
   const unclear = parts.filter((p) => p.unclear);
@@ -331,7 +386,9 @@ export function updatedText(done: ProjectUpdate, name: string): { text: string; 
   const why = problem(done.outcome);
   const left = done.skipped ? `${done.skipped} left as before` : "";
   const lines = why
-    ? [why, ...(done.updated ? [partly(done.updated, name)] : [])]
+    ? [why, ...(done.updated ? [partly(done.updated, name)] : []), done.lastStep ?? ""].filter(
+        Boolean,
+      )
     : left && !done.updated
       ? [`Nothing updated in ${name}, ${left}`]
       : [`${plural(done.updated, "part")} updated in ${name}${left && `, ${left}`}`];

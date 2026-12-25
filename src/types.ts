@@ -285,11 +285,24 @@ export type SendTo =
 // What came of a write to a project; only "done" has written anything.
 // The user has to decide before anything changes.
 export type Undecided =
-  | { kind: "moved"; parts: { meshFile: string; cut: boolean; stay: string; follow: string }[] }
+  | { kind: "moved"; parts: MovedPart[] }
   | {
       kind: "unsure";
       parts: UnsurePart[];
     };
+
+// A part that was moved as a whole in Onshape. `stay` and `follow`: what each
+// answer does.
+export interface MovedPart {
+  // Not from the program around the page. Empty: not known.
+  link?: string;
+  meshFile: string;
+  cut: boolean;
+  // In mm; not from the program around the page. Empty: not known.
+  by?: number[];
+  stay: string;
+  follow: string;
+}
 
 // A cut part that changed a lot. Sizes in mm; `stayed` 0 to 1.
 export interface UnsurePart {
@@ -393,6 +406,8 @@ export interface ProjectUpdate {
   outcome: Outcome;
   // Also of what was written before a question.
   warnings: string[];
+  // Which parts are new and which are not, when it was stopped halfway.
+  lastStep?: string | null;
   problems: string[];
   // To give back with the answers.
   projectState: string | null;
@@ -401,6 +416,8 @@ export interface ProjectUpdate {
 // To the outcomes "moved" and "unsure".
 export interface Answers {
   whenMoved?: "stay" | "follow";
+  // By link, only for closed projects.
+  moves?: Record<string, "stay" | "follow">;
   whenUnsure?: "apply" | "skip";
   // In the order of the questions; a part can be asked about twice.
   readings?: { link: string; n: number }[];

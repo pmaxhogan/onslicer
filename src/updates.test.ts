@@ -203,7 +203,57 @@ describe("question", () => {
     expect(asked?.text).toContain("seems to have moved");
     expect(asked?.text).not.toContain("grew");
     const cut = question({ kind: "moved", parts: [{ ...parts[0], cut: true }] });
-    expect(cut?.text).toContain("If it only grew at one end, keep the place.");
+    expect(cut?.text).toContain("If it only grew, keep the place.");
+    // The program around the page takes one answer for all, and names no links.
+    const two = question(
+      {
+        kind: "moved",
+        parts: ["a", "b"].map((link) => ({ ...parts[0], link })),
+      },
+      true,
+    );
+    expect(two?.parts.map((p) => p.options)).toEqual([undefined, undefined]);
+    expect(two?.choices.map((c) => c.answers.whenMoved)).toEqual(["stay", "follow"]);
+    expect(two?.text).toContain("Your answer goes for all of them.");
+    expect(asked?.text).not.toContain("for all");
+  });
+
+  it("takes an answer for each of several moved parts, or one for all", () => {
+    const moved = (link: string, cut: boolean, by: number[]) => ({
+      link,
+      meshFile: `${link}.stl`,
+      cut,
+      by,
+      stay: cut ? "cut stays." : "part stays.",
+      follow: cut ? "cut moves." : "part moves.",
+    });
+    const parts = [
+      moved("lid", false, [0, 0, 5]),
+      moved("pin", true, [-1.25, 0, 0.0001]),
+      moved("pin", false, [-1.25, 0, 0]),
+    ];
+    const asked = question({ kind: "moved", parts })!;
+    expect(asked.parts.map((p) => [p.name, p.lines])).toEqual([
+      ["lid", ["5 mm along Z"]],
+      ["pin", ["-1.25 mm along X"]],
+    ]);
+    expect(asked.parts[1].options?.map((o) => [o.label, o.first])).toEqual([
+      ["Keep: cut stays. part stays.", true],
+      ["Move: cut moves. part moves.", false],
+    ]);
+    const picks = [asked.parts[0].options![1], asked.parts[1].options![0]];
+    const picked = picks.map((o) => o.answers).reduce(addAnswers, asked.choices[0].answers);
+    expect(toSend(picked).moves).toEqual({ lid: "follow", pin: "stay" });
+    expect(picked).not.toHaveProperty("whenMoved");
+    expect(notKept(asked, picked)).toBeNull();
+    expect(asked.choices[1]).toEqual({
+      label: "Move all along",
+      answers: expect.objectContaining({ moves: { lid: "follow", pin: "follow" } }),
+      forAll: true,
+    });
+    // It holds on when there is another question.
+    expect(nextAnswers(picked, { whenUnsure: "apply" }).moves).toEqual(picked.moves);
+    expect(question({ kind: "moved", parts: [parts[0]] })?.parts[0].options).toBeUndefined();
   });
 
   it("shows how much a cut part changed", () => {
@@ -263,6 +313,9 @@ describe("updatedText", () => {
     expect(updatedText(stopped, "box").text).toBe(
       "disk full\n1 part updated in box, the rest is as before",
     );
+    const lastStep = "In the last step, updated: lid. Not updated: pin.";
+    const named = updatedText({ ...stopped, lastStep }, "box").text;
+    expect(named.split("\n").at(-1)).toBe(lastStep);
   });
 
   it("says what was done and what was not", () => {

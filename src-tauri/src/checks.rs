@@ -924,6 +924,7 @@ mod tests {
                 outcome: Updated::Done { warnings: vec![] },
                 project_state: None,
                 warnings: vec![],
+                last_step: None,
             })
         };
         assert_eq!(of(0), None);

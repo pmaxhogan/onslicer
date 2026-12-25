@@ -131,6 +131,9 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
 - `--when-unsure skip` leaves only cuts and split parts alone, and holds for the whole call. A no about a name is kept with
   it. A yes is not sent beside a cut of the same link that is left: a link has one revision for all its parts. `leave`
   sends nothing of the link (`toSend` in `updates.ts`).
+- `--when-moved` holds for the whole call of the tool, so an update with both answers takes two calls (`update_by_move`), each
+  with a backup of its own. Without a user only the moved parts wait (`Answers::alone`). An open project takes one answer for
+  all of them (`oneAnswer` in `updates.ts`).
 - A link in the tool's `skipped[]` can still have a part that was changed: count by `parts[]` (`tool::changed`).
 - Every answer of the user holds only for what was asked about (`Answers::project_state`: the saved project, and the new
   version of each part); anything else in the call gives "changed", and the user is asked again.

@@ -253,8 +253,12 @@ pub enum Outcome {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Moved {
+    /// Empty when the tool names none.
+    pub link: String,
     pub mesh_file: String,
     pub cut: bool,
+    /// How far in Onshape, in mm. Empty when it is not known.
+    pub by: Vec<f64>,
     /// What each answer means, in the tool's words.
     pub stay: String,
     pub follow: String,
@@ -344,7 +348,10 @@ pub struct Chosen {
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Answers {
+    /// For all parts of the call that are not in `moves`.
     pub when_moved: Option<String>,
+    /// By link: "stay" or "follow".
+    pub moves: BTreeMap<String, String>,
     pub when_unsure: Option<String>,
     /// In the order of the questions.
     pub readings: Vec<Chosen>,
@@ -369,11 +376,17 @@ impl Answers {
         }
     }
 
+    /// Whether nobody can be asked, see `careful`.
+    pub fn alone(&self) -> bool {
+        !self.decided() && self.when_unsure.as_deref() == Some("skip")
+    }
+
     /// Whether the user decided something, which holds for what was asked about
     /// and nothing else.
     pub fn decided(&self) -> bool {
         self.project_state.is_some()
             || self.when_moved.is_some()
+            || !self.moves.is_empty()
             || self.when_unsure.as_deref() == Some("apply")
             || !self.readings.is_empty()
             || !self.same_part.is_empty()
@@ -579,8 +592,10 @@ pub fn outcome(code: i32, json: &Value) -> Outcome {
                 .into_iter()
                 .flatten()
                 .map(|m| Moved {
+                    link: text(&m["link"]),
                     mesh_file: text(&m["mesh_file"]),
                     cut: m["cut"].as_bool().unwrap_or(false),
+                    by: serde_json::from_value(m["by"].clone()).unwrap_or_default(),
                     stay: text(&m["stay"]),
                     follow: text(&m["follow"]),
                 })
