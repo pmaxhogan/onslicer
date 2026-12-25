@@ -45,6 +45,9 @@ Tauri 2 desktop app (Windows NSIS, macOS arm64 app/dmg): browse Onshape document
 - Only API key calls (and those of a private OAuth app) count toward Onshape's yearly limit, on 2xx
   and 3xx answers; signed-in sessions do not. `quota.rs` slows and caps background work for keys
   only; a new background call must go through `background_allowed`.
+- Failed sign-ins can lock the owner's account. `LoginGate` in `auth.rs` never repeats a refused one
+  by itself and signs in at most every 5 minutes; sign in only through `Auth::login`. Never try a
+  wrong password against Onshape: the tests in `auth.rs` have a made-up server.
 - Onshape gives a part a new id after some edits. Its tracked export is then "gone": it stops
   updating and shows in Settings > Tracked exports.
 - `cache/exported.json` cannot be fetched again, unlike the other files in `cache/`. An unreadable
