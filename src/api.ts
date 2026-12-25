@@ -38,7 +38,13 @@ import type {
   Tracked,
 } from "./types";
 
-const token = embeddedToken(window.location);
+const token = embeddedToken(window);
+// The host started the engine again on the same port: only the token differs, so
+// the browser does not load the page again by itself.
+if (token !== null)
+  window.addEventListener("hashchange", () => {
+    if (embeddedToken(window) !== token) window.location.reload();
+  });
 const engine = token === null ? null : httpEngine(token, (url, init) => fetch(url, init));
 
 export const embedded = engine !== null;

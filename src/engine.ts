@@ -54,10 +54,28 @@ export function httpEngine(token: string, fetchFn: Fetch): Engine {
   };
 }
 
-// The token the host put in the page's address, null in our own window.
-export function embeddedToken(location: { search: string; hash: string }): string | null {
-  if (new URLSearchParams(location.search).get("embedded") !== "1") return null;
-  return new URLSearchParams(location.hash.slice(1)).get("token");
+const TOKEN = "token";
+
+type Page = {
+  location: Pick<Location, "search" | "hash" | "pathname">;
+  history: Pick<History, "replaceState">;
+  sessionStorage: Pick<Storage, "getItem" | "setItem">;
+};
+
+// The token the host put in the page's address, null in our own window. It does
+// not stay in the address, but is kept for when the page is loaded again.
+export function embeddedToken(page: Page): string | null {
+  const { search, hash, pathname } = page.location;
+  if (new URLSearchParams(search).get("embedded") !== "1") return null;
+  const token = new URLSearchParams(hash.slice(1)).get(TOKEN);
+  try {
+    if (token === null) return page.sessionStorage.getItem(TOKEN);
+    page.sessionStorage.setItem(TOKEN, token);
+    page.history.replaceState(null, "", pathname + search);
+  } catch {
+    /* no storage: then it stays in the address */
+  }
+  return token;
 }
 
 // Hands every state to `show`, for as long as the page is open. `read` answers

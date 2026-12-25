@@ -49,10 +49,30 @@ describe("httpEngine", () => {
   });
 });
 
-it("embeddedToken reads the address the host opened", () => {
-  expect(embeddedToken({ search: "?embedded=1", hash: "#token=ab" })).toBe("ab");
-  expect(embeddedToken({ search: "?embedded=1", hash: "" })).toBeNull();
-  expect(embeddedToken({ search: "", hash: "#token=ab" })).toBeNull();
+it("embeddedToken takes the token out of the address and keeps it for a reload", () => {
+  const kept = new Map<string, string>();
+  const shown: unknown[] = [];
+  const page = (search: string, hash: string) => ({
+    location: { search, hash, pathname: "/" },
+    history: { replaceState: (_: unknown, __: string, url?: unknown) => void shown.push(url) },
+    sessionStorage: {
+      getItem: (k: string) => kept.get(k) ?? null,
+      setItem: (k: string, v: string) => void kept.set(k, v),
+    },
+  });
+  expect(embeddedToken(page("?embedded=1", ""))).toBeNull();
+  expect(embeddedToken(page("", "#token=ab"))).toBeNull();
+  expect(shown).toEqual([]);
+  expect(embeddedToken(page("?embedded=1", "#token=ab"))).toBe("ab");
+  expect(shown).toEqual(["/?embedded=1"]);
+  expect(embeddedToken(page("?embedded=1", ""))).toBe("ab");
+  expect(embeddedToken(page("?embedded=1", "#token=cd"))).toBe("cd");
+  const closed = page("?embedded=1", "#token=ef");
+  closed.sessionStorage.setItem = () => {
+    throw new Error("no storage");
+  };
+  expect(embeddedToken(closed)).toBe("ef");
+  expect(shown).toHaveLength(2);
 });
 
 it("watch shows each state once and survives errors", async () => {
