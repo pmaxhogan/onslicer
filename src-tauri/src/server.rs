@@ -27,7 +27,7 @@ use crate::receiver::Pick;
 pub const PROTOCOL: u32 = 1;
 const MAX_BODY: usize = 32 << 20;
 /// How long a request for news is held. Below the usual 30 s and 60 s limits.
-const HOLD: Duration = Duration::from_secs(25);
+pub const HOLD: Duration = Duration::from_secs(25);
 const PAGE_POLICY: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; \
     img-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
@@ -140,6 +140,23 @@ async fn call<B: Backend>(
     Path(command): Path<String>,
     Json(args): Json<Value>,
 ) -> Response {
+    run(app, command, args).await
+}
+
+/// For the host: how many updates there are, and when it was checked.
+async fn host_status<B: Backend>(
+    State(app): App<B>,
+    Query(After { after }): Query<After>,
+) -> Response {
+    run(app, "get_check_status".into(), json!({ "after": after })).await
+}
+
+/// From the host: which project it has open.
+async fn host_open_project<B: Backend>(State(app): App<B>, Json(open): Json<Value>) -> Response {
+    run(app, "host_open_project".into(), json!({ "open": open })).await
+}
+
+async fn run<B: Backend>(app: Arc<Shared<B>>, command: String, args: Value) -> Response {
     // On its own task: a page that is closed or loaded again must not stop a
     // save halfway.
     let done = tokio::spawn(async move { app.backend.call(&command, args).await }).await;
@@ -229,6 +246,8 @@ pub async fn serve<B: Backend>(
         .route("/pending", get(pending::<B>))
         .route("/call/{command}", post(call::<B>))
         .route("/host/web-check", post(web_check::<B>))
+        .route("/host/status", get(host_status::<B>))
+        .route("/host/open-project", post(host_open_project::<B>))
         .fallback(|| async { refuse(StatusCode::NOT_FOUND, "no such address") })
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn_with_state(
@@ -263,7 +282,9 @@ mod tests {
     impl Backend for Arc<Fake> {
         async fn call(&self, command: &str, args: Value) -> Result<Answer, CallError> {
             match command {
-                "echo" => Ok(Answer::Json(args.to_string())),
+                "echo" | "get_check_status" | "host_open_project" => {
+                    Ok(Answer::Json(args.to_string()))
+                }
                 "picture" => Ok(Answer::Raw(vec![1, 2, 3])),
                 "fails" => Err(CallError::Failed("the reason".into())),
                 "slow" => {
@@ -327,6 +348,19 @@ mod tests {
 
     async fn status(request: RequestBuilder) -> u16 {
         request.send().await.unwrap().status().as_u16()
+    }
+
+    #[tokio::test]
+    async fn the_host_has_its_own_addresses_for_status_and_open_project() {
+        let r = start().await;
+        assert_eq!(status(r.get("/api/host/status")).await, 401);
+        let status = r.get("/api/host/status?after=3").bearer_auth(TOKEN);
+        let body: Value = status.send().await.unwrap().json().await.unwrap();
+        assert_eq!(body, json!({ "after": 3 }));
+        let open = json!({ "path": "/a.3mf", "dirty": true });
+        let sent = r.post("/api/host/open-project", open.clone());
+        let body: Value = sent.send().await.unwrap().json().await.unwrap();
+        assert_eq!(body, json!({ "open": open }));
     }
 
     #[tokio::test]

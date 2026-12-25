@@ -2,8 +2,8 @@
 //! disabled, manual redirect following that keeps auth only on onshape.com,
 //! and the API call counter.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use reqwest::header::{
@@ -15,9 +15,11 @@ use tauri::{AppHandle, Manager, Wry};
 use tauri_plugin_store::Store;
 
 use crate::auth::{self, Auth, AuthMode};
+use crate::checks;
+use crate::data;
 use crate::embedded::Embedded;
 use crate::model::CallStats;
-use crate::quota::{self, CallLog, KeyUsage};
+use crate::quota::{self, CallLog, KeyUsage, RequestLog};
 use crate::settings;
 use crate::waf;
 
@@ -42,7 +44,7 @@ const SHORT_WAIT: Duration = Duration::from_secs(10);
 const FEW_LEFT: u32 = 100;
 /// How long background work pauses after a 429 without a Retry-After.
 const DEFAULT_PAUSE: Duration = Duration::from_secs(60);
-/// The longest such pause, and the one after a 402 (allocation used up).
+/// The longest such pause.
 const MAX_PAUSE: Duration = Duration::from_secs(3600);
 
 /// The shared HTTP client. Redirects are followed by hand in [`Onshape::get`].
@@ -59,9 +61,19 @@ pub fn http_client() -> reqwest::Client {
         .expect("failed to build the HTTP client")
 }
 
+/// A made-up Onshape on this computer, to see what is asked and how often.
+/// Never in a release build: the sign-in goes there.
+fn stand_in() -> Option<&'static str> {
+    static URL: LazyLock<Option<String>> = LazyLock::new(|| {
+        let url = std::env::var("ONSLICER_FAKE_ONSHAPE").ok()?;
+        (cfg!(debug_assertions) && url.starts_with("http://127.0.0.1:")).then_some(url)
+    });
+    URL.as_deref()
+}
+
 /// `path` resolved against the Onshape base URL; absolute URLs pass through.
 pub fn api_url(path: &str) -> Result<Url, String> {
-    Url::parse(BASE)
+    Url::parse(stand_in().unwrap_or(BASE))
         .and_then(|base| base.join(path))
         .map_err(|e| format!("bad Onshape URL {path}: {e}"))
 }
@@ -108,6 +120,9 @@ fn add_cookie(headers: &mut HeaderMap, name: &str, value: &str) -> Result<(), St
 
 /// Auth is only ever sent to Onshape itself over https.
 fn is_onshape(url: &Url) -> bool {
+    if let Some(base) = stand_in() {
+        return url.as_str().starts_with(base);
+    }
     url.scheme() == "https" && url.host_str().is_some_and(|h| h.ends_with(".onshape.com"))
 }
 
@@ -130,6 +145,13 @@ fn call_log(store: &Store<Wry>) -> CallLog {
         .unwrap_or_default()
 }
 
+fn request_log(store: &Store<Wry>) -> RequestLog {
+    store
+        .get(settings::REQUESTS)
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
+}
+
 /// Managed state.
 pub struct Onshape {
     client: reqwest::Client,
@@ -144,8 +166,10 @@ pub struct Onshape {
     /// One WAF check at a time: parallel requests that all get challenged
     /// share the first one's answer.
     waf_lock: AsyncMutex<()>,
-    /// Set by a 429 or 402: background work leaves Onshape alone until then.
+    /// Set by a 429: background work leaves Onshape alone until then.
     paused_until: Mutex<Option<Instant>>,
+    /// The last answer was a 402.
+    out_of_calls: AtomicBool,
 }
 
 impl Onshape {
@@ -158,7 +182,13 @@ impl Onshape {
             waf_agent: Mutex::new(None),
             waf_lock: AsyncMutex::new(()),
             paused_until: Mutex::new(None),
+            out_of_calls: AtomicBool::new(false),
         }
+    }
+
+    /// Whether Onshape refuses every request because the account has none left.
+    pub fn refused(&self) -> bool {
+        self.out_of_calls.load(Ordering::Relaxed)
     }
 
     fn pause(&self, wait: Duration) {
@@ -166,12 +196,21 @@ impl Onshape {
         *self.paused_until.lock().unwrap_or_else(|e| e.into_inner()) = Some(until);
     }
 
+    /// When the last pause ends or ended.
+    pub fn pause_end(&self) -> Option<Instant> {
+        *self.paused_until.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Onshape takes requests again.
+    pub fn end_pause(&self) {
+        *self.paused_until.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     /// What is left of the pause Onshape asked for. Only background work
     /// (change checks, auto-save) has to respect it: something the user asked
     /// for is worth a try, and gets Onshape's own answer.
     pub fn paused(&self) -> Option<Duration> {
-        let until = *self.paused_until.lock().unwrap_or_else(|e| e.into_inner());
-        until?
+        self.pause_end()?
             .checked_duration_since(Instant::now())
             .filter(|d| !d.is_zero())
     }
@@ -196,6 +235,12 @@ impl Onshape {
         action: &str,
         used: Option<&str>,
     ) -> Result<(), String> {
+        if checks::in_background() && self.waf_token().as_deref() == used {
+            // Nobody may be there for minutes.
+            return Err(
+                "Onshape wants to check your browser first. Click Refresh to do that.".into(),
+            );
+        }
         let _guard = self.waf_lock.lock().await;
         let current = self.waf_token();
         if current.is_some() && current.as_deref() != used {
@@ -245,6 +290,9 @@ impl Onshape {
         accept: &str,
         body: Option<&serde_json::Value>,
     ) -> Result<Response, String> {
+        if data::made_up() {
+            return Err("nothing is asked for with made-up documents".into());
+        }
         let auth = app.state::<Auth>();
         let mut url = start.clone();
         let mut hops = 0;
@@ -283,6 +331,9 @@ impl Onshape {
                 .await
                 .map_err(|e| format!("request failed: {}", error_chain(&e)))?;
             let status = res.status();
+            if onshape {
+                self.count_request(app);
+            }
             if let Some(left) = remaining(res.headers()).filter(|l| onshape && *l < FEW_LEFT) {
                 eprintln!("Onshape takes {left} more requests for now");
             }
@@ -320,6 +371,7 @@ impl Onshape {
                 ));
             }
             if onshape && status == StatusCode::PAYMENT_REQUIRED {
+                self.out_of_calls.store(true, Ordering::Relaxed);
                 if metered {
                     self.note_limit_hit(app);
                     return Err(
@@ -328,13 +380,13 @@ impl Onshape {
                             .into(),
                     );
                 }
-                self.pause(MAX_PAUSE);
                 return Err(
                     "this Onshape account has used up its API call allocation (402)".into(),
                 );
             }
             if onshape && status.as_u16() < 400 {
                 self.count_call(app, metered);
+                self.out_of_calls.store(false, Ordering::Relaxed);
                 auth.note_response_cookies(res.headers());
                 if let Some(t) = waf::token_from_response(res.headers()) {
                     self.set_waf_token(t);
@@ -345,7 +397,7 @@ impl Onshape {
                 && (status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN)
             {
                 retried = true;
-                if auth.handle_auth_failure(app).await? {
+                if auth.handle_auth_failure(app, status).await? {
                     url = start.clone();
                     hops = 0;
                     continue;
@@ -366,6 +418,19 @@ impl Onshape {
             return Ok(res);
         }
         Err(format!("too many redirects: {start}"))
+    }
+
+    /// Every request, whatever came back, for the settings dialog.
+    pub fn count_request(&self, app: &AppHandle) {
+        let _guard = self.count_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(store) = settings::store(app) else {
+            return;
+        };
+        let mut log = request_log(&store);
+        log.add(checks::is_check(), SystemTime::now());
+        if let Ok(v) = serde_json::to_value(&log) {
+            store.set(settings::REQUESTS, v);
+        }
     }
 
     /// Our own count of the answers Onshape counts (2xx and 3xx), to show
@@ -444,6 +509,7 @@ impl Onshape {
                 .unwrap_or(0),
             since: get(settings::API_CALLS_SINCE).and_then(|v| v.as_str().map(String::from)),
             keys: self.key_usage(app),
+            requests: store.as_deref().map(request_log).unwrap_or_default(),
         }
     }
 

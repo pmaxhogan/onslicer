@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LinkState, LinkView, ProjectView } from "./types";
-import { appliedText, followsChanges, question, Taken, updatedText, updateKeys } from "./updates";
+import { appliedText, question, updatedText, updateKeys } from "./updates";
 
 function project(name: string, states: LinkState[], newest = "s1"): ProjectView {
   const links = states.map((state, i) => ({ id: `l_${i}`, state, newest }) as LinkView);
@@ -14,46 +14,6 @@ describe("updateKeys", () => {
     expect(updateKeys([project("a", ["updateAvailable"])])).toEqual(keys);
     expect(updateKeys([project("a", ["updateAvailable"], "s2")])).not.toEqual(keys);
     expect(updateKeys([project("b", ["updateAvailable"])])).not.toEqual(keys);
-  });
-});
-
-describe("Taken", () => {
-  const p = project("a", ["updateAvailable", "updateAvailable"]);
-  const states = (t: Taken, of = p) => t.shown([of])[0].links.map((l) => l.state);
-
-  it("shows what the open project has until it is saved", () => {
-    const t = new Taken();
-    t.add(p, ["l_0"]);
-    expect(states(t)).toEqual(["inOpenProject", "updateAvailable"]);
-    t.keepOnly({ path: p.path, dirty: true });
-    expect(states(t)).toEqual(["inOpenProject", "updateAvailable"]);
-    // The part changed once more.
-    expect(states(t, project("a", ["updateAvailable"], "s2"))).toEqual(["updateAvailable"]);
-    t.keepOnly({ path: p.path, dirty: false });
-    expect(states(t)).toEqual(["updateAvailable", "updateAvailable"]);
-  });
-
-  it("forgets it when the project is closed", () => {
-    const t = new Taken();
-    t.add(p, ["l_0"]);
-    t.keepOnly({ path: null, dirty: false });
-    expect(states(t)[0]).toBe("updateAvailable");
-  });
-});
-
-describe("followsChanges", () => {
-  const linked = [project("a", ["current"])];
-
-  it("looks for changes unasked, unless the user wants none of it", () => {
-    expect(followsChanges(linked, "onClick")).toBe(true);
-    expect(followsChanges(linked, "automatic")).toBe(true);
-    expect(followsChanges(linked, "manual")).toBe(false);
-    expect(followsChanges(linked, undefined)).toBe(false);
-  });
-
-  it("needs a part to follow", () => {
-    expect(followsChanges([], "onClick")).toBe(false);
-    expect(followsChanges([project("a", ["detached"])], "onClick")).toBe(false);
   });
 });
 

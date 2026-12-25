@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 use tokio::sync::Mutex as AsyncMutex;
 
+use crate::checks::{Checks, Taken};
 use crate::data;
 use crate::link::{self, Link, LinkedProject};
 use crate::pinned::{self, Snapshots};
@@ -206,7 +207,7 @@ async fn current_index(app: &AppHandle) -> Result<Index, String> {
 #[serde(rename_all = "camelCase")]
 pub enum LinkState {
     Current,
-    /// The tab changed; whether the part did is not known yet.
+    /// The document or the tab changed; whether the part did is not known yet.
     TabChanged,
     /// A newer mesh that differs is in the cache.
     UpdateAvailable,
@@ -214,6 +215,8 @@ pub enum LinkState {
     SourceMissing,
     /// Onshape was not asked since the mesh was exported.
     NotChecked,
+    /// The project that is open has the update, its file does not yet.
+    InOpenProject,
     Detached,
 }
 
@@ -275,6 +278,8 @@ pub struct ProjectView {
     folder: String,
     modified_ms: u64,
     links: Vec<LinkView>,
+    #[serde(skip)]
+    updates: Vec<Taken>,
     unreadable: usize,
     error: Option<String>,
 }
@@ -307,7 +312,64 @@ async fn cached_snapshots(cache: &Path, index: &Index) -> Snapshots {
     snapshots
 }
 
-async fn view(root: &Path, cache: &Path, index: Index) -> LibraryView {
+impl LibraryView {
+    /// By project: updates to put in, and links whose document changed.
+    pub fn counts(&self) -> impl Iterator<Item = (&Path, usize, usize)> {
+        self.projects.iter().map(|p| {
+            let n = |state| p.links.iter().filter(|l| l.state == state).count();
+            let updates = n(LinkState::UpdateAvailable);
+            (p.path.as_path(), updates, n(LinkState::TabChanged))
+        })
+    }
+
+    /// The projects that have updates, with their names.
+    pub fn updates(&self) -> impl Iterator<Item = (&PathBuf, &str, &[Taken])> {
+        let waiting = self.projects.iter().filter(|p| !p.updates.is_empty());
+        waiting.map(|p| (&p.path, p.name.as_str(), p.updates.as_slice()))
+    }
+
+    /// One state of each of `links` in `project`.
+    pub fn states_of(&self, project: &Path, links: &[String]) -> Vec<Taken> {
+        let project = self.projects.iter().filter(|p| p.path == project);
+        project
+            .flat_map(|p| p.links.iter().map(move |l| (p, l)))
+            .filter(|(_, l)| links.contains(&l.link.id))
+            .map(|(p, l)| (p.path.clone(), l.link.id.clone(), l.newest.clone()))
+            .collect()
+    }
+
+    fn settle(&mut self, is_taken: impl Fn(&Taken) -> bool) {
+        for p in &mut self.projects {
+            for l in &mut p.links {
+                if l.state != LinkState::UpdateAvailable {
+                    continue;
+                }
+                let update = (p.path.clone(), l.link.id.clone(), l.newest.clone());
+                if is_taken(&update) {
+                    l.state = LinkState::InOpenProject;
+                } else {
+                    p.updates.push(update);
+                }
+            }
+        }
+    }
+}
+
+/// Whether a document of `link` changed since its state was read. `listed`:
+/// when each document was last changed.
+fn may_have_changed(link: &Link, snapshots: &Snapshots, listed: &Modified) -> bool {
+    updates::documents(link).any(|id| {
+        let (Some(read), Some(now)) = (snapshots.get(id), listed.get(id)) else {
+            return false;
+        };
+        read.modified_at.as_ref() != Some(now)
+    })
+}
+
+/// By document id.
+pub type Modified = BTreeMap<String, String>;
+
+async fn view(root: &Path, cache: &Path, index: Index, listed: &Modified) -> LibraryView {
     let snapshots = cached_snapshots(cache, &index).await;
     let found = updates::found_parts(cache).await;
     let mut projects = vec![];
@@ -321,8 +383,14 @@ async fn view(root: &Path, cache: &Path, index: Index) -> LibraryView {
         let mut shown = vec![];
         for link in links {
             let known = pinned::known(cache, &link.source, &snapshots, &found).await;
+            let state = match link_state(&link, &known) {
+                LinkState::Current if may_have_changed(&link, &snapshots, listed) => {
+                    LinkState::TabChanged
+                }
+                state => state,
+            };
             shown.push(LinkView {
-                state: link_state(&link, &known),
+                state,
                 newest: known.sig.as_deref().map(sig16),
                 link,
             });
@@ -338,6 +406,7 @@ async fn view(root: &Path, cache: &Path, index: Index) -> LibraryView {
                 .unwrap_or_default(),
             modified_ms: row.modified_ms,
             links: shown,
+            updates: vec![],
             unreadable,
             error: row.error,
             path,
@@ -353,7 +422,16 @@ async fn view(root: &Path, cache: &Path, index: Index) -> LibraryView {
 /// Every project in the library with the state of its links. No API call.
 pub async fn list(app: &AppHandle) -> Result<LibraryView, String> {
     let index = current_index(app).await?;
-    Ok(view(&library_dir(app)?, &pinned::cache_dir(app)?, index).await)
+    let listed = data::listed_docs(app).await?;
+    let listed = listed
+        .into_iter()
+        .filter_map(|d| Some((d.id, d.modified_at?)));
+    let (root, cache) = (library_dir(app)?, pinned::cache_dir(app)?);
+    let mut view = view(&root, &cache, index, &listed.collect()).await;
+    let checks = app.state::<Checks>();
+    view.settle(|t| checks.is_taken(t));
+    checks.count(&view);
+    Ok(view)
 }
 
 /// What the library knows of one project, or of all.
@@ -460,7 +538,7 @@ mod tests {
             &dir.0.join("box/box.3mf"),
             &[link_json("l_1", &part(), "e:t1", "abc")],
         );
-        let v = view(&dir.0, &cache.0, rescan(&dir.0)).await;
+        let v = view(&dir.0, &cache.0, rescan(&dir.0), &Modified::new()).await;
         let mut names: Vec<_> = v.projects.iter().map(|p| p.name.as_str()).collect();
         names.sort();
         assert_eq!(names, ["box", "damaged"]);
@@ -481,10 +559,17 @@ mod tests {
         let used = link_json("l_1", &source, "e:t1", &first.export.fp.cad);
         write_project(&file, &[used]);
         let shown = async || {
-            let v = view(&dir.0, &cache.0, rescan(&dir.0)).await;
+            let v = view(&dir.0, &cache.0, rescan(&dir.0), &Modified::new()).await;
             v.projects[0].links[0].state
         };
         assert_eq!(shown().await, LinkState::Current);
+
+        // The list of documents alone tells that it may have changed.
+        for (modified, state) in [("1", LinkState::Current), ("2", LinkState::TabChanged)] {
+            let listed = [("doc1".to_string(), modified.to_string())].into();
+            let v = view(&dir.0, &cache.0, rescan(&dir.0), &listed).await;
+            assert_eq!(v.projects[0].links[0].state, state);
+        }
 
         // The tab changed, but the part did not.
         fake.change("mid2", &[("e1", "t2")], 5.0);
@@ -502,6 +587,17 @@ mod tests {
             .unwrap();
         let calls = fake.calls();
         assert_eq!(shown().await, LinkState::UpdateAvailable);
+
+        let mut v = view(&dir.0, &cache.0, rescan(&dir.0), &Modified::new()).await;
+        let all = v.states_of(&file, &["l_1".into(), "l_9".into()]);
+        assert_eq!(all.len(), 1);
+        let mut taken = v.clone();
+        taken.settle(|t| all.contains(t));
+        assert_eq!(taken.projects[0].links[0].state, LinkState::InOpenProject);
+        assert_eq!(taken.updates().count(), 0);
+        v.settle(|_| false);
+        assert_eq!(v.updates().next().unwrap().2, all);
+        assert_eq!(v.counts().next(), Some((file.as_path(), 1, 0)));
 
         fake.change("mid4", &[("e2", "t1")], 6.0);
         state(&fake, &cache.0, "4").await;

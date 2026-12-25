@@ -15,10 +15,11 @@
 //   1, 4, 7, ...  the lid as it is at the start, 5 mm tall
 //   2, 5, 8, ...  0.5 mm taller
 //   3, 6, 9, ...  as at the start, but moved 12 mm as a whole
-// The next change check (Refresh in the Projects view, or a minute) finds it.
+// The engine's next check finds it: within a minute, or with Refresh in the
+// Projects view. GET /api/host/status is what the engine says of its checks.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -85,7 +86,9 @@ function box([x, y, z], dx) {
 function put(name, content) {
   const file = join(data, "cache", name);
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, Buffer.isBuffer(content) ? content : JSON.stringify(content));
+  // The engine may be reading it.
+  writeFileSync(`${file}.new`, Buffer.isBuffer(content) ? content : JSON.stringify(content));
+  renameSync(`${file}.new`, file);
 }
 
 let shown = 0;
@@ -112,7 +115,6 @@ function seed() {
     items: parts.map((p) => ({ partId: p.id, name: p.name, bodyType: "solid" })),
   };
   doc = { id: "doc1", name: "sample box", modifiedAt, workspaceId: "ws1", thumbHref: null };
-  put("docs.json", { fetchedAt, items: [doc] });
   put("elements/doc1.json", {
     fetchedAt,
     docModifiedAt: modifiedAt,
@@ -174,15 +176,18 @@ function seed() {
       },
     });
   }
+  // Last: it is what makes the engine look at the rest.
+  put("docs.json", { fetchedAt, items: [doc] });
 }
 seed();
+setInterval(seed, 500);
 
 // ---------- the engine, and what it would ask Onshape for ----------
 
 const engine = spawn(
   process.env.ONSLICER_REAL_ENGINE ?? join(root, "src-tauri/target/debug/onslicer"),
   ["serve", "--port", "0", "--data-dir", data],
-  { stdio: ["pipe", "pipe", "inherit"] },
+  { stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, ONSLICER_MADE_UP: "1" } },
 );
 engine.on("exit", (code) => process.exit(code ?? 1));
 engine.on("error", (e) => {
@@ -207,13 +212,8 @@ const stoodIn = {
     status: 422,
     body: JSON.stringify({ error: "There is no sign-in with made-up documents" }),
   }),
-  get_docs: (ask) => ask("get_docs", { refresh: "none" }),
-  find_doc: () => json(doc),
   get_elements: (ask, args) => ask("get_elements", { ...args, refresh: "none" }),
   get_parts: (ask, args) => ask("get_parts", { ...args, refresh: false }),
-  check_exports: () => json({ docs: null, stale: [], due: [] }),
-  check_projects: async (ask) =>
-    json({ library: JSON.parse((await ask("list_projects", {})).body), problems: [] }),
 };
 
 let started = "";

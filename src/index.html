@@ -854,7 +854,7 @@
       </nav>
       <label
         id="autosave"
-        title="While onslicer is open, check Onshape every minute or so (also in the background; far less often, and only while focused, with API keys) and re-export every saved or printed file whose tab changed, overwriting it in place"
+        title="Re-export every saved or printed file whose tab changed in Onshape, overwriting it in place. onslicer looks every minute or so; with API keys only when you click Refresh in Projects"
       >
         <input id="autosave-toggle" type="checkbox" role="switch" />
         Auto-save
@@ -1069,10 +1069,9 @@
           <div id="key-usage" class="hint"></div>
           <div class="hint">
             Only calls made with API keys use this up (2,500 per user on Free, 5,000 on
-            Professional). To leave them for your exports, onslicer checks for changes far less
-            often with API keys, and only while its window is focused. The count is this computer's
-            own: if you use keys on more than one, enter each one's share of the limit. Onshape's
-            count:
+            Professional). To leave them for your exports, onslicer looks for changes only when you
+            click Refresh. The count is this computer's own: if you use keys on more than one, enter
+            each one's share of the limit. Onshape's count:
             <a href="https://cad.onshape.com/user/developer" target="_blank" rel="noreferrer"
               >cad.onshape.com/user/developer</a
             >.
@@ -1118,6 +1117,7 @@
             <option value="manual">Do nothing until I ask</option>
           </select>
         </label>
+        <div id="checks" class="hint"></div>
         <label id="set-objects-row" hidden
           >Parts sent together become
           <select id="set-objects">

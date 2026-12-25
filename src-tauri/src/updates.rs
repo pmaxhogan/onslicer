@@ -177,36 +177,75 @@ fn failures() -> MutexGuard<'static, SaveFailures> {
     FAILURES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Why `key` failed at the state `sig`, while it is too early to try again.
+static REASONS: LazyLock<Mutex<BTreeMap<String, String>>> = LazyLock::new(Mutex::default);
+
+pub fn held_back(key: &str, sig: &str) -> Option<String> {
+    let due = failures().due(key, Some(sig), Instant::now());
+    let reasons = REASONS.lock().unwrap_or_else(|e| e.into_inner());
+    (!due).then(|| reasons.get(key).cloned().unwrap_or_default())
+}
+
+/// Remembers how a try went, and gives back the reason of a failure.
+pub fn tried<T>(key: &str, sig: &str, what: &str, result: Result<T, String>) -> Result<T, String> {
+    let mut reasons = REASONS.lock().unwrap_or_else(|e| e.into_inner());
+    result
+        .inspect(|_| {
+            reasons.remove(key);
+            failures().succeeded(key);
+        })
+        .map_err(|e| {
+            let text = format!("{what}: {e}");
+            reasons.insert(key.into(), text.clone());
+            failures().failed(key, Some(sig.into()), false, Instant::now());
+            text
+        })
+}
+
+/// The documents whose changes matter to `link`; a frozen version has none.
+pub fn documents(link: &Link) -> impl Iterator<Item = &str> + Clone {
+    let source = &link.source;
+    let own = (source.wvm == "w").then_some(source.document_id.as_str());
+    let assembly = source.assembly.as_ref().filter(|a| a.wvm == "w");
+    own.into_iter()
+        .chain(assembly.map(|a| a.document_id.as_str()))
+}
+
 /// The state of every document that `links` follow and `docs` knows. One that
-/// cannot be read keeps its cached state.
+/// cannot be read keeps its cached state, and with `patient` is not asked for
+/// again for a while.
 pub async fn snapshots(
     remote: &impl Remote,
     dir: &Path,
     links: &[Link],
     docs: &[Doc],
+    patient: bool,
     problems: &mut Vec<String>,
 ) -> Snapshots {
     let mut out = Snapshots::new();
     for link in links.iter().filter(|l| !l.detached) {
-        let source = &link.source;
-        let own = (source.wvm == "w").then_some(&source.document_id);
-        let assembly = source.assembly.as_ref().filter(|a| a.wvm == "w");
-        for id in own.into_iter().chain(assembly.map(|a| &a.document_id)) {
+        for id in documents(link) {
             if out.contains_key(id) {
                 continue;
             }
-            let state = match docs.iter().find(|d| &d.id == id) {
-                Some(doc) => match pinned::snapshot(remote, dir, doc).await {
-                    Ok(state) => Some(state),
-                    Err(e) => {
-                        problems.push(format!("{}: {e}", doc.name));
-                        pinned::cached_snapshot(dir, id).await
+            let mut state = None;
+            if let Some(doc) = docs.iter().find(|d| d.id == id) {
+                let key = format!("state:{id}");
+                let sig = doc.modified_at.as_deref().unwrap_or_default();
+                let read = match held_back(&key, sig).filter(|_| patient) {
+                    Some(why) => Err(why),
+                    None => {
+                        let read = pinned::snapshot(remote, dir, doc).await;
+                        tried(&key, sig, &doc.name, read)
                     }
-                },
-                None => pinned::cached_snapshot(dir, id).await,
-            };
+                };
+                state = read.map_err(|e| problems.push(e)).ok();
+            }
+            if state.is_none() {
+                state = pinned::cached_snapshot(dir, id).await;
+            }
             if let Some(state) = state {
-                out.insert(id.clone(), state);
+                out.insert(id.into(), state);
             }
         }
     }
@@ -214,7 +253,7 @@ pub async fn snapshots(
 }
 
 /// Brings the caches up to date for `links`. What could not be fetched is
-/// returned, and with `patient` not tried again for a while.
+/// returned; with `patient` it is not tried again for a while, only said.
 pub async fn fetch(
     remote: &impl Remote,
     dir: &Path,
@@ -223,7 +262,7 @@ pub async fn fetch(
     patient: bool,
 ) -> Vec<String> {
     let mut problems = vec![];
-    let snapshots = snapshots(remote, dir, links, docs, &mut problems).await;
+    let snapshots = snapshots(remote, dir, links, docs, patient, &mut problems).await;
     let mut due: BTreeMap<String, (Source, String)> = BTreeMap::new();
     for link in links.iter().filter(|l| !l.detached) {
         let Some(sig) = pinned::current_signature(&link.source, &snapshots) else {
@@ -233,8 +272,12 @@ pub async fn fetch(
             continue;
         }
         let key = request_key(&link.source, &Route::current());
-        if !patient || failures().due(&key, Some(&sig), Instant::now()) {
-            due.insert(key, (link.source.clone(), sig));
+        match held_back(&key, &sig).filter(|_| patient) {
+            Some(why) if problems.contains(&why) => {}
+            Some(why) => problems.push(why),
+            None => {
+                due.insert(key, (link.source.clone(), sig));
+            }
         }
     }
     let sources: Vec<Source> = due.values().map(|(s, _)| s.clone()).collect();
@@ -248,13 +291,7 @@ pub async fn fetch(
             Some(export) => export.map(|_| ()),
             None => Err("not exported".into()),
         });
-        match done {
-            Ok(()) => failures().succeeded(&key),
-            Err(e) => {
-                failures().failed(&key, Some(sig), false, Instant::now());
-                problems.push(format!("{}: {e}", source.part_name));
-            }
-        }
+        problems.extend(tried(&key, &sig, &source.part_name, done).err());
     }
     problems
 }
@@ -267,7 +304,7 @@ pub async fn changes(
     links: &[Link],
 ) -> (Vec<Change>, Vec<String>) {
     let mut problems = vec![];
-    let snapshots = snapshots(remote, dir, links, &[], &mut problems).await;
+    let snapshots = snapshots(remote, dir, links, &[], false, &mut problems).await;
     let found = found_parts(dir).await;
     let mut due = vec![];
     for link in links {
@@ -400,9 +437,8 @@ mod tests {
         assert!(problems[0].contains("no longer"), "{problems:?}");
         assert_eq!(state(&dir.0, &l).await, LinkState::SourceMissing);
         let calls = fake.calls();
-        assert!(fetch(&fake, &dir.0, &links, &[at("2")], true)
-            .await
-            .is_empty());
+        let again = fetch(&fake, &dir.0, &links, &[at("2")], true).await;
+        assert_eq!(again, problems, "still said");
         assert_eq!(fake.calls(), calls);
     }
 

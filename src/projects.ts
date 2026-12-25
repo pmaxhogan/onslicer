@@ -6,8 +6,8 @@ import { esc, fmtWhen, plural } from "./ui";
 const STATES: Record<LinkState, { text: string; title: string }> = {
   current: { text: "up to date", title: "The project has the part as it is in Onshape" },
   tabChanged: {
-    text: "tab changed",
-    title: "Its tab changed in Onshape; whether this part did is not known yet",
+    text: "may have changed",
+    title: "Its document changed in Onshape; whether this part did shows once it is fetched",
   },
   updateAvailable: { text: "update available", title: "The part changed in Onshape" },
   sourceMissing: {
@@ -94,7 +94,7 @@ function projectChips(p: ProjectView): string {
   const changed = countState(p, "tabChanged");
   if (updates) chips.push(chip("updateAvailable", `${plural(updates, "update")} available`));
   if (missing) chips.push(chip("sourceMissing", `${plural(missing, "source")} missing`));
-  if (changed) chips.push(chip("tabChanged", `${plural(changed, "tab")} changed`));
+  if (changed) chips.push(chip("tabChanged", `${plural(changed, "part")} may have changed`));
   return chips.join("");
 }
 

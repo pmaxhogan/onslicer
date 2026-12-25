@@ -51,7 +51,7 @@ impl Remote for Live<'_> {
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     /// The document's modifiedAt this was read for.
-    modified_at: Option<String>,
+    pub modified_at: Option<String>,
     workspace_id: String,
     pub read_at: String,
     pub mid: String,

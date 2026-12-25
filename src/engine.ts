@@ -60,17 +60,18 @@ export function embeddedToken(location: { search: string; hash: string }): strin
   return new URLSearchParams(location.hash.slice(1)).get("token");
 }
 
-// Hands every state to `show`, for as long as the page is open.
-export async function watchPending(
-  engine: Pick<Engine, "pending">,
-  show: (p: Pending) => void,
+// Hands every state to `show`, for as long as the page is open. `read` answers
+// at once, or with `after` when there is something newer.
+export async function watch<T extends { version: number }>(
+  read: (after?: number) => Promise<T>,
+  show: (state: T) => void,
   sleep: (ms: number) => Promise<void>,
   open: () => boolean = () => true,
 ): Promise<void> {
   let seen: number | undefined;
   while (open()) {
     try {
-      const news = await engine.pending(seen);
+      const news = await read(seen);
       if (news.version !== seen) show(news);
       seen = news.version;
     } catch {

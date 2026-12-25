@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { embeddedToken, httpEngine, watchPending } from "./engine";
+import { embeddedToken, httpEngine, watch } from "./engine";
 import type { Pending } from "./types";
 
 const json = (body: unknown, status = 200) =>
@@ -55,19 +55,17 @@ it("embeddedToken reads the address the host opened", () => {
   expect(embeddedToken({ search: "", hash: "#token=ab" })).toBeNull();
 });
 
-it("watchPending shows each state once and survives errors", async () => {
+it("watch shows each state once and survives errors", async () => {
   const p = (version: number): Pending => ({ version, webCheck: null, picked: null });
   const answers: (Pending | Error)[] = [p(0), p(0), new Error("down"), p(2)];
   const asked: (number | undefined)[] = [];
   const shown: number[] = [];
   const slept: number[] = [];
-  await watchPending(
-    {
-      pending: (after) => {
-        asked.push(after);
-        const a = answers.shift() as Pending | Error;
-        return a instanceof Error ? Promise.reject(a) : Promise.resolve(a);
-      },
+  await watch(
+    (after) => {
+      asked.push(after);
+      const a = answers.shift() as Pending | Error;
+      return a instanceof Error ? Promise.reject(a) : Promise.resolve(a);
     },
     (s) => shown.push(s.version),
     (ms) => {

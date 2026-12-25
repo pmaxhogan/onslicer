@@ -1,13 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { AuthSettings, Doc, Element, SlicerState } from "./types";
+import type { AuthSettings, Doc, Element, SlicerState, CheckStatus, RequestLog } from "./types";
 import {
   listWord,
   parseCallLimit,
-  autoSavedSummary,
-  autoSaveFailedSummary,
   authConfigured,
   buildAuthInput,
-  checksRun,
+  checksText,
   countTabs,
   elementTypeLabel,
   esc,
@@ -41,7 +39,6 @@ const auth = (over: Partial<AuthSettings> = {}): AuthSettings => ({
   username: "",
   hasPassword: false,
   hasSession: false,
-  checkPace: { intervalSecs: 1800, unfocused: false },
   ...over,
 });
 
@@ -99,20 +96,6 @@ describe("listWord", () => {
     expect(listWord("PARTSTUDIO")).toBe("parts");
     expect(listWord("ASSEMBLY")).toBe("instances");
     expect(listWord("BLOB")).toBeNull();
-  });
-});
-
-describe("autoSavedSummary", () => {
-  it("names a single file and counts several", () => {
-    expect(autoSavedSummary(["a.stl"])).toBe("Auto-saved a.stl \u2713");
-    expect(autoSavedSummary(["a.stl", "b.stl"])).toBe("Auto-saved 2 files \u2713");
-  });
-
-  it("shows one reason for several failures", () => {
-    expect(autoSaveFailedSummary(["no"])).toBe("Auto-save failed: no");
-    expect(autoSaveFailedSummary(["no", "nope"])).toBe(
-      "Auto-save failed for 2 files, the first: no",
-    );
   });
 });
 
@@ -292,7 +275,7 @@ describe("metered API calls", () => {
     const usage = { today: 12, year: 1340, limit: 5000, dayBudget: 13, refused: false };
     expect(keyUsageSummary(usage)).toBe(
       "1,340 of 5,000 API calls used in the last 365 days, 12 today. " +
-        "Change checks and auto-save stop for the day at 13.",
+        "Auto-save stops for the day at 13.",
     );
     expect(keyUsageSummary({ ...usage, refused: true })).toMatch(
       /^1,340 of .* used up \(402\).*paused/,
@@ -306,13 +289,21 @@ describe("metered API calls", () => {
     }
   });
 
-  it("checks unfocused only if something waits for it, and never with API keys", () => {
-    const signedIn = { intervalSecs: 60, unfocused: true };
-    const keys = { intervalSecs: 1800, unfocused: false };
-    expect(checksRun(false, true, signedIn)).toBe(true);
-    expect(checksRun(false, false, signedIn)).toBe(false);
-    expect(checksRun(false, true, keys)).toBe(false);
-    expect(checksRun(false, true, null)).toBe(false);
-    expect(checksRun(true, false, keys)).toBe(true);
+  it("adds up the requests of the user's own day", () => {
+    const now = new Date(2026, 11, 24, 18, 30);
+    const at = (d: Date) => d.toISOString();
+    const hour = (h: number) => at(new Date(2026, 11, 24, h)).slice(0, 13);
+    const log = { [hour(-1)]: [9, 9], [hour(0)]: [3, 2], [hour(18)]: [4, 1] } as RequestLog;
+    const status = {
+      lastCheck: at(new Date(2026, 11, 24, 18, 29)),
+      nextCheck: at(new Date(2026, 11, 24, 18, 31)),
+      idle: null,
+    } as CheckStatus;
+    const text = checksText(status, log, now);
+    expect(text).toMatch(/^Last checked 6:29.PM, next 6:31.PM\. /);
+    expect(text).toContain("today: 7, of them 3 to look");
+    const idle = { ...status, lastCheck: null, nextCheck: null, idle: "Not signed in." };
+    expect(checksText(idle, {}, now)).toMatch(/^Not checked yet\. Not signed in\. .*today: 0,/);
+    expect(checksText(null, {})).toContain("Not checked yet.");
   });
 });

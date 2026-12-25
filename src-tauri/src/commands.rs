@@ -1,23 +1,26 @@
 //! Tauri commands for the document browser. JSON shapes: src/types.ts.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::ipc::Response;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
+use tokio::sync::Mutex as AsyncMutex;
 
+use crate::checks::{self, Checks};
 use crate::configs;
 use crate::data;
-use crate::library::{self, ObjectLayout, UpdatePolicy};
+use crate::library::{self, ObjectLayout};
 use crate::link;
 use crate::model::*;
 use crate::onshape::Onshape;
 use crate::pinned;
 use crate::project::{self, NewPart, Swap};
 use crate::receiver::{self, Pick};
+use crate::server;
 use crate::settings;
 use crate::slicers::{self, Slicers};
 use crate::source;
@@ -203,7 +206,12 @@ fn remember_staged(project: &Path, swaps: &[Swap]) {
 /// What the host said about each link: the files of those it did not take are
 /// put back.
 #[tauri::command]
-pub async fn finish_staged(path: PathBuf, taken: Vec<String>, refused: Vec<String>) {
+pub async fn finish_staged(
+    app: AppHandle,
+    path: PathBuf,
+    taken: Vec<String>,
+    refused: Vec<String>,
+) -> Result<(), String> {
     let mut back = vec![];
     staged().retain(|(project, swap)| {
         if *project != path {
@@ -216,50 +224,33 @@ pub async fn finish_staged(path: PathBuf, taken: Vec<String>, refused: Vec<Strin
         !no && !taken.contains(&swap.link)
     });
     project::undo(&back).await;
+    // Its file does not say so before it is saved.
+    let view = library::list(&app).await?;
+    let checks = app.state::<Checks>();
+    checks.take(view.states_of(&path, &taken));
+    library::list(&app).await.map(|_| ())
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectCheck {
-    library: library::LibraryView,
-    /// Parts that could not be looked at or fetched, and why.
-    problems: Vec<String>,
-}
-
-/// Looks for changed parts in Onshape and fetches their meshes. `docs`: the
-/// list of documents if it was just read. In the background only as far as the
-/// settings and the budget of API calls allow.
+/// Looks for changed parts of all projects in Onshape and fetches them, now.
 #[tauri::command]
-pub async fn check_projects(
-    app: AppHandle,
-    docs: Option<Vec<Doc>>,
-    background: bool,
-) -> Result<ProjectCheck, String> {
-    let manual = library::project_settings(&app)?.updates == UpdatePolicy::Manual;
-    let links = library::links(&app, None).await?;
-    let mut links: Vec<_> = links.into_iter().map(|(_, l)| l).collect();
-    links.retain(|l| !l.detached);
-    let mut problems = vec![];
-    if !links.is_empty() && !(background && manual) {
-        let onshape = app.state::<Onshape>();
-        if background {
-            onshape.background_allowed(&app)?;
-        }
-        if let Some(left) = onshape.paused() {
-            let left = left.as_secs();
-            return Err(format!("Onshape asked for a pause ({left} s left)"));
-        }
-        let docs = match docs {
-            Some(docs) => docs,
-            None => data::get_docs(&app, Refresh::Normal).await?.data.items,
-        };
-        let dir = pinned::cache_dir(&app)?;
-        problems = updates::fetch(&pinned::Live(&app), &dir, &links, &docs, background).await;
-    }
-    Ok(ProjectCheck {
-        library: library::list(&app).await?,
-        problems,
-    })
+pub async fn check_projects(app: AppHandle) -> Result<library::LibraryView, String> {
+    checks::check(&app, true, false).await
+}
+
+/// The user looks at the projects: checks them soon, if that is worth it.
+#[tauri::command]
+pub fn look_at_projects(checks: State<'_, Checks>) {
+    checks.look();
+}
+
+/// How the checks for changes stand. Held until that is newer than `after`,
+/// or for a while.
+#[tauri::command]
+pub async fn get_check_status(
+    checks: State<'_, Checks>,
+    after: Option<u64>,
+) -> Result<checks::Status, String> {
+    Ok(checks.status(after, server::HOLD).await)
 }
 
 /// The changes of a project that are ready to go in.
@@ -285,7 +276,7 @@ async fn ready(
 #[derive(Serialize)]
 pub struct ProjectUpdate {
     #[serde(flatten)]
-    updated: project::Updated,
+    pub updated: project::Updated,
     problems: Vec<String>,
 }
 
@@ -297,9 +288,21 @@ pub async fn update_project(
     path: PathBuf,
     answers: Answers,
 ) -> Result<ProjectUpdate, String> {
+    update_closed(&app, &path, &answers).await
+}
+
+static UPDATE_LOCK: LazyLock<AsyncMutex<()>> = LazyLock::new(AsyncMutex::default);
+
+pub async fn update_closed(
+    app: &AppHandle,
+    path: &Path,
+    answers: &Answers,
+) -> Result<ProjectUpdate, String> {
+    // The user can click while the "automatic" setting is at work.
+    let _guard = UPDATE_LOCK.lock().await;
     let tool = Cli::find()?;
-    let (path, changes, problems) = ready(&app, &path).await?;
-    let updated = project::update(&tool, &path, &changes, &answers).await?;
+    let (path, changes, problems) = ready(app, path).await?;
+    let updated = project::update(&tool, &path, &changes, answers).await?;
     Ok(ProjectUpdate { updated, problems })
 }
 
@@ -499,7 +502,12 @@ pub async fn get_item_thumb(
 /// Re-export in place without opening anything.
 #[tauri::command]
 pub async fn save_export(app: AppHandle, target: ExportTarget) -> Result<SaveResult, String> {
-    data::save(&app, &target).await
+    let saved = data::save(&app, &target).await?;
+    let part = target.part.as_ref().map(|p| p.part_id.as_str());
+    let configuration = target.configuration.as_ref().map(|c| c.value.as_str());
+    let key = export_key(&target.doc.id, &target.el.id, part, configuration);
+    app.state::<Checks>().saved(&key);
+    Ok(saved)
 }
 
 /// Export, then open the file in the selected slicer.
@@ -509,27 +517,18 @@ pub async fn print_export(
     slicers: State<'_, Slicers>,
     target: ExportTarget,
 ) -> Result<SaveResult, String> {
-    let res = data::save(&app, &target).await?;
+    let res = save_export(app.clone(), target).await?;
     slicers::launch(&app, &slicers, Path::new(&res.file))?;
     Ok(res)
 }
 
-/// Export targets whose tab changed in Onshape since their last save.
-#[tauri::command]
-pub async fn check_exports(app: AppHandle) -> Result<ExportCheck, String> {
-    data::check_exports(&app, true).await
-}
-
-/// Re-export a target from its export record (auto-save); `key` as in
-/// `ExportCheck::stale`.
-#[tauri::command]
-pub async fn resave_export(
-    app: AppHandle,
-    onshape: State<'_, Onshape>,
-    key: String,
-) -> Result<SaveResult, String> {
-    onshape.background_allowed(&app)?;
-    data::resave(&app, &key).await
+/// Re-export a target from its export record, `key` as in `ExportCheck::stale`.
+/// Gives the name of the file.
+pub async fn auto_save(app: &AppHandle, key: &str) -> Result<String, String> {
+    app.state::<Onshape>().background_allowed(app)?;
+    let file = PathBuf::from(data::resave(app, key).await?.file);
+    let name = file.file_name().unwrap_or_default();
+    Ok(name.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
@@ -558,6 +557,7 @@ pub async fn open_exports(app: AppHandle) -> Result<(), String> {
 /// The projects in the library and the state of their links. No API call.
 #[tauri::command]
 pub async fn list_projects(app: AppHandle) -> Result<library::LibraryView, String> {
+    app.state::<Checks>().reconsider();
     library::list(&app).await
 }
 
@@ -571,7 +571,9 @@ pub fn set_project_settings(
     app: AppHandle,
     settings: library::ProjectSettings,
 ) -> Result<(), String> {
-    library::set_project_settings(&app, &settings)
+    library::set_project_settings(&app, &settings)?;
+    app.state::<Checks>().start_over();
+    Ok(())
 }
 
 /// Asks for the library folder; unchanged settings when cancelled.
@@ -586,6 +588,7 @@ pub async fn pick_library(app: AppHandle) -> Result<library::ProjectSettings, St
     if let Some(folder) = picked {
         settings.library = Some(folder.into_path().map_err(|e| e.to_string())?);
         library::set_project_settings(&app, &settings)?;
+        app.state::<Checks>().start_over();
     }
     Ok(settings)
 }
@@ -629,7 +632,12 @@ pub fn get_auto_save(app: AppHandle) -> Result<bool, String> {
 #[tauri::command]
 pub fn set_auto_save(app: AppHandle, on: bool) -> Result<(), String> {
     settings::store(&app)?.set(settings::AUTO_SAVE, on);
-    settings::flush(&app)
+    settings::flush(&app)?;
+    if on {
+        // Catch up on whatever changed while it was off.
+        app.state::<Checks>().start_over();
+    }
+    Ok(())
 }
 
 #[tauri::command]

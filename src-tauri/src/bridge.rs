@@ -8,6 +8,7 @@ use tauri::ipc::{InvokeResponseBody, IpcResponse};
 use tauri::{AppHandle, Manager};
 
 use crate::auth;
+use crate::checks;
 use crate::commands;
 use crate::embedded::Embedded;
 use crate::server::{Answer, CallError, Passed};
@@ -60,8 +61,7 @@ pub async fn call(app: &AppHandle, command: &str, args: Value) -> Result<Answer,
             done(commands::get_item_thumb(h, a.get("doc")?, a.get("el")?, a.get("part")?).await)
         }
         "save_export" => done(commands::save_export(h, a.get("target")?).await),
-        "check_exports" => done(commands::check_exports(h).await),
-        "resave_export" => done(commands::resave_export(h, app.state(), a.get("key")?).await),
+
         "list_tracked" => done(commands::list_tracked(h).await),
         "untrack_export" => done(commands::untrack_export(h, a.get("key")?).await),
         "open_exports" => done(commands::open_exports(h).await),
@@ -91,17 +91,21 @@ pub async fn call(app: &AppHandle, command: &str, args: Value) -> Result<Answer,
         "read_picks" => done(
             commands::read_picks(h, a.get("doc")?, a.get("el")?, a.get("configuration")?).await,
         ),
-        "check_projects" => {
-            done(commands::check_projects(h, a.get("docs")?, a.get("background")?).await)
+        "check_projects" => done(commands::check_projects(h).await),
+        "look_at_projects" => {
+            commands::look_at_projects(app.state());
+            done(Ok(()))
         }
+        "get_check_status" => done(commands::get_check_status(app.state(), a.get("after")?).await),
+        "set_open_project" => done(checks::opened(app, a.get("open")?, false).await),
+        "host_open_project" => done(checks::opened(app, a.get("open")?, true).await),
         "update_project" => {
             done(commands::update_project(h, a.get("path")?, a.get("answers")?).await)
         }
         "stage_update" => done(commands::stage_update(h, a.get("path")?).await),
         "finish_staged" => {
             let (taken, refused) = (a.get("taken")?, a.get("refused")?);
-            commands::finish_staged(a.get("path")?, taken, refused).await;
-            done(Ok(()))
+            done(commands::finish_staged(h, a.get("path")?, taken, refused).await)
         }
         "reveal_project" => done(commands::reveal_project(h, a.get("path")?).await),
         "get_project_thumb" => done(commands::get_project_thumb(h, a.get("path")?).await),
@@ -164,7 +168,12 @@ mod tests {
             "rescan_slicers",
             "select_slicer",
         ];
-        let embedded_only = ["cancel_web_check", "take_picked", "web_check_here"];
+        let embedded_only = [
+            "cancel_web_check",
+            "set_open_project",
+            "take_picked",
+            "web_check_here",
+        ];
         for name in page {
             let bridged = here.contains(&format!("\"{name}\" =>"));
             assert_eq!(bridged, !host_only.contains(&name), "{name} in bridge.rs");

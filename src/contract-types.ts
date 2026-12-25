@@ -10,14 +10,6 @@ export interface AuthSettings {
   username: string;
   hasPassword: boolean;
   hasSession: boolean;
-  checkPace: CheckPace;
-}
-
-// How often to check for changes in the current sign-in mode, and whether
-// auto-save keeps checking while the window is unfocused (quota.rs).
-export interface CheckPace {
-  intervalSecs: number;
-  unfocused: boolean;
 }
 
 // For each optional field: omitted/null keeps the stored value, "" deletes it.

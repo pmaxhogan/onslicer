@@ -4,32 +4,15 @@ import * as api from "./api";
 import { configFormHtml, picksFrom } from "./config";
 import { Host, type ApplyResult } from "./host";
 import { isLink, pickTarget } from "./pick";
-import { FocusPoller } from "./poll";
 import { problem, sendRows, sendTargets, sentText, type SendRow } from "./send";
-import {
-  countState,
-  emptyText,
-  filterProjects,
-  projectHtml,
-  updatable,
-  usesDocument,
-} from "./projects";
-import { KeyedPool } from "./pool";
-import {
-  appliedText,
-  followsChanges,
-  Taken,
-  updatedText,
-  updateKeys,
-  question,
-  type Question,
-} from "./updates";
+import { emptyText, filterProjects, projectHtml, updatable, usesDocument } from "./projects";
+import { appliedText, updatedText, updateKeys, question, type Question } from "./updates";
 import type {
   Answers,
   AddParts,
   AuthMode,
   AuthSettings,
-  CheckPace,
+  CheckStatus,
   ConfigInputs,
   Configuration,
   Doc,
@@ -52,10 +35,8 @@ import type {
 } from "./types";
 import {
   authConfigured,
-  autoSavedSummary,
-  autoSaveFailedSummary,
   buildAuthInput,
-  checksRun,
+  checksText,
   countTabs,
   elementTypeLabel,
   esc,
@@ -114,35 +95,21 @@ const host = api.embedded
       {
         "host.projectChanged": (now) => {
           hostProject = now;
-          taken.keepOnly(now);
-          void loadProjects();
+          const open = { path: now.path, dirty: now.dirty };
+          void api
+            .setOpenProject(open)
+            .catch(() => {})
+            .then(loadProjects);
         },
       },
     )
   : null;
 
-// What the host has open, and which updates it took without having saved them.
 let hostProject: { path: string | null; dirty: boolean } = { path: null, dirty: false };
-const taken = new Taken();
 
 const openInHost = (path: string): boolean => Boolean(host) && hostProject.path === path;
 
 const SAVE_AND_CLOSE = "Save and close the project to update it.";
-
-let updatesTold = "";
-
-// The host shows the number where it is seen without this page.
-function tellUpdates(projects: ProjectView[]): void {
-  if (!host) return;
-  const waiting = projects
-    .map((p) => ({ path: p.path, count: countState(p, "updateAvailable") }))
-    .filter((p) => p.count > 0);
-  const count = waiting.reduce((n, p) => n + p.count, 0);
-  const news = JSON.stringify(waiting);
-  if (news === updatesTold) return;
-  updatesTold = news;
-  host.send("host.updatesAvailable", { count, projects: waiting }).catch(() => {});
-}
 
 // Onshape sometimes wants to see a browser before it exports. The host opens
 // its page; our own window is for a host that cannot.
@@ -568,10 +535,10 @@ async function refreshProjects(): Promise<void> {
   const btn = $<HTMLButtonElement>("#refresh");
   btn.disabled = true;
   try {
-    await checkProjects(null, false);
-    // Those were just put in, and it was said.
-    if (projectSettings?.updates === "automatic" && triedUpdates.size) return;
+    showLibrary(await api.checkProjects());
     const count = updateKeys(library?.projects ?? []).length;
+    // Those go in now, and that is said when it is done.
+    if (count && projectSettings?.updates === "automatic") return;
     toast(count ? `${plural(count, "update")} available` : "Everything is up to date");
   } catch (e) {
     toast("Cannot check the projects: " + errMsg(e), true, 6000);
@@ -642,7 +609,9 @@ function showView(next: "docs" | "projects"): void {
     ? "Search projects and sources..."
     : "Filter, or paste a link...";
   renderView();
-  if (projects) void loadProjects();
+  if (!projects) return;
+  void loadProjects();
+  api.lookAtProjects().catch(() => {});
 }
 
 function renderView(): void {
@@ -661,14 +630,12 @@ async function loadProjects(): Promise<void> {
 }
 
 function showLibrary(next: LibraryView): void {
-  library = { ...next, projects: taken.shown(next.projects) };
+  library = next;
   const count = updatable(library.projects);
   const badge = $("#update-count");
   badge.hidden = count === 0;
   badge.textContent = String(count);
   badge.title = `${plural(count, "project")} with updates`;
-  tellUpdates(library.projects);
-  syncPoller();
   renderView();
 }
 
@@ -676,29 +643,15 @@ function showLibrary(next: LibraryView): void {
 
 // Updates the user was told about, or that were there at the start.
 let seenUpdates: Set<string> | null = null;
-// Updates the "automatic" setting tried: a refusal is not tried again until
-// the part changes once more.
-const triedUpdates = new Set<string>();
 const updating = new Set<string>();
 
-// Asks Onshape what changed. True if there is anything new.
-async function checkProjects(fresh: Doc[] | null, background: boolean): Promise<boolean> {
-  seenUpdates ??= new Set(updateKeys(library?.projects ?? []));
-  const res = await api.checkProjects(fresh, background);
-  showLibrary(res.library);
-  const box = $("#project-problems");
-  box.hidden = !res.problems.length;
-  box.textContent = res.problems.join("\n");
-  const seen = seenUpdates;
-  const news = updateKeys(library?.projects ?? []).filter((k) => !seen.has(k));
+function tellNews(): void {
+  const now = updateKeys(library?.projects ?? []);
+  const seen = (seenUpdates ??= new Set(now));
+  const news = now.filter((k) => !seen.has(k));
   news.forEach((k) => seen.add(k));
-  if (projectSettings?.updates === "automatic") await updateClosed();
-  else if (news.length && background) tellNews(news.length);
-  return news.length > 0;
-}
-
-function tellNews(count: number): void {
-  const text = `${plural(count, "part")} in your projects changed in Onshape`;
+  if (!news.length || projectSettings?.updates === "automatic") return;
+  const text = `${plural(news.length, "part")} in your projects changed in Onshape`;
   if (host)
     host
       .send("host.notify", { level: "info", title: "Update available", text })
@@ -706,19 +659,7 @@ function tellNews(count: number): void {
   else toast(text, false, 6000);
 }
 
-// The "automatic" setting. Not for the open project: it would change under the
-// user's hands.
-async function updateClosed(): Promise<void> {
-  for (const p of library?.projects ?? []) {
-    const keys = updateKeys([p]);
-    if (openInHost(p.path) || !keys.some((k) => !triedUpdates.has(k))) continue;
-    keys.forEach((k) => triedUpdates.add(k));
-    await updateProject(p, {}, true).catch((e) => toast(`${p.name}: ${errMsg(e)}`, true, 8000));
-  }
-}
-
-// `quiet`: nobody asked, so no question either; the update stays available.
-async function updateProject(p: ProjectView, answers: Answers = {}, quiet = false): Promise<void> {
+async function updateProject(p: ProjectView, answers: Answers = {}): Promise<void> {
   if (updating.has(p.path)) return;
   updating.add(p.path);
   renderView();
@@ -727,8 +668,7 @@ async function updateProject(p: ProjectView, answers: Answers = {}, quiet = fals
     const done = await api.updateProject(p.path, answers);
     const asked = question(done.outcome);
     if (asked) {
-      if (!quiet) askQuestion(p, asked, answers);
-      else toast(`${p.name}: an update needs a decision. Click Update there.`, false, 8000);
+      askQuestion(p, asked, answers);
       return;
     }
     const { text, bad } = updatedText(done, p.name);
@@ -745,10 +685,6 @@ async function updateOpen(p: ProjectView): Promise<void> {
   const staged = await api.stageUpdate(p.path);
   const ids = staged.updates.map((u) => u.linkId);
   const results = await applyToOpen("host.reloadLinked", staged, ids);
-  taken.add(
-    p,
-    results.filter((r) => r.ok).map((r) => r.linkId),
-  );
   const names = new Map(p.links.map((l) => [l.id, l.source.part_name]));
   const { text, bad } = appliedText(results, names, "updated");
   toast(text, bad, 8000);
@@ -816,7 +752,6 @@ let projectSettings: ProjectSettings | null = null;
 
 function showProjectSettings(s: ProjectSettings): void {
   projectSettings = s;
-  syncPoller();
   $<HTMLInputElement>("#set-library").value = s.library ?? library?.library ?? "";
   $<HTMLSelectElement>("#set-updates").value = s.updates;
   $<HTMLSelectElement>("#set-objects").value = s.objects;
@@ -867,9 +802,7 @@ function saveTitle(stale = false): string {
 // ---------- change checks ----------
 
 // Save buttons (keyed by exportKey) whose tab changed in Onshape since their
-// last save or print. Filled by the change check, which runs while the window
-// is focused. While auto-save is on it runs all the time, except with API
-// keys, whose calls are metered.
+// last save or print.
 let staleKeys = new Set<string>();
 
 function applyStale(): void {
@@ -884,118 +817,59 @@ function markSaved(key: string): void {
   if (staleKeys.delete(key)) applyStale();
 }
 
-// Failures (offline, signed out, calls to be saved) toast once per streak, not
-// on every check.
-let checkFailing = false;
+// ---------- what the program finds in Onshape by itself ----------
 
-// Resolves to whether Onshape had news. Auto-saves are started but not waited
-// for: a slow export must not hold up the next check.
-async function checkExports(): Promise<boolean> {
-  try {
-    const res = await api.checkExports();
-    checkFailing = false;
-    staleKeys = new Set(res.stale);
-    applyStale();
-    if (res.docs?.changed) showDocs(res.docs);
-    if (autoSave) void autoSaveStale(res.due);
-    const news = await checkProjects(res.docs?.items ?? null, true);
-    return news || Boolean(res.docs?.changed);
-  } catch (e) {
-    if (!checkFailing) toast("Not checking for changes: " + errMsg(e), true, 6000);
-    checkFailing = true;
-    return false;
-  } finally {
-    updateMeta().catch(() => {});
-  }
+let checks: CheckStatus | null = null;
+
+function showChecks(now: CheckStatus): void {
+  const before = checks;
+  checks = now;
+  staleKeys = new Set(now.stale);
+  applyStale();
+  const box = $("#project-problems");
+  box.hidden = !now.error;
+  box.textContent = now.error ?? "";
+  const projects = now.perProject
+    .filter((p) => p.count > 0)
+    .map(({ path, count }) => ({ path, count }));
+  host?.send("host.updatesAvailable", { count: now.updatesAvailable, projects }).catch(() => {});
+  // What was there when the page came is no news.
+  if (before && now.done && now.done !== before.done) toast(now.done, false, 6000);
+  void loadProjects().then(tellNews);
+  if (now.lastCheck !== before?.lastCheck) void readDocsAgain();
+  updateMeta().catch(() => {});
+  if ($<HTMLDialogElement>("#settings").open) void renderChecks();
 }
 
-// One check at a time, whether from the poller or the auto-save toggle. The
-// backend bounds every request, so a check always ends.
-let checking: Promise<boolean> | null = null;
-function checkNow(): Promise<boolean> {
-  checking ??= checkExports().finally(() => (checking = null));
-  return checking;
+// The list the check just read; not from Onshape.
+async function readDocsAgain(): Promise<void> {
+  if (!docs.length) return;
+  const now = await api.getDocs("none").catch(() => null);
+  const state = (all: Doc[]) => all.map((d) => `${d.id} ${d.modifiedAt}`).join();
+  if (now && state(now.items) !== state(docs)) showDocs(now);
 }
 
-let windowFocused = document.hasFocus();
-// How often to check comes with the sign-in settings, always before start().
-const poller = new FocusPoller(checkNow, 3_600_000, windowFocused);
-let pace: CheckPace | null = null;
-
-function applyPace(p: CheckPace): void {
-  pace = p;
-  poller.setInterval(p.intervalSecs * 1000);
-  syncPoller();
+async function renderChecks(): Promise<void> {
+  const { requests } = await api.getCallStats();
+  $("#checks").textContent = checksText(checks, requests);
 }
 
 // ---------- auto-save ----------
 
-// While on, stale targets are re-exported.
-let autoSave = false;
-
-function syncPoller(): void {
-  const waiting = autoSave || followsChanges(library?.projects ?? [], projectSettings?.updates);
-  poller.setFocused(checksRun(windowFocused, waiting, pace));
-}
-
-function onFocusChange(focused: boolean): void {
-  windowFocused = focused;
-  syncPoller();
-  if (focused) poller.wake();
-  // The slicer may have saved a project meanwhile.
-  if (focused) void loadProjects();
-}
-
-// Keys whose auto-save failed; each failure streak toasts once.
-const autoSaveFailed = new Set<string>();
-
-// Side by side, so one slow assembly does not hold up the rest.
-const autoSaves = new KeyedPool(3);
-
-async function autoSaveStale(keys: string[]): Promise<void> {
-  const saved: string[] = [];
-  const failed: string[] = [];
-  await autoSaves.run(keys, async (key) => {
-    if (!autoSave) return;
-    const btns = document.querySelectorAll<HTMLButtonElement>(
-      `button.save[data-key="${CSS.escape(key)}"]`,
-    );
-    for (const b of btns) b.disabled = true;
-    try {
-      const r = await api.resaveExport(key);
-      markSaved(key);
-      autoSaveFailed.delete(key);
-      saved.push(fileName(r.file));
-    } catch (e) {
-      if (!autoSaveFailed.has(key)) failed.push(errMsg(e));
-      autoSaveFailed.add(key);
-    } finally {
-      for (const b of btns) if (!b.dataset.busy) b.disabled = false;
-    }
-  });
-  if (failed.length) toast(autoSaveFailedSummary(failed), true, 6000);
-  else if (saved.length) toast(autoSavedSummary(saved));
-  if (saved.length || failed.length) updateMeta().catch(() => {});
-}
-
 async function setAutoSave(on: boolean): Promise<void> {
-  const box = $<HTMLInputElement>("#autosave-toggle");
   try {
     await api.setAutoSave(on);
   } catch (e) {
-    box.checked = autoSave;
+    $<HTMLInputElement>("#autosave-toggle").checked = !on;
     toast("Cannot save the auto-save setting: " + errMsg(e), true, 6000);
-    return;
   }
-  autoSave = on;
-  autoSaveFailed.clear();
-  syncPoller();
-  // Catch up at once on whatever changed while it was off.
-  if (on) void checkNow();
 }
 
 // Native window focus; without it, the webview's own focus events.
-api.onFocus(onFocusChange);
+api.onFocus((focused) => {
+  // The slicer may have saved a project meanwhile.
+  if (focused) void loadProjects();
+});
 
 // Banner, Print buttons and the settings dropdown all follow the state.
 function applySlicerState(state: SlicerState): void {
@@ -1679,7 +1553,6 @@ function showModeFields(): void {
 
 function fillAuthForm(s: AuthSettings): void {
   authSettings = s;
-  applyPace(s.checkPace);
   $<HTMLSelectElement>("#set-mode").value = s.mode;
   $<HTMLInputElement>("#set-username").value = s.username;
   const secrets: [string, boolean, string][] = [
@@ -1710,6 +1583,7 @@ async function openSettings(): Promise<void> {
     refreshSlicers(),
     renderTracked(),
     renderKeyUsage(),
+    renderChecks().catch(() => {}),
     changeProjectSettings(api.getProjectSettings),
     api
       .getProjectTool()
@@ -1830,7 +1704,6 @@ async function saveSettings(): Promise<void> {
   $<HTMLDialogElement>("#settings").close();
   toast("Settings saved");
   void loadDocs(docs.length === 0 ? "normal" : "none");
-  poller.start();
 }
 
 // ---------- auto-update ----------
@@ -1919,21 +1792,18 @@ if (host) {
 void (async () => {
   void checkForUpdate();
   void refreshSlicers();
-  void loadProjects();
+  api.onChecks(showChecks);
   // For the "automatic" setting; the settings dialog reads them again.
   api
     .getProjectSettings()
     .then((s) => {
       projectSettings = s;
-      syncPoller();
     })
     .catch(() => {});
   api
     .getAutoSave()
     .then((on) => {
-      autoSave = on;
       $<HTMLInputElement>("#autosave-toggle").checked = on;
-      syncPoller();
     })
     .catch(() => {});
   let auth: AuthSettings;
@@ -1944,11 +1814,9 @@ void (async () => {
     return;
   }
   authSettings = auth;
-  applyPace(auth.checkPace);
   if (!authConfigured(auth)) {
     await openSettings();
     return;
   }
   await loadDocs();
-  poller.start();
 })();

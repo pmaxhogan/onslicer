@@ -1,10 +1,7 @@
 //! How much background work may cost. Onshape meters calls made with API keys
-//! (a yearly limit per plan) but not those of a signed-in session, so the
-//! change check and auto-save run slower and within a budget in API key mode.
-//!
-//! Every number of that policy is here: how often to check, whether to check
-//! while the window is unfocused, and how much background work may use. Only
-//! the stretching of the interval after quiet checks is in src/poll.ts.
+//! (a yearly limit per plan) but not those of a signed-in session. With keys,
+//! nothing looks for changes by itself (checks.rs), and auto-save, which can
+//! still follow a check the user asked for, has a budget. Its numbers are here.
 //!
 //! The counts are this computer's own, so Onshape's word goes first: once it
 //! answers a key call with 402, background work stops for the day whatever
@@ -15,26 +12,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::auth::AuthMode;
-
-/// How the UI paces the change check.
-#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct CheckPace {
-    pub interval_secs: u64,
-    /// Whether auto-save keeps checking while the window is unfocused.
-    pub unfocused: bool,
-}
-
-const SIGNED_IN: CheckPace = CheckPace {
-    interval_secs: 60,
-    unfocused: true,
-};
-const METERED: CheckPace = CheckPace {
-    interval_secs: 30 * 60,
-    unfocused: false,
-};
-
 /// Calls a year per user on the Free and Standard plans (Professional: 5,000).
 pub const DEFAULT_LIMIT: u64 = 2_500;
 /// The part of the yearly limit background work never touches.
@@ -44,13 +21,6 @@ const RESERVE_PERCENT: u64 = 20;
 const YEAR_DAYS: u64 = 365;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
-
-pub fn pace(mode: AuthMode) -> CheckPace {
-    match mode {
-        AuthMode::ApiKey => METERED,
-        AuthMode::Password | AuthMode::Session => SIGNED_IN,
-    }
-}
 
 /// The UTC date, "2026-12-24". Sorts like the time it stands for.
 pub fn day(t: SystemTime) -> String {
@@ -86,6 +56,28 @@ impl CallLog {
             day_budget: (limit / YEAR_DAYS).max(1),
             refused: refused_on == Some(day(now).as_str()),
         }
+    }
+}
+
+/// Every request to Onshape by the hour it was made in (UTC, "2026-12-24T17"),
+/// so that the page can add up the user's own day: all, and those of checks for
+/// changes.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct RequestLog(BTreeMap<String, [u64; 2]>);
+
+impl RequestLog {
+    pub fn add(&mut self, check: bool, now: SystemTime) {
+        let hour = |t: SystemTime| {
+            let mut s = humantime::format_rfc3339_seconds(t).to_string();
+            s.truncate(13);
+            s
+        };
+        let n = self.0.entry(hour(now)).or_default();
+        n[0] += 1;
+        n[1] += u64::from(check);
+        let first = hour(now - DAY * 2);
+        self.0.retain(|h, _| *h >= first);
     }
 }
 
@@ -144,19 +136,6 @@ mod tests {
     }
 
     #[test]
-    fn only_api_keys_slow_the_checks_down() {
-        let signed_in = CheckPace {
-            interval_secs: 60,
-            unfocused: true,
-        };
-        assert_eq!(pace(AuthMode::Password), signed_in);
-        assert_eq!(pace(AuthMode::Session), signed_in);
-        let keys = pace(AuthMode::ApiKey);
-        assert!(!keys.unfocused);
-        assert_eq!(keys.interval_secs, 1800);
-    }
-
-    #[test]
     fn calls_are_counted_per_utc_day() {
         let mut l = CallLog::default();
         l.add(at("2026-12-24T23:59:59Z"));
@@ -166,6 +145,18 @@ mod tests {
         let u = l.usage(5000, None, at("2026-12-25T13:00:00Z"));
         assert_eq!((u.today, u.year, u.day_budget), (2, 3, 13));
         assert_eq!(l.usage(5000, None, at("2026-12-26T00:00:00Z")).today, 0);
+    }
+
+    #[test]
+    fn requests_are_counted_by_the_hour_for_two_days() {
+        let mut l = RequestLog::default();
+        l.add(true, at("2026-12-22T10:00:00Z"));
+        l.add(true, at("2026-12-24T17:59:59Z"));
+        l.add(false, at("2026-12-24T17:00:00Z"));
+        l.add(false, at("2026-12-24T18:00:00Z"));
+        let json = serde_json::to_value(&l).unwrap();
+        let want = serde_json::json!({ "2026-12-24T17": [2, 1], "2026-12-24T18": [1, 0] });
+        assert_eq!(json, want);
     }
 
     #[test]
@@ -201,13 +192,13 @@ mod tests {
         assert!(why.contains("4000 of 5000"), "{why}");
     }
 
-    /// The point of it all: a year of background work, checking whenever it
-    /// is allowed to, leaves the reserve untouched.
+    /// The point of it all: a year of background work, whenever it is allowed
+    /// to, leaves the reserve untouched.
     #[test]
-    fn a_year_of_checks_leaves_calls_for_exports() {
+    fn a_year_of_auto_saves_leaves_calls_for_exports() {
         let mut l = CallLog::default();
         let start = at("2026-01-01T00:00:00Z");
-        let step = Duration::from_secs(pace(AuthMode::ApiKey).interval_secs);
+        let step = Duration::from_secs(30 * 60);
         for i in 0..(365 * 48) {
             let now = start + step * i;
             if l.usage(DEFAULT_LIMIT, None, now)

@@ -18,6 +18,8 @@ pub const API_KEY_CALLS: &str = "apiKeyCalls";
 /// The day (as in `API_KEY_CALLS`) Onshape last refused a key call because the
 /// limit is used up; gone once one gets through.
 pub const API_LIMIT_HIT_ON: &str = "apiLimitHitOn";
+/// Requests to Onshape in the last days (`quota::RequestLog`).
+pub const REQUESTS: &str = "requests";
 /// Calls a year the Onshape plan allows with API keys.
 pub const API_CALL_LIMIT: &str = "apiCallLimit";
 /// Re-export changed tracked files on their own while the app is open.
@@ -35,7 +37,11 @@ pub fn flush(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| format!("cannot save {SETTINGS_FILE}: {e}"))
 }
 
-/// Current UTC time as ISO 8601 with milliseconds, like JS toISOString().
+/// UTC time as ISO 8601 with milliseconds, like JS toISOString().
+pub fn iso(t: SystemTime) -> String {
+    humantime::format_rfc3339_millis(t).to_string()
+}
+
 pub fn now_iso() -> String {
-    humantime::format_rfc3339_millis(SystemTime::now()).to_string()
+    iso(SystemTime::now())
 }

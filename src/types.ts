@@ -1,14 +1,7 @@
 // JSON shapes of the document-browser Tauri commands, matching
 // src-tauri/src/model.rs. The auth and slicer shapes live in contract-types.ts.
 
-export type {
-  AuthInput,
-  AuthMode,
-  AuthSettings,
-  CheckPace,
-  Slicer,
-  SlicerState,
-} from "./contract-types";
+export type { AuthInput, AuthMode, AuthSettings, Slicer, SlicerState } from "./contract-types";
 
 // "none": use the cache when usable; "normal": refetch, keeping what provably
 // did not change; "full": refetch everything and drop dependent caches.
@@ -143,16 +136,6 @@ export interface SaveResult {
   bytes: number;
 }
 
-// invoke("check_exports"): keys (see ui.ts exportKey) of exported targets
-// whose tab changed in Onshape since their last save; `docs` is the document
-// list fetched to find out, absent when nothing has been exported.
-export interface ExportCheck {
-  stale: string[];
-  // The stale ones auto-save should try now; the rest failed lately.
-  due: string[];
-  docs?: DocsResult;
-}
-
 // invoke("list_tracked"): an export that change checks and auto-save follow.
 export interface Tracked {
   key: string;
@@ -168,7 +151,12 @@ export interface CallStats {
   total: number;
   since: string | null;
   keys: KeyUsage;
+  requests: RequestLog;
 }
+
+// Requests to Onshape by UTC hour ("2026-12-24T17"): all, and those that looked
+// for changes.
+export type RequestLog = Record<string, [number, number]>;
 
 // Calls made with API keys, which count toward the plan's yearly limit.
 export interface KeyUsage {
@@ -334,11 +322,22 @@ export interface ReloadLinked {
   }[];
 }
 
-// invoke("check_projects")
-export interface ProjectCheck {
-  library: LibraryView;
-  // Parts that could not be looked at, and why.
-  problems: string[];
+// invoke("get_check_status"): the program looks for changes by itself.
+export interface CheckStatus {
+  version: number;
+  updatesAvailable: number;
+  // Parts whose document changed; whether they did is not known yet.
+  changed: number;
+  perProject: { path: string; count: number; changed: number }[];
+  lastCheck: string | null;
+  // Null when none is planned, for the reason in `idle`.
+  nextCheck: string | null;
+  idle: string | null;
+  error: string | null;
+  // What was last done without a click.
+  done: string | null;
+  // Exports whose tab changed, by exportKey.
+  stale: string[];
 }
 
 // invoke("update_project")

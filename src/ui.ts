@@ -3,10 +3,11 @@ import type {
   AuthInput,
   AuthMode,
   AuthSettings,
-  CheckPace,
+  CheckStatus,
   Doc,
   Element,
   KeyUsage,
+  RequestLog,
   Slicer,
   SlicerState,
   TabNode,
@@ -41,18 +42,6 @@ export function listWord(elementType: string): string | null {
   if (elementType === "PARTSTUDIO") return "parts";
   if (elementType === "ASSEMBLY") return "instances";
   return null;
-}
-
-// Toast after an auto-save pass, from the saved files' names.
-export function autoSavedSummary(files: string[]): string {
-  if (files.length === 1) return `Auto-saved ${files[0]} \u2713`;
-  return `Auto-saved ${files.length} files \u2713`;
-}
-
-// Toast for the exports that newly failed in an auto-save pass, from their errors.
-export function autoSaveFailedSummary(errors: string[]): string {
-  if (errors.length === 1) return `Auto-save failed: ${errors[0]}`;
-  return `Auto-save failed for ${errors.length} files, the first: ${errors[0]}`;
 }
 
 // "1 doc", "2 docs"
@@ -144,8 +133,8 @@ export function keyUsageSummary(u: KeyUsage): string {
   return (
     `${n(u.year)} of ${n(u.limit)} API calls used in the last 365 days, ${n(u.today)} today. ` +
     (u.refused
-      ? "Onshape says the limit is used up (402): change checks and auto-save are paused for today."
-      : `Change checks and auto-save stop for the day at ${n(u.dayBudget)}.`)
+      ? "Onshape says the limit is used up (402): auto-save is paused for today."
+      : `Auto-save stops for the day at ${n(u.dayBudget)}.`)
   );
 }
 
@@ -157,11 +146,23 @@ export function parseCallLimit(text: string): number | null {
   return Number(t) || null;
 }
 
-// Whether the change checks may run now: always while focused; unfocused only
-// if something waits for changes (auto-save, or projects to keep up to date),
-// and only where calls are not metered.
-export function checksRun(focused: boolean, waiting: boolean, pace: CheckPace | null): boolean {
-  return focused || (waiting && Boolean(pace?.unfocused));
+// How the checks for changes stand, for the settings.
+export function checksText(s: CheckStatus | null, log: RequestLog, now = new Date()): string {
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  let all = 0;
+  let checks = 0;
+  for (const [hour, [n, c]] of Object.entries(log)) {
+    if (new Date(`${hour}:00:00Z`) < midnight) continue;
+    all += n;
+    checks += c;
+  }
+  const last = s?.lastCheck ? `Last checked ${fmtWhen(s.lastCheck, now)}` : "Not checked yet";
+  const next = s?.nextCheck ? `, next ${fmtWhen(s.nextCheck, now)}` : "";
+  const why = s?.idle ? ` ${s.idle}` : "";
+  return (
+    `${last}${next}.${why} Requests to Onshape today: ${all}, ` +
+    `of them ${checks} to look for changes.`
+  );
 }
 
 // Placeholder of a secret input: blank when nothing is stored.

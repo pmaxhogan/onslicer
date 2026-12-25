@@ -158,10 +158,8 @@ async function boxes() {
 async function changed() {
   // Onshape saves an edit within a few seconds.
   await sleep(4000);
-  const { library: view, problems } = await call("check_projects", {
-    docs: null,
-    background: false,
-  });
+  const view = await call("check_projects");
+  const { error } = await call("get_check_status");
   const waiting = view.projects.flatMap((p) =>
     p.links
       .filter((l) => l.state === "updateAvailable")
@@ -170,7 +168,7 @@ async function changed() {
   const states = view.projects.flatMap((p) =>
     p.links.map((l) => `${p.name}/${l.source.part_name}: ${l.state}`),
   );
-  return { waiting, states, problems };
+  return { waiting, states, problems: error ? [error] : [] };
 }
 
 try {

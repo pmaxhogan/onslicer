@@ -362,10 +362,11 @@ async fn steps(app: &AppHandle, out: &mut Vec<Step>) -> Result<(), String> {
         format!("{} bytes -> {}", res.bytes, res.file),
     );
     // Nothing changed since that export, so its Save button must not be yellow.
-    let check = data::check_exports(app, false).await?;
+    let now = data::get_docs(app, Refresh::Normal).await?.data.items;
+    let check = data::check_exports(app, &now, false).await?;
     step(
         "change-check",
-        check.docs.is_some() && !check.stale.contains(&key),
+        !check.stale.contains(&key),
         format!(
             "{} stale target(s), just-exported {key} fresh",
             check.stale.len()
@@ -471,7 +472,8 @@ async fn steps(app: &AppHandle, out: &mut Vec<Step>) -> Result<(), String> {
                     res.bytes, res.file
                 ),
             );
-            let check = data::check_exports(app, false).await?;
+            let now = data::get_docs(app, Refresh::Normal).await?.data.items;
+            let check = data::check_exports(app, &now, false).await?;
             step(
                 "assembly-change-check",
                 !check.stale.contains(&key),
@@ -551,7 +553,8 @@ async fn steps(app: &AppHandle, out: &mut Vec<Step>) -> Result<(), String> {
                     ra.file, rb.file
                 ),
             );
-            let check = data::check_exports(app, false).await?;
+            let now = data::get_docs(app, Refresh::Normal).await?.data.items;
+            let check = data::check_exports(app, &now, false).await?;
             step(
                 "instance-change-check",
                 !check.stale.contains(&key),

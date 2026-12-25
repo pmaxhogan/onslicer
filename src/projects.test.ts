@@ -106,7 +106,7 @@ describe("projectHtml", () => {
     expect(projectHtml(project("x", [], { error: "bad file" }), "x")).toContain("bad file");
     const newer = projectHtml(project("x", [link({}, "tabChanged")], { unreadable: 1 }), "x");
     expect(newer).toContain("1 link made by a newer version");
-    expect(newer).toContain("1 tab changed");
+    expect(newer).toContain("1 part may have changed");
   });
 });
 

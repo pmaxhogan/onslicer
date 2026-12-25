@@ -5,7 +5,7 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { embeddedToken, httpEngine, watchPending } from "./engine";
+import { embeddedToken, httpEngine, watch } from "./engine";
 import type {
   Answers,
   AuthInput,
@@ -17,7 +17,6 @@ import type {
   DocsResult,
   Element,
   ElementsResult,
-  ExportCheck,
   ExportTarget,
   LibraryView,
   Part,
@@ -26,7 +25,7 @@ import type {
   Pending,
   Pick,
   Picks,
-  ProjectCheck,
+  CheckStatus,
   ProjectSettings,
   ProjectTool,
   ProjectUpdate,
@@ -66,7 +65,16 @@ export function onFocus(changed: (focused: boolean) => void): void {
 
 // Only inside another program; our own window shows Onshape's check itself.
 export function onPending(show: (p: Pending) => void): void {
-  if (engine) void watchPending(engine, show, (ms) => new Promise((r) => setTimeout(r, ms)));
+  if (engine) void watch((after) => engine.pending(after), show, sleep);
+}
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+// How the checks for changes stand, now and whenever that changes.
+export function onChecks(show: (s: CheckStatus) => void): void {
+  const read = (after?: number) =>
+    invoke<CheckStatus>("get_check_status", { after: after ?? null });
+  void watch(read, show, sleep);
 }
 
 export const cancelWebCheck = () => invoke<void>("cancel_web_check");
@@ -117,9 +125,15 @@ export const getConfiguredParts = (doc: Doc, el: Element, configuration: string)
 // The projects in the library; never hits the API.
 export const listProjects = () => invoke<LibraryView>("list_projects");
 
-// Asks Onshape what changed and fetches it. `docs`: the list if just read.
-export const checkProjects = (docs: Doc[] | null, background: boolean) =>
-  invoke<ProjectCheck>("check_projects", { docs, background });
+// Asks Onshape what changed in all projects and fetches it, now.
+export const checkProjects = () => invoke<LibraryView>("check_projects");
+
+// The same soon, if it is worth it: the user looks at the projects.
+export const lookAtProjects = () => invoke<void>("look_at_projects");
+
+// For the checks: what the program around the page has open.
+export const setOpenProject = (open: { path: string | null; dirty: boolean }) =>
+  invoke<void>("set_open_project", { open });
 
 // Puts what was fetched into a closed project; `answers` has
 // those to the questions it asked before.
@@ -165,11 +179,6 @@ export const getCallStats = () => invoke<CallStats>("get_call_stats");
 
 // Calls a year the Onshape plan allows with API keys.
 export const setCallLimit = (limit: number) => invoke<void>("set_call_limit", { limit });
-
-export const checkExports = () => invoke<ExportCheck>("check_exports");
-
-// Re-export a tracked target by its exportKey (auto-save).
-export const resaveExport = (key: string) => invoke<SaveResult>("resave_export", { key });
 
 export const listTracked = () => invoke<Tracked[]>("list_tracked");
 export const untrackExport = (key: string) => invoke<void>("untrack_export", { key });

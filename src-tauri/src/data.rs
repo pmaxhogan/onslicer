@@ -34,6 +34,7 @@ use crate::model::*;
 use crate::onshape::{api_url, error_chain, Onshape, ANY, JSON_ACCEPT};
 use crate::selftest;
 use crate::settings::now_iso;
+use crate::updates;
 
 const MAX_DOCS: usize = 200;
 
@@ -219,10 +220,77 @@ fn doc_item(d: RawDoc) -> Doc {
     }
 }
 
+/// For tests of the programs around this one: everything is in the caches
+/// already, and nothing is asked for (scripts/stand-in-engine.mjs).
+pub fn made_up() -> bool {
+    std::env::var_os("ONSLICER_MADE_UP").is_some()
+}
+
+/// The list of documents as it was last read.
+pub async fn listed_docs(app: &AppHandle) -> Result<Vec<Doc>, String> {
+    let cached: Option<DocsCache> = read_json(&data_path(app, "cache/docs.json")?).await;
+    Ok(cached.map(|c| c.items).unwrap_or_default())
+}
+
+fn list_helps(docs: &[Doc], followed: &BTreeSet<String>) -> bool {
+    docs.iter().any(|d| followed.contains(&d.id))
+}
+
+fn left_out<'a>(docs: &[Doc], ids: &'a BTreeSet<String>) -> Vec<&'a String> {
+    let listed = |id: &&String| docs.iter().any(|d| d.id == **id);
+    ids.iter().filter(|id| !listed(id)).collect()
+}
+
+/// How `followed` documents are now, and why some of them are not known. One
+/// request for the list if any of them is in it, and one for each of `now`
+/// that is not (one that somebody shared, say). So never more than there are
+/// documents, as long as nothing changed.
+pub async fn newest_docs(
+    app: &AppHandle,
+    followed: &BTreeSet<String>,
+    now: &BTreeSet<String>,
+    patient: bool,
+) -> Result<(Vec<Doc>, Vec<String>), String> {
+    let mut docs = listed_docs(app).await?;
+    if list_helps(&docs, followed) {
+        docs = get_docs(app, Refresh::Normal).await?.data.items;
+    }
+    let mut problems = vec![];
+    let mut found = 0;
+    let left_out = left_out(&docs, now);
+    found += now.len() - left_out.len();
+    for id in left_out {
+        let key = format!("document:{id}");
+        let doc = match updates::held_back(&key, "").filter(|_| patient) {
+            Some(why) => Err(why),
+            None => {
+                let doc = find_doc(app, id).await;
+                updates::tried(&key, "", "A linked document", doc)
+            }
+        };
+        match doc {
+            Ok(doc) => {
+                found += 1;
+                docs.push(doc);
+            }
+            Err(e) => problems.push(e),
+        }
+    }
+    problems.dedup();
+    if found == 0 && !problems.is_empty() {
+        return Err(problems.join("\n"));
+    }
+    Ok((docs, problems))
+}
+
 /// One document. It does not go into the cached list: `get_docs` stops at the
 /// first document that list knows, and would then miss changes to others.
 pub async fn find_doc(app: &AppHandle, id: &str) -> Result<Doc, String> {
     check_id("document", id)?;
+    if made_up() {
+        let doc = listed_docs(app).await?.into_iter().find(|d| d.id == id);
+        return doc.ok_or_else(|| "no such document".into());
+    }
     let path = format!("/api/v6/documents/{id}");
     let raw: RawDoc = fetch_json(app, &path, "document").await?;
     Ok(doc_item(raw))
@@ -235,7 +303,7 @@ pub async fn find_doc(app: &AppHandle, id: &str) -> Result<Doc, String> {
 pub async fn get_docs(app: &AppHandle, refresh: Refresh) -> Result<DocsResult, String> {
     let path = data_path(app, "cache/docs.json")?;
     let cached: Option<DocsCache> = read_json(&path).await;
-    if refresh == Refresh::None {
+    if refresh == Refresh::None || made_up() {
         if let Some(data) = cached {
             return Ok(DocsResult {
                 data,
@@ -1293,46 +1361,41 @@ async fn resave_record(
     Ok(save_as_listed(app, &target).await?)
 }
 
-/// Which exported targets changed in Onshape since their last save. Nothing
-/// exported: no API call. Otherwise the incremental document list (usually 1
-/// call), then each exported-from document's element list only when that
-/// document changed (`get_elements` refetches on a new modifiedAt).
-///
-/// While a pause Onshape asked for lasts, this fails without a call; with
-/// `background` also when API calls have to be saved (quota.rs).
-pub async fn check_exports(app: &AppHandle, background: bool) -> Result<ExportCheck, String> {
+/// The documents exports come from.
+pub async fn tracked_docs(app: &AppHandle) -> Result<BTreeSet<String>, String> {
+    let records = read_records(&records_path(app)?).await?;
+    Ok(records.items.into_values().map(|r| r.doc_id).collect())
+}
+
+/// Which exported targets changed in Onshape since their last save. `docs`: as
+/// they are now. Costs calls only for a document that changed, whose list of
+/// tabs `get_elements` then reads again; with `patient` not over and over when
+/// that fails.
+pub async fn check_exports(
+    app: &AppHandle,
+    docs: &[Doc],
+    patient: bool,
+) -> Result<ExportCheck, String> {
     let path = records_path(app)?;
-    let records = read_records(&path).await?;
-    if records.items.is_empty() {
-        return Ok(ExportCheck {
-            stale: vec![],
-            due: vec![],
-            docs: None,
-        });
-    }
-    if background {
-        onshape(app).background_allowed(app)?;
-    }
-    if let Some(left) = onshape(app).paused() {
-        return Err(format!(
-            "Onshape asked for a pause ({} s left)",
-            left.as_secs()
-        ));
-    }
-    let docs = get_docs(app, Refresh::Normal).await?;
-    let doc_ids: BTreeSet<&str> = records.items.values().map(|r| r.doc_id.as_str()).collect();
     let mut current = HashMap::new();
-    for id in doc_ids {
-        let Some(doc) = docs.data.items.iter().find(|d| d.id == id) else {
+    for id in tracked_docs(app).await? {
+        let Some(doc) = docs.iter().find(|d| d.id == id) else {
             continue;
         };
-        // A failed refetch leaves the tabs of this doc unknown, not stale.
-        let Ok(els) = get_elements(app, doc, Refresh::None).await else {
-            continue;
-        };
-        if els.stale_error.is_some() {
+        let key = format!("tabs:{id}");
+        let sig = doc.modified_at.as_deref().unwrap_or_default();
+        if patient && updates::held_back(&key, sig).is_some() {
             continue;
         }
+        let els = get_elements(app, doc, Refresh::None).await;
+        let els = els.and_then(|e| match e.stale_error {
+            Some(why) => Err(why),
+            None => Ok(e),
+        });
+        // A failed refetch leaves the tabs of this doc unknown, not stale.
+        let Ok(els) = updates::tried(&key, sig, &doc.name, els) else {
+            continue;
+        };
         for e in els.data.items {
             current.insert((doc.id.clone(), e.id), e.microversion_id);
         }
@@ -1351,11 +1414,7 @@ pub async fn check_exports(app: &AppHandle, background: bool) -> Result<ExportCh
         })
         .cloned()
         .collect();
-    Ok(ExportCheck {
-        stale,
-        due,
-        docs: Some(docs),
-    })
+    Ok(ExportCheck { stale, due })
 }
 
 #[cfg(test)]
@@ -1389,6 +1448,24 @@ mod tests {
         assert_eq!(keys(&read_records(&path).await.unwrap()), ["a", "b"]);
         std::fs::write(&path, b"{\"items\": {\"a\"").unwrap();
         assert_eq!(keys(&read_records(&path).await.unwrap()), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_check_never_asks_more_often_than_there_are_documents() {
+        let ids =
+            |s: &str| -> BTreeSet<String> { s.split_terminator(' ').map(String::from).collect() };
+        let requests = |listed: &str, followed: &str| {
+            let docs: Vec<Doc> = ids(listed)
+                .iter()
+                .map(|id| serde_json::from_value(json!({ "id": id, "name": "n" })).unwrap())
+                .collect();
+            let followed = ids(followed);
+            usize::from(list_helps(&docs, &followed)) + left_out(&docs, &followed).len()
+        };
+        assert_eq!(requests("a b c d", "a b c"), 1);
+        assert_eq!(requests("a b", "a x y"), 3);
+        assert_eq!(requests("a b", "x y"), 2, "no use reading the list");
+        assert_eq!(requests("a b", ""), 0);
     }
 
     #[test]

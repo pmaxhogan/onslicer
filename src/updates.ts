@@ -1,14 +1,7 @@
 // The pure half of bringing projects up to date: what is new, what the open
 // project already has, and what is said about a result.
 import type { ApplyResult } from "./host";
-import type {
-  Answers,
-  LinkView,
-  Outcome,
-  ProjectSettings,
-  ProjectUpdate,
-  ProjectView,
-} from "./types";
+import type { Answers, LinkView, Outcome, ProjectUpdate, ProjectView } from "./types";
 import { problem } from "./send";
 import { plural } from "./ui";
 
@@ -21,49 +14,6 @@ export function updateKeys(projects: ProjectView[]): string[] {
   return projects.flatMap((p) =>
     p.links.filter((l) => l.state === "updateAvailable").map((l) => updateKey(p, l)),
   );
-}
-
-// Updates that the project open in the slicer took and has not saved yet.
-export class Taken {
-  private readonly keys = new Map<string, Set<string>>();
-
-  add(p: ProjectView, linkIds: string[]): void {
-    const keys = this.keys.get(p.path) ?? new Set();
-    for (const l of p.links) if (linkIds.includes(l.id)) keys.add(updateKey(p, l));
-    this.keys.set(p.path, keys);
-  }
-
-  // The project was saved (its file says it now) or closed (it is lost): all
-  // but an unsaved open one.
-  keepOnly(open: { path: string | null; dirty: boolean }): void {
-    for (const path of this.keys.keys()) {
-      if (path !== open.path || !open.dirty) this.keys.delete(path);
-    }
-  }
-
-  // The projects as the user sees them.
-  shown(projects: ProjectView[]): ProjectView[] {
-    return projects.map((p) => {
-      const keys = this.keys.get(p.path);
-      if (!keys) return p;
-      const links = p.links.map((l) =>
-        l.state === "updateAvailable" && keys.has(updateKey(p, l))
-          ? { ...l, state: "inOpenProject" as const }
-          : l,
-      );
-      return { ...p, links };
-    });
-  }
-}
-
-// Whether there is a reason to look for changes while the user is elsewhere:
-// projects with parts to follow, unless they asked for none of it.
-export function followsChanges(
-  projects: ProjectView[],
-  updates: ProjectSettings["updates"] | undefined,
-): boolean {
-  if (updates === undefined || updates === "manual") return false;
-  return projects.some((p) => p.links.some((l) => l.state !== "detached"));
 }
 
 export interface Question {

@@ -8,7 +8,7 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
 use crate::configs::Configuration;
-use crate::quota::KeyUsage;
+use crate::quota::{KeyUsage, RequestLog};
 
 /// How hard a fetch should try to bypass the disk cache.
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -277,18 +277,13 @@ pub struct ExportRecord {
     pub exported_at: String,
 }
 
-/// invoke("check_exports"): the export targets whose tab changed in Onshape
-/// since their last save, plus the document list fetched to find out (None
-/// when nothing has been exported, which costs no API call).
-#[derive(Serialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
+/// The export targets whose tab changed in Onshape since their last save.
+#[derive(Clone, Debug)]
 pub struct ExportCheck {
     pub stale: Vec<String>,
     /// The stale targets auto-save should try now: all but those whose last
     /// attempt failed and is not worth repeating yet (`SaveFailures`).
     pub due: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub docs: Option<DocsResult>,
 }
 
 /// invoke("list_tracked"): one export auto-save and the change check follow,
@@ -313,6 +308,7 @@ pub struct CallStats {
     pub total: u64,
     pub since: Option<String>,
     pub keys: KeyUsage,
+    pub requests: RequestLog,
 }
 
 // ---------- pure helpers ----------

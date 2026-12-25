@@ -2,6 +2,7 @@ mod auth;
 mod bridge;
 #[cfg(test)]
 mod captures;
+mod checks;
 mod commands;
 mod configs;
 mod data;
@@ -69,6 +70,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(auth::Auth::new(client.clone()))
         .manage(slicers::Slicers::new())
+        .manage(checks::Checks::new())
         .manage(onshape::Onshape::new(client))
         .invoke_handler(tauri::generate_handler![
             commands::get_docs,
@@ -88,6 +90,8 @@ pub fn run() {
             commands::find_doc,
             commands::read_picks,
             commands::check_projects,
+            commands::look_at_projects,
+            commands::get_check_status,
             commands::update_project,
             commands::stage_update,
             commands::finish_staged,
@@ -103,8 +107,6 @@ pub fn run() {
             commands::print_export,
             commands::get_call_stats,
             commands::set_call_limit,
-            commands::check_exports,
-            commands::resave_export,
             commands::list_tracked,
             commands::untrack_export,
             commands::open_exports,
@@ -138,6 +140,9 @@ pub fn run() {
                     .ok_or("no window in tauri.conf.json")?
                     .clone();
                 WebviewWindowBuilder::from_config(app.handle(), &config)?.build()?;
+            }
+            if !selftest::requested() {
+                tauri::async_runtime::spawn(checks::run(app.handle().clone()));
             }
             Ok(())
         })

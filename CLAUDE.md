@@ -35,17 +35,19 @@ the_real_tool` - projects made, extended and updated by the real tool
 - `node scripts/signed-in-check.mjs` - what only a real sign-in shows, step by step with a person (see its head)
 - `scripts/stand-in-engine.mjs serve --port 0` - the real engine with a made-up document, no sign-in and no call to
   Onshape; takes the place of the engine for work on the program around it (see its head)
+- `ONSLICER_FAKE_ONSHAPE=http://127.0.0.1:<port>` - a debug build asks a made-up Onshape there instead, to count requests
+  (use `--data-dir` and a made-up session, never a real sign-in); `ONSLICER_MADE_UP=1` - never asks Onshape, reads only
+  the caches (what the stand-in sets)
 - `ci/build-helper.sh`, `ci/test.sh` - for the CI of the program around the engine
 
 ## Layout
 
-- `src/` - TypeScript UI (`main.ts` wiring, `ui.ts` pure helpers with tests, `poll.ts` pace of
-  the change checks, `pool.ts` limit on parallel re-saves, `api.ts` typed
+- `src/` - TypeScript UI (`main.ts` wiring, `ui.ts` pure helpers with tests, `api.ts` typed
   `invoke` wrappers, `types.ts` / `contract-types.ts` command JSON shapes)
 - `src-tauri/src/` - Rust backend: `onshape.rs` HTTP client (manual redirects, auth only to
   https `*.onshape.com`, call counter, timeouts, 429/402 pause), `auth.rs` sign-in modes +
   credential store, `files.rs` atomic writes, `model.rs` pure logic with tests,
-  `quota.rs` pace and budget of background calls per sign-in mode (all its numbers),
+  `quota.rs` count of requests, and budget of background calls with API keys (all its numbers),
   `data.rs` disk caches and exports, `slicers.rs` detection/selection/launch,
   `commands.rs` Tauri commands, `selftest.rs`, `settings.rs`
 - For v2, in `src-tauri/src/`: `embedded.rs` arguments, start and state of the engine, `server.rs` its HTTP side (token,
@@ -53,7 +55,8 @@ the_real_tool` - projects made, extended and updated by the real tool
   `receiver.rs` Onshape's menu item (port 47631) and pasted links, `configs.rs` configuration inputs and their encoding,
   `source.rs` / `pinned.rs` which part an export is of, and exports of one revision, `mesh.rs` STL fingerprint,
   `link.rs` the link data in a project, `library.rs` the projects and their states, `project.rs` making and changing
-  them, `updates.rs` finding changed parts, `tool.rs` the program `onslicer-cli`, which alone writes `.3mf` files
+  them, `checks.rs` when to look for changes and what the page and the host are told of it, auto-save and "automatic"
+  updates, `updates.rs` finding changed parts, `tool.rs` the program `onslicer-cli`, which alone writes `.3mf` files
 - For v2, in `src/`: `api.ts` is the only place that knows whether Tauri or HTTP is behind it, `engine.ts` HTTP,
   `host.ts` messages to the program around the page, `config.ts` the configuration form, `send.ts` / `projects.ts` /
   `updates.ts` / `pick.ts` the pure halves of sending, the list, updating and picks
@@ -64,12 +67,14 @@ the_real_tool` - projects made, extended and updated by the real tool
 
 - Every push to `main` releases after ci is green, and installed copies auto-update.
 - Dependabot merges do not release by themselves; the next push to `main` carries them.
+- The program looks for changes, never its page: a hidden web view stops the page's timers within seconds. A check is one
+  request for the list, whatever is linked; only what changed is followed up (see the head of `checks.rs`).
 - Every check for changes costs one call, and a tab that changed a refetch. Anything done per
   tracked export per check adds up to thousands of calls a day (it was once 18 a minute): keep
   failures from being retried (`SaveFailures`) and use the cached lists.
 - Only API key calls (and those of a private OAuth app) count toward Onshape's yearly limit, on 2xx
-  and 3xx answers; signed-in sessions do not. `quota.rs` slows and caps background work for keys
-  only; a new background call must go through `background_allowed`.
+  and 3xx answers; signed-in sessions do not. With keys nothing looks for changes by
+  itself, and `quota.rs` caps what is left; a new background call must go through `background_allowed`.
 - Onshape gives a part a new id after some edits. Its tracked export is then "gone": it stops
   updating and shows in Settings > Tracked exports.
 - `cache/exported.json` cannot be fetched again, unlike the other files in `cache/`. An unreadable

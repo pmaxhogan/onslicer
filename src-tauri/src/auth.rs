@@ -24,15 +24,18 @@
 
 use base64::Engine;
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, COOKIE};
+use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use tauri::async_runtime::Mutex as AsyncMutex;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
-use crate::quota::{self, CheckPace};
+use crate::checks::Checks;
+use crate::onshape::Onshape;
 use crate::settings;
 
 /// Keyring service name shared by every secret.
@@ -74,8 +77,6 @@ pub struct AuthSettings {
     pub username: String,
     pub has_password: bool,
     pub has_session: bool,
-    /// How often to check for changes in this mode.
-    pub check_pace: CheckPace,
 }
 
 /// A save from the settings dialog. For each field `None` keeps the stored
@@ -108,6 +109,9 @@ pub struct Auth {
     /// Serializes password logins so parallel requests that all hit an
     /// expired session trigger one sign-in, not one each.
     login: AsyncMutex<()>,
+    /// Onshape turned the stored sign-in down: trying it over and over could
+    /// lock the account.
+    refused: AtomicBool,
 }
 
 impl Auth {
@@ -116,7 +120,22 @@ impl Auth {
             client,
             secrets: std::sync::Mutex::new(HashMap::new()),
             login: AsyncMutex::new(()),
+            refused: AtomicBool::new(false),
         }
+    }
+
+    pub fn refused(&self) -> bool {
+        self.refused.load(Ordering::Relaxed)
+    }
+
+    /// Whether there is a sign-in to use at all.
+    pub fn is_set(&self, app: &AppHandle) -> Result<bool, String> {
+        let s = self.settings(app)?;
+        Ok(match s.mode {
+            AuthMode::ApiKey => s.has_api_keys,
+            AuthMode::Password => s.has_session || s.has_password && !s.username.is_empty(),
+            AuthMode::Session => s.has_session,
+        })
     }
 
     /// Headers to attach to a request for `url`. Only called for
@@ -161,6 +180,7 @@ impl Auth {
     /// signed-out session). A no-op with API keys, where no session is
     /// loaded.
     pub(crate) fn note_response_cookies(&self, headers: &HeaderMap) {
+        self.refused.store(false, Ordering::Relaxed);
         let updates = session_cookies(headers);
         if updates.is_empty() {
             return;
@@ -180,7 +200,11 @@ impl Auth {
     /// `Ok(true)`: credentials were refreshed (for example a fresh password
     /// login), so the caller retries the request once. `Ok(false)`: nothing to
     /// refresh, so the caller surfaces the original error.
-    pub async fn handle_auth_failure(&self, app: &AppHandle) -> Result<bool, String> {
+    pub async fn handle_auth_failure(
+        &self,
+        app: &AppHandle,
+        status: StatusCode,
+    ) -> Result<bool, String> {
         match load_stored(app)?.mode {
             AuthMode::ApiKey => Ok(false),
             AuthMode::Password => {
@@ -189,6 +213,10 @@ impl Auth {
                 Ok(true)
             }
             AuthMode::Session => {
+                // A 403 can be about one document only.
+                if status == StatusCode::UNAUTHORIZED {
+                    self.refused.store(true, Ordering::Relaxed);
+                }
                 Err("Onshape session expired or invalid - paste a fresh one in Settings".into())
             }
         }
@@ -218,8 +246,11 @@ impl Auth {
             .send()
             .await
             .map_err(|e| format!("Onshape sign-in failed: {e}"))?;
+        app.state::<Onshape>().count_request(app);
         let status = res.status();
         let cookies = session_cookies(res.headers());
+        let refused = status.is_client_error() && status != StatusCode::TOO_MANY_REQUESTS;
+        self.refused.store(refused, Ordering::Relaxed);
         if !status.is_success() {
             let body = res.text().await.unwrap_or_default();
             return Err(crate::model::error_text(
@@ -263,7 +294,6 @@ impl Auth {
             username: stored.username,
             has_password: self.secret(PASSWORD)?.is_some(),
             has_session: self.secret(SESSION)?.is_some(),
-            check_pace: quota::pace(stored.mode),
         })
     }
 }
@@ -319,6 +349,8 @@ pub async fn save_auth_settings(
     } else if mode_changed && input.mode != AuthMode::Session {
         auth.set_secret(SESSION, None)?;
     }
+    auth.refused.store(false, Ordering::Relaxed);
+    app.state::<Checks>().start_over();
     auth.settings(&app)
 }
 
