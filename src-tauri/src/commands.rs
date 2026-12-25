@@ -2,20 +2,23 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use tauri::ipc::Response;
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::configs;
 use crate::data;
-use crate::library;
+use crate::library::{self, ObjectLayout};
 use crate::link;
 use crate::model::*;
 use crate::onshape::Onshape;
 use crate::pinned;
+use crate::project::{self, NewPart};
 use crate::settings;
 use crate::slicers::{self, Slicers};
 use crate::source;
+use crate::tool::{Abilities, Cli};
 
 #[tauri::command]
 pub async fn get_docs(app: AppHandle, refresh: Refresh) -> Result<DocsResult, String> {
@@ -89,24 +92,135 @@ pub async fn get_configured_parts(
     data::get_configured_parts(&app, &doc, &el, &configuration, false).await
 }
 
-/// Repeatable exports of `picked` (parts of a studio, or instances of an
-/// assembly), one per distinct part, for use in a project. A document that
-/// changed costs 2 calls, a part that changed 1.
+/// Where a send goes.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SendTo {
+    /// `template`: the project whose printer, filament and print settings the
+    /// new one gets.
+    New {
+        name: String,
+        template: PathBuf,
+    },
+    Existing {
+        path: PathBuf,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sent {
+    #[serde(flatten)]
+    written: project::Written,
+    /// Parts Onshape did not export, and why.
+    failed: Vec<String>,
+}
+
+/// Puts `picked` (parts of a studio, or instances of an assembly) into a
+/// project, one mesh per distinct part. A document that changed costs 2 calls,
+/// a part that changed 1.
 #[tauri::command]
-pub async fn export_linked(
+pub async fn send_to_project(
     app: AppHandle,
     doc: Doc,
     el: Element,
     configuration: configs::Configuration,
     picked: Vec<Part>,
-) -> Result<Vec<Result<pinned::Pinned, String>>, String> {
+    to: SendTo,
+) -> Result<Sent, String> {
+    // Everything that can fail without Onshape goes first.
+    let tool = Cli::find()?;
+    let can = Abilities::of(&tool.help().await?);
+    let layout = match library::project_settings(&app)?.objects {
+        ObjectLayout::OneObject if can.group => ObjectLayout::OneObject,
+        _ => ObjectLayout::PerPart,
+    };
+    let project = match &to {
+        SendTo::New { template, .. } => {
+            library::check_template(template)?;
+            None
+        }
+        SendTo::Existing { path } => Some(library::known_project(&app, path).await?),
+    };
     let listed = data::get_configured_parts(&app, &doc, &el, &configuration.value, false).await?;
     let sources = source::part_sources(&doc, &el, &configuration, &listed.data.items, &picked)?;
+    if sources.is_empty() {
+        return Err("no parts that can be printed".into());
+    }
     let dir = pinned::cache_dir(&app)?;
     let remote = pinned::Live(&app);
     let state = pinned::snapshot(&remote, &dir, &doc).await?;
     let snapshots = [(doc.id.clone(), state)].into();
-    Ok(pinned::export_all(&remote, &dir, &sources, &snapshots).await)
+    let exports = pinned::export_all(&remote, &dir, &sources, &snapshots).await;
+    let (mut parts, mut failed) = (vec![], vec![]);
+    for (export, source) in exports.into_iter().zip(&sources) {
+        match export {
+            Ok(p) => parts.push(NewPart::new(p, &snapshots)),
+            Err(e) => failed.push(format!("{}: {e}", source.part_name)),
+        }
+    }
+    if parts.is_empty() {
+        return Err(failed.join("; "));
+    }
+    let written = match (&to, project) {
+        (SendTo::New { name, template }, _) => {
+            let library = library::library_dir(&app)?;
+            project::create(&tool, &library, name, template, &parts, layout).await?
+        }
+        (_, Some(path)) => project::add(&tool, &path, &parts, layout).await?,
+        (_, None) => return Err("no project to add to".into()),
+    };
+    Ok(Sent { written, failed })
+}
+
+/// What the project tool at hand can do, and where the program around the page
+/// may write a project with its current settings, for use as a template.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectTool {
+    /// Why no project can be written.
+    missing: Option<String>,
+    can_add: bool,
+    can_group: bool,
+    template: PathBuf,
+}
+
+#[tauri::command]
+pub async fn get_project_tool(app: AppHandle) -> Result<ProjectTool, String> {
+    // The host only writes to a file of this name.
+    let template = data::data_path(&app, "cache/onslicer-template.3mf")?;
+    if let Some(folder) = template.parent() {
+        std::fs::create_dir_all(folder)
+            .map_err(|e| format!("cannot make {}: {e}", folder.display()))?;
+    }
+    let (missing, help) = match Cli::find() {
+        Ok(cli) => match cli.help().await {
+            Ok(help) => (None, help),
+            Err(e) => (Some(e), String::new()),
+        },
+        Err(e) => (Some(e), String::new()),
+    };
+    let can = Abilities::of(&help);
+    Ok(ProjectTool {
+        missing,
+        can_add: can.add,
+        can_group: can.group,
+        template,
+    })
+}
+
+/// A project file to take the settings from.
+#[tauri::command]
+pub async fn pick_template(app: AppHandle) -> Result<Option<PathBuf>, String> {
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("Take the printer and print settings from")
+        .add_filter("Project", &["3mf"])
+        .blocking_pick_file();
+    picked
+        .map(|f| f.into_path().map_err(|e| e.to_string()))
+        .transpose()
 }
 
 /// The part instances of an assembly, shaped like a part list.

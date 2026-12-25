@@ -254,3 +254,35 @@ export interface Pending {
   // Onshape wants to see a browser, and maybe a person.
   webCheck: { url: string; cookie: string } | null;
 }
+
+// ---------- sending parts to a project ----------
+
+export type SendTo =
+  { kind: "new"; name: string; template: string } | { kind: "existing"; path: string };
+
+// What came of a write to a project; only "done" has written anything.
+export type Outcome =
+  | { kind: "done"; warnings: string[] }
+  | { kind: "refused"; reasons: string[] }
+  | { kind: "moved"; parts: { meshFile: string; cut: boolean; stay: string; follow: string }[] }
+  | { kind: "open" }
+  | { kind: "changed" }
+  | { kind: "failed"; error: string };
+
+export interface Sent {
+  path: string | null;
+  added: number;
+  // Parts the project already has.
+  present: string[];
+  outcome: Outcome;
+  // Parts Onshape did not export, and why.
+  failed: string[];
+}
+
+export interface ProjectTool {
+  missing: string | null;
+  canAdd: boolean;
+  canGroup: boolean;
+  // Where the program around the page may write its current settings.
+  template: string;
+}

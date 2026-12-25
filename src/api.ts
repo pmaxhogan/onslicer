@@ -25,8 +25,11 @@ import type {
   Pending,
   Picks,
   ProjectSettings,
+  ProjectTool,
   Refresh,
   SaveResult,
+  SendTo,
+  Sent,
   SlicerState,
   Tracked,
 } from "./types";
@@ -96,6 +99,19 @@ export const getConfiguredParts = (doc: Doc, el: Element, configuration: string)
 
 // The projects in the library; never hits the API.
 export const listProjects = () => invoke<LibraryView>("list_projects");
+
+// Costs calls only for a document or part that changed since the last send.
+export const sendToProject = (
+  doc: Doc,
+  el: Element,
+  configuration: Configuration,
+  picked: Part[],
+  to: SendTo,
+) => invoke<Sent>("send_to_project", { doc, el, configuration, picked, to });
+
+export const getProjectTool = () => invoke<ProjectTool>("get_project_tool");
+
+export const pickTemplate = () => invoke<string | null>("pick_template");
 
 export const openProject = (path: string) => invoke<void>("open_project", { path });
 

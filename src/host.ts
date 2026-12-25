@@ -9,6 +9,8 @@ export interface HostMessages {
   };
   "host.notify": { level: "info" | "warning" | "error"; title: string; text: string };
   "host.focus": Record<string, never>;
+  // Writes a project without parts, with the settings selected now.
+  "host.saveTemplate": { path: string };
   "host.updatesAvailable": { count: number; projects: { path: string; count: number }[] };
   "host.webCheck": { url: string; cookie: string };
 }

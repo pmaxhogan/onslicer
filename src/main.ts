@@ -4,6 +4,7 @@ import * as api from "./api";
 import { configFormHtml, picksFrom } from "./config";
 import { Host } from "./host";
 import { FocusPoller } from "./poll";
+import { problem, sendRows, sendTargets, sentText, type SendRow } from "./send";
 import {
   countState,
   emptyText,
@@ -27,9 +28,11 @@ import type {
   Picks,
   LibraryView,
   ProjectSettings,
+  ProjectTool,
   ProjectView,
   Refresh,
   SaveResult,
+  SendTo,
   SlicerState,
 } from "./types";
 import {
@@ -131,6 +134,200 @@ function showWebCheck(check: Pending["webCheck"]): void {
     void api.webCheckHere().catch((e: unknown) => (status.textContent = errMsg(e)));
   $("#check-cancel").onclick = () => void api.cancelWebCheck().catch(() => {});
 }
+
+// ---------- sending parts to a project ----------
+
+interface Sending {
+  doc: Doc;
+  el: Element;
+  configuration: Configuration | null;
+  rows: SendRow[];
+}
+
+let sending: Sending | null = null;
+let projectTool: ProjectTool | null = null;
+
+const OTHER_FILE = "";
+
+function sendError(text: string | null): void {
+  const box = $("#send-error");
+  box.hidden = !text;
+  box.textContent = text ?? "";
+}
+
+function option(value: string, text: string): HTMLOptionElement {
+  return new Option(text, value);
+}
+
+function sendChecks(): HTMLInputElement[] {
+  return [...document.querySelectorAll<HTMLInputElement>("#send-parts input")];
+}
+
+// Which fields apply, and what the buttons do.
+function updateSendForm(): void {
+  const isNew = $<HTMLSelectElement>("#send-target").value === "";
+  const otherFile = $<HTMLSelectElement>("#send-template").value === OTHER_FILE;
+  $("#send-name-row").hidden = !isNew;
+  $("#send-template-row").hidden = !isNew;
+  $("#send-file-row").hidden = !isNew || !otherFile;
+  const checks = sendChecks();
+  const on = checks.filter((c) => c.checked).length;
+  const all = $<HTMLInputElement>("#send-all");
+  all.checked = on === checks.length;
+  all.indeterminate = on > 0 && on < checks.length;
+  const open = $<HTMLButtonElement>("#send-open");
+  const only = $<HTMLButtonElement>("#send-only");
+  const verb = isNew ? "Create" : "Add";
+  open.textContent = `${verb} and open`;
+  only.textContent = verb;
+  const blocked = on === 0 || Boolean(projectTool?.missing);
+  open.disabled = only.disabled = blocked;
+}
+
+async function openSend(entry: Entry, part: Part | null): Promise<void> {
+  const doc = currentDoc;
+  if (!doc) return;
+  const gen = dlgGen;
+  // The whole list, so that a single part can still become more.
+  if (!entry.parts && !(await loadParts(entry))) {
+    if (gen === dlgGen) toast("Cannot list the parts of this tab", true, 6000);
+    return;
+  }
+  try {
+    [projectTool] = await Promise.all([api.getProjectTool(), loadProjects()]);
+  } catch (e) {
+    toast(errMsg(e), true, 6000);
+    return;
+  }
+  if (gen !== dlgGen) return;
+  const rows = sendRows(entry.parts ?? []);
+  if (!rows.length) {
+    toast("Nothing in this tab can be printed", true, 5000);
+    return;
+  }
+  sending = { doc, el: entry.el, configuration: entry.config?.chosen ?? null, rows };
+  const label = sending.configuration?.label;
+  $("#send-title").textContent = `Send ${entry.el.name}${label ? ` (${label})` : ""} to a project`;
+  $("#send-all-row").hidden = rows.length < 2;
+  $("#send-parts").innerHTML = rows
+    .map((r, i) => {
+      const on = !part || r.parts.some((p) => p.partId === part.partId);
+      const count = r.parts.length > 1 ? `${r.parts.length}x ` : "";
+      const note = r.note ? ` <span class="hint">${esc(r.note)}</span>` : "";
+      return `<label><input type="checkbox" value="${i}"${on ? " checked" : ""} /><span>${esc(count + r.name)}${note}</span></label>`;
+    })
+    .join("");
+  fillSendTargets(doc);
+  sendError(projectTool.missing);
+  updateSendForm();
+  $<HTMLDialogElement>("#send").showModal();
+}
+
+function fillSendTargets(doc: Doc): void {
+  const targets = sendTargets(library?.projects ?? [], doc.id);
+  const target = $<HTMLSelectElement>("#send-target");
+  target.replaceChildren(option("", "New project"));
+  if (projectTool?.canAdd) target.append(...targets.map((p) => option(p.path, `Add to ${p.name}`)));
+  target.value = "";
+  $<HTMLInputElement>("#send-name").value = doc.name;
+  const template = $<HTMLSelectElement>("#send-template");
+  template.replaceChildren();
+  if (host && projectTool)
+    template.append(option(projectTool.template, "What the slicer has selected now"));
+  // The library lists the newest first.
+  const newest = (library?.projects ?? []).filter((p) => !p.error).slice(0, 20);
+  template.append(...newest.map((p) => option(p.path, `Same as ${p.name}`)));
+  template.append(option(OTHER_FILE, "Another project file..."));
+  template.selectedIndex = 0;
+}
+
+// The project to take the settings from, freshly written if it is the host's.
+async function chosenTemplate(): Promise<string> {
+  const select = $<HTMLSelectElement>("#send-template");
+  if (select.value === OTHER_FILE) {
+    const file = $<HTMLInputElement>("#send-file").value.trim();
+    if (!file) throw new Error("Choose a project saved by the slicer to take the settings from.");
+    return file;
+  }
+  if (host && select.value === projectTool?.template) {
+    try {
+      await host.send("host.saveTemplate", { path: select.value });
+    } catch (e) {
+      select.options[0].remove();
+      updateSendForm();
+      throw new Error(
+        `The slicer did not hand over its settings (${errMsg(e)}). Choose another source.`,
+        { cause: e },
+      );
+    }
+  }
+  return select.value;
+}
+
+const openProject = (path: string): Promise<void> =>
+  host ? host.send("host.openProject", { path }) : api.openProject(path);
+
+async function send(thenOpen: boolean): Promise<void> {
+  const s = sending;
+  if (!s) return;
+  const picked = sendChecks()
+    .filter((c) => c.checked)
+    .flatMap((c) => s.rows[Number(c.value)].parts);
+  const existing = $<HTMLSelectElement>("#send-target").value;
+  const buttons = [$<HTMLButtonElement>("#send-open"), $<HTMLButtonElement>("#send-only")];
+  const button = buttons[thenOpen ? 0 : 1];
+  sendError(null);
+  buttons.forEach((b) => (b.disabled = true));
+  button.innerHTML = '<span class="spin"></span>';
+  try {
+    const to: SendTo = existing
+      ? { kind: "existing", path: existing }
+      : {
+          kind: "new",
+          name: $<HTMLInputElement>("#send-name").value.trim() || s.doc.name,
+          template: await chosenTemplate(),
+        };
+    const configuration = s.configuration ?? { value: "", label: "" };
+    const sent = await api.sendToProject(s.doc, s.el, configuration, picked, to);
+    const why = problem(sent.outcome);
+    if (why || !sent.path) {
+      sendError(why ?? "Nothing was written.");
+      return;
+    }
+    if (sending === s) $<HTMLDialogElement>("#send").close();
+    const name = fileName(sent.path).replace(/\.3mf$/i, "");
+    const text = sentText(sent, name);
+    toast(text, sent.failed.length > 0, text.includes("\n") ? 12000 : 5000);
+    await loadProjects();
+    if (thenOpen) await openProject(sent.path);
+  } catch (e) {
+    if ($<HTMLDialogElement>("#send").open) sendError(errMsg(e));
+    else toast(errMsg(e), true, 6000);
+  } finally {
+    updateSendForm();
+    updateMeta().catch(() => {});
+  }
+}
+
+$("#send-form").onchange = updateSendForm;
+$("#send-all").onchange = (e) => {
+  for (const c of sendChecks()) c.checked = (e.target as HTMLInputElement).checked;
+};
+$("#send-form").onsubmit = (e) => {
+  e.preventDefault();
+  void send(true);
+};
+$("#send-only").onclick = () => void send(false);
+$("#send-close").onclick = () => $<HTMLDialogElement>("#send").close();
+$("#send").addEventListener("close", () => (sending = null));
+$("#send-pick").hidden = api.embedded;
+$("#send-pick").onclick = () =>
+  void api
+    .pickTemplate()
+    .then((file) => {
+      if (file) $<HTMLInputElement>("#send-file").value = file;
+    })
+    .catch((e: unknown) => sendError(errMsg(e)));
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 function toast(msg: string, isErr = false, ms = 3500): void {
@@ -307,9 +504,7 @@ function renderProjects(): void {
       const btn = row.querySelector<HTMLButtonElement>(selector);
       if (btn) btn.onclick = () => void run().catch((e) => toast(errMsg(e), true, 6000));
     };
-    act(".open", () =>
-      host ? host.send("host.openProject", { path: p.path }) : api.openProject(p.path),
-    );
+    act(".open", () => openProject(p.path));
     act(".reveal", () => api.revealProject(p.path));
     for (const btn of row.querySelectorAll<HTMLButtonElement>("[data-doc]")) {
       btn.onclick = () => {
@@ -1135,6 +1330,18 @@ function addActions(row: HTMLElement, entry: Entry, part: Part | null, label: st
       esc(label),
     ).then(() => refreshSlicers());
   };
+  // Files uploaded to a document have no part to follow.
+  if (listWord(el.elementType)) {
+    const send = document.createElement("button");
+    send.className = api.embedded ? "primary send" : "send";
+    send.textContent = "To project";
+    send.title = "Put it in a slicer project that follows the Onshape part";
+    send.onclick = () => {
+      send.disabled = true;
+      void openSend(entry, part).finally(() => (send.disabled = false));
+    };
+    row.append(send);
+  }
   row.append(save);
   // Inside the slicer there is nothing to hand a file to.
   if (!api.embedded) row.append(print);
@@ -1207,6 +1414,10 @@ async function openSettings(): Promise<void> {
     renderTracked(),
     renderKeyUsage(),
     changeProjectSettings(api.getProjectSettings),
+    api
+      .getProjectTool()
+      .then((tool) => ($("#set-objects-row").hidden = !tool.canGroup))
+      .catch(() => {}),
   ]);
 }
 

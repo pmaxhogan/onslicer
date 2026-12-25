@@ -11,12 +11,14 @@ mod mesh;
 mod model;
 mod onshape;
 mod pinned;
+mod project;
 mod quota;
 mod selftest;
 mod server;
 mod settings;
 mod slicers;
 mod source;
+mod tool;
 mod waf;
 
 use tauri::WebviewWindowBuilder;
@@ -65,7 +67,9 @@ pub fn run() {
             commands::get_inputs,
             commands::encode_configuration,
             commands::get_configured_parts,
-            commands::export_linked,
+            commands::send_to_project,
+            commands::get_project_tool,
+            commands::pick_template,
             commands::list_projects,
             commands::get_project_settings,
             commands::set_project_settings,

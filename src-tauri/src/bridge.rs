@@ -73,6 +73,18 @@ pub async fn call(app: &AppHandle, command: &str, args: Value) -> Result<Answer,
         "save_auth_settings" => {
             done(auth::save_auth_settings(h, app.state(), a.get("input")?).await)
         }
+        "get_project_tool" => done(commands::get_project_tool(h).await),
+        "send_to_project" => done(
+            commands::send_to_project(
+                h,
+                a.get("doc")?,
+                a.get("el")?,
+                a.get("configuration")?,
+                a.get("picked")?,
+                a.get("to")?,
+            )
+            .await,
+        ),
         "list_projects" => done(commands::list_projects(h).await),
         "reveal_project" => done(commands::reveal_project(h, a.get("path")?).await),
         "get_project_thumb" => done(commands::get_project_thumb(h, a.get("path")?).await),
@@ -126,6 +138,7 @@ mod tests {
             "open_project",
             "pick_library",
             "pick_manual_slicer",
+            "pick_template",
             "print_export",
             "rescan_slicers",
             "select_slicer",

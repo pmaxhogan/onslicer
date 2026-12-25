@@ -645,21 +645,52 @@
         font-size: 12px;
         padding: 4px 9px;
       }
-      #settings .dlg-body {
+      dialog.form .dlg-body {
         display: flex;
         flex-direction: column;
         gap: 12px;
       }
-      #settings label {
+      #send-parts {
+        max-height: 34vh;
+        overflow-y: auto;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 4px 10px;
+        margin: 6px 0 4px;
+      }
+      #send-all-row,
+      #send-parts label {
+        display: flex;
+        flex-direction: row;
+        gap: 8px;
+        align-items: center;
+        margin: 5px 0;
+        color: var(--text);
+        overflow-wrap: anywhere;
+      }
+      #send-all-row input,
+      #send-parts input {
+        width: auto;
+      }
+      .send-actions {
+        display: flex;
+        gap: 8px;
+        margin-top: 14px;
+      }
+      #send .error,
+      #toast {
+        white-space: pre-line;
+      }
+      dialog.form label {
         display: flex;
         flex-direction: column;
         gap: 4px;
         font-size: 13px;
         color: var(--muted);
       }
-      #settings input,
-      #settings select,
-      #settings textarea {
+      dialog.form input,
+      dialog.form select,
+      dialog.form textarea {
         background: var(--panel-2);
         border: 1px solid var(--border);
         color: var(--text);
@@ -687,18 +718,19 @@
         flex-direction: column;
         gap: 12px;
       }
-      #settings .row {
+      dialog.form .row {
         display: flex;
         gap: 8px;
       }
-      #settings .row select {
+      dialog.form .row input,
+      dialog.form .row select {
         flex: 1;
         min-width: 0;
       }
       #settings .path {
         word-break: break-all;
       }
-      #settings .error {
+      dialog.form .error {
         color: #e74c3c;
         font-size: 13px;
       }
@@ -895,7 +927,42 @@
       <div class="dlg-body" id="dlg-body"></div>
     </dialog>
 
-    <dialog id="settings">
+    <dialog id="send" class="form">
+      <div class="dlg-head">
+        <h2 id="send-title"></h2>
+        <button id="send-close" aria-label="Close">&#x2715;</button>
+      </div>
+      <form class="dlg-body" id="send-form">
+        <label id="send-all-row"><input id="send-all" type="checkbox" /> All parts</label>
+        <div id="send-parts"></div>
+        <label>
+          Project
+          <select id="send-target"></select>
+        </label>
+        <label id="send-name-row">
+          Name
+          <input id="send-name" type="text" autocomplete="off" spellcheck="false" />
+        </label>
+        <label id="send-template-row">
+          Printer and print settings
+          <select id="send-template"></select>
+        </label>
+        <label id="send-file-row" hidden>
+          Project file to take them from
+          <span class="row">
+            <input id="send-file" type="text" autocomplete="off" spellcheck="false" />
+            <button id="send-pick" type="button">Choose...</button>
+          </span>
+        </label>
+        <div id="send-error" class="error" hidden></div>
+        <div class="send-actions">
+          <button id="send-open" type="submit" class="primary"></button>
+          <button id="send-only" type="button"></button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="settings" class="form">
       <div class="dlg-head">
         <h2>Settings</h2>
         <button id="settings-close">&#x2715;</button>
@@ -1012,7 +1079,7 @@
             <option value="manual">Do nothing until I ask</option>
           </select>
         </label>
-        <label
+        <label id="set-objects-row" hidden
           >Parts sent together become
           <select id="set-objects">
             <option value="perPart">One object each</option>

@@ -359,6 +359,18 @@ pub async fn known_project(app: &AppHandle, path: &Path) -> Result<PathBuf, Stri
         .ok_or_else(|| format!("no project at {}", path.display()))
 }
 
+/// A project to take settings from can be anywhere on the computer.
+pub fn check_template(path: &Path) -> Result<(), String> {
+    let is_project = path
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("3mf"));
+    if path.is_absolute() && is_project && path.is_file() {
+        Ok(())
+    } else {
+        Err(format!("{} is not a project file", path.display()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

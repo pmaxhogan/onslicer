@@ -23,6 +23,22 @@ pub async fn write(path: &Path, bytes: Vec<u8>) -> Result<(), String> {
     .map_err(|e| format!("write task failed: {e}"))?
 }
 
+/// Gives a finished folder its real name, which must be free. Windows refuses
+/// while a virus scanner still looks at a file in it.
+pub async fn rename_dir(from: &Path, to: &Path) -> Result<(), String> {
+    let mut tries = 0;
+    loop {
+        match tokio::fs::rename(from, to).await {
+            Ok(()) => return Ok(()),
+            Err(_) if cfg!(windows) && tries < RENAME_TRIES => {
+                tries += 1;
+                tokio::time::sleep(RENAME_PAUSE).await;
+            }
+            Err(e) => return Err(format!("cannot make {}: {e}", to.display())),
+        }
+    }
+}
+
 fn write_sync(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
