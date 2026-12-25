@@ -123,6 +123,9 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   only for the project they were listed for (`Answers::project_state`). Without a user it is `Answers::careful`.
   A body of a split part may be another part now (`Unsure::replaced`): `--same-part` goes out only after the user said yes
   to that very question (`replaced_id`), never by itself.
+- A part can have the name of a linked one and another shape ("undecided" in `inspect`): the user says whether it is that part
+  (`Unsure::same_name`), and without one it stays as it is. The slicer and the tool keep a no in the link's `bind.not_this`;
+  a link that has only that is `Link::no_part`, and gives way when the part is sent again.
 - Every answer of the user holds only for what was asked about (`Answers::project_state`: the saved project, and the new
   version of each part); anything else in the call gives "changed", and the user is asked again.
 - An update must not change link data that nothing else changes (no new time in it): the tool would write the project, and

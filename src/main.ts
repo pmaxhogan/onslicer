@@ -14,6 +14,7 @@ import {
   readNotes,
   writeNotes,
   closedText,
+  nextAnswers,
   updatedText,
   updateKeys,
   question,
@@ -819,7 +820,7 @@ async function updateProject(p: ProjectView): Promise<void> {
         if (updated) toast(closedText(updated, p.name), false, 8000);
         return;
       }
-      answers = { ...addAnswers(answers, answer), projectState: done.projectState };
+      answers = { ...nextAnswers(answers, answer), projectState: done.projectState };
       done = await api.updateProject(p.path, answers);
       done.warnings.forEach((w) => warnings.add(w));
       updated += done.updated;

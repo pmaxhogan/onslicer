@@ -19,6 +19,10 @@ const STATES: Record<LinkState, { text: string; title: string }> = {
     text: "updated, not saved",
     title: "The project open in the slicer has the new part; save it there to keep it",
   },
+  noPart: {
+    text: "no linked part here",
+    title: "Nothing in the project belongs to it any more; send the part again to add it",
+  },
   detached: { text: "not followed", title: "Kept as it is; changes in Onshape are ignored" },
 };
 

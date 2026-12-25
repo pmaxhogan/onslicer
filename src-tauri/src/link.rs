@@ -47,6 +47,16 @@ pub struct Link {
     pub pieces: usize,
     /// Kept without a source on purpose; never checked.
     pub detached: bool,
+    /// The user said that the part with its name is another one, and no other
+    /// part belongs to it. Nothing to update before it is sent again.
+    pub no_part: bool,
+}
+
+impl Link {
+    /// Whether changes in Onshape matter to it.
+    pub fn followed(&self) -> bool {
+        !self.detached && !self.no_part
+    }
 }
 
 fn text(v: &Value) -> Option<String> {
@@ -54,7 +64,8 @@ fn text(v: &Value) -> Option<String> {
 }
 
 fn parse_link(v: &Value) -> Option<Link> {
-    let applied = &v["applied"];
+    let (applied, bind) = (&v["applied"], &v["bind"]);
+    let some = |list: &Value| list.as_array().is_some_and(|l| !l.is_empty());
     Some(Link {
         id: text(&v["id"])?,
         source: serde_json::from_value(v["source"].clone()).ok()?,
@@ -66,6 +77,7 @@ fn parse_link(v: &Value) -> Option<Link> {
         exported_at: text(&applied["exported_at"]),
         pieces: v["bind"]["pieces"].as_array().map_or(0, Vec::len),
         detached: v["detached"].as_bool().unwrap_or(false),
+        no_part: some(&bind["not_this"]) && !some(&bind["guids"]) && !some(&bind["pieces"]),
     })
 }
 
@@ -231,6 +243,32 @@ pub mod tests {
 
     fn source() -> Source {
         crate::pinned::tests::sources("e1", &["JHD"]).remove(0)
+    }
+
+    #[test]
+    fn a_no_to_the_only_part_leaves_a_link_without_one() {
+        for (bind, no_part) in [
+            (json!({}), false),
+            (json!({ "guids": [], "pieces": [] }), false),
+            (
+                json!({ "guids": [], "pieces": [], "not_this": ["g1"] }),
+                true,
+            ),
+            (
+                json!({ "guids": ["g2"], "pieces": [], "not_this": ["g1"] }),
+                false,
+            ),
+            (
+                json!({ "guids": [], "pieces": [{ "guid": "g3" }], "not_this": ["g1"] }),
+                false,
+            ),
+        ] {
+            let mut link = link_json("l_1", &source(), "e:t1", "abc");
+            link["bind"] = bind;
+            let read = parse_link(&link).unwrap();
+            assert_eq!(read.no_part, no_part, "{}", link["bind"]);
+            assert_eq!(read.followed(), !no_part);
+        }
     }
 
     #[test]

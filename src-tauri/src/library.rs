@@ -242,6 +242,8 @@ pub enum LinkState {
     NotChecked,
     /// The project that is open has the update, its file does not yet.
     InOpenProject,
+    /// No part in the project belongs to the link any more.
+    NoPart,
     Detached,
 }
 
@@ -262,6 +264,9 @@ pub struct Known {
 pub fn link_state(link: &Link, known: &Known) -> LinkState {
     if link.detached {
         return LinkState::Detached;
+    }
+    if link.no_part {
+        return LinkState::NoPart;
     }
     let Some(sig) = &known.sig else {
         return LinkState::NotChecked;
@@ -850,6 +855,8 @@ mod tests {
             ..known.clone()
         };
         assert_eq!(link_state(&link, &version), LinkState::Current);
+        link.no_part = true;
+        assert_eq!(link_state(&link, &known), LinkState::NoPart);
         link.detached = true;
         assert_eq!(link_state(&link, &old), LinkState::Detached);
     }

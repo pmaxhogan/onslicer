@@ -224,7 +224,7 @@ pub async fn snapshots(
     problems: &mut Vec<String>,
 ) -> Snapshots {
     let mut out = Snapshots::new();
-    for link in links.iter().filter(|l| !l.detached) {
+    for link in links.iter().filter(|l| l.followed()) {
         for id in documents(link) {
             if out.contains_key(id) {
                 continue;
@@ -265,7 +265,7 @@ pub async fn fetch(
     let mut problems = vec![];
     let snapshots = snapshots(remote, dir, links, docs, patient, &mut problems).await;
     let mut due: BTreeMap<String, (Source, String)> = BTreeMap::new();
-    for link in links.iter().filter(|l| !l.detached) {
+    for link in links.iter().filter(|l| l.followed()) {
         let Some(sig) = pinned::current_signature(&link.source, &snapshots) else {
             continue;
         };
@@ -474,6 +474,9 @@ mod tests {
         let mut l = link(&sources("e1", &["JHD"])[0], "x");
         fetch(&fake, &dir.0, &[l.clone()], &[], true).await;
         l.detached = true;
+        fetch(&fake, &dir.0, &[l.clone()], &[at("1")], true).await;
+        // The user said that the part in the project is another one.
+        (l.detached, l.no_part) = (false, true);
         fetch(&fake, &dir.0, &[l], &[at("1")], true).await;
         assert_eq!(fake.calls(), 0);
     }

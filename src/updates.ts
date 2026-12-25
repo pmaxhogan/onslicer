@@ -72,14 +72,48 @@ function sameOptions({ link, replaced, replacedId }: UnsurePart): Option[] {
   ];
 }
 
+// One question for each part that only has the name of the linked one. Until
+// the user knows, everything from that file waits.
+function namedParts({ link, meshFile, sameName = [] }: UnsurePart): Question["parts"] {
+  return sameName.map(({ id, object, sizeHere, sizeLinked, bound }) => {
+    const all =
+      bound || sameName.length > 1 ? "all parts from this file as they are" : "it as it is";
+    const say = (same: boolean): Answers => ({ sameName: [{ link, id, same }] });
+    return {
+      name: partName(meshFile) + (object ? ` in ${object}` : ""),
+      lines: [
+        sizeLinked.length
+          ? `${size(sizeHere)} here, ${size(sizeLinked)} when it was linked`
+          : `${size(sizeHere)} here; its size when it was linked is not known`,
+        bound
+          ? "The linked part is in the project, too."
+          : "No other part in the project is linked to this one in Onshape.",
+      ],
+      options: [
+        { label: `Decide later: leave ${all} for now`, answers: { leave: [link] }, first: true },
+        { label: "Yes: update it and link it again", answers: say(true), first: false },
+        { label: "No: it is another part, do not ask again", answers: say(false), first: false },
+      ],
+    };
+  });
+}
+
 export function addAnswers(all: Answers, more: Answers): Answers {
   return {
     ...all,
     ...more,
     readings: [...(all.readings ?? []), ...(more.readings ?? [])],
     samePart: { ...all.samePart, ...more.samePart },
+    sameName: [...(all.sameName ?? []), ...(more.sameName ?? [])],
     leave: [...(all.leave ?? []), ...(more.leave ?? [])],
   };
+}
+
+// The same with the answers to the next question: when it is about the same
+// names again, the ones from before were for something that has changed.
+export function nextAnswers(all: Answers, more: Answers): Answers {
+  const again = new Set(more.sameName?.map((s) => s.link));
+  return addAnswers({ ...all, sameName: all.sameName?.filter((s) => !again.has(s.link)) }, more);
 }
 
 // What the user has to decide before the update can go on, if anything. The
@@ -108,7 +142,8 @@ export function question(outcome: Outcome): Question | null {
   const parts = outcome.kind === "unsure" ? outcome.parts : [];
   const unclear = parts.filter((p) => p.unclear);
   const replaced = parts.filter((p) => p.replaced?.length);
-  if (unclear.length || replaced.length) {
+  const named = parts.flatMap(namedParts);
+  if (unclear.length || replaced.length || named.length) {
     const where =
       "This was cut in the slicer without a record of the cut, and the pieces fit more than " +
       "one. Where was it cut? Positions are those in the Onshape part.";
@@ -118,8 +153,15 @@ export function question(outcome: Outcome): Question | null {
       "after a large change? If not, delete the old one in the slicer and update again. " +
       "A yes cannot be undone here, but the project from before is kept beside it, in " +
       `.onslicer/backups${kept ? `, for the next ${plural(kept, "update")}` : ""}.`;
+    const name =
+      "A part here has the name of a linked part, but another shape than the linked one had. " +
+      "Is it the linked part?";
     return {
-      text: [...(unclear.length ? [where] : []), ...(replaced.length ? [same] : [])].join("\n\n"),
+      text: [
+        ...(unclear.length ? [where] : []),
+        ...(replaced.length ? [same] : []),
+        ...(named.length ? [name] : []),
+      ].join("\n\n"),
       parts: [
         ...unclear.map((p) => ({
           name: partName(p.meshFile),
@@ -133,6 +175,7 @@ export function question(outcome: Outcome): Question | null {
           ),
           options: sameOptions(p),
         })),
+        ...named,
       ],
       choices: [{ label: "Continue", answers: {} }],
     };

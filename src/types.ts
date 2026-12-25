@@ -202,6 +202,8 @@ export type LinkState =
   | "sourceMissing"
   | "notChecked"
   | "detached"
+  // Nothing in the project belongs to the link any more.
+  | "noPart"
   // Only in this page: the open project has it and is not saved yet.
   | "inOpenProject";
 
@@ -303,6 +305,16 @@ export interface UnsurePart {
   // closed projects.
   replaced?: { part: string; sizeBefore: number[]; sizeAfter: number[] }[];
   replacedId?: string;
+  // Or whether each of these is the linked part, of which it only has the
+  // name. `bound`: the linked part is there as well. Only for closed projects.
+  sameName?: {
+    id: string;
+    name: string;
+    object: string;
+    sizeHere: number[];
+    sizeLinked: number[];
+    bound: boolean;
+  }[];
   // How many of the projects from before an update are kept.
   backups?: number | null;
   sizeBefore: number[];
@@ -395,6 +407,8 @@ export interface Answers {
   // Links of which all of `replaced` are the same parts, with `replacedId`.
   // Only when the user said so.
   samePart?: Record<string, string>;
+  // Whether a part of `sameName` is the linked one. The project keeps a no.
+  sameName?: { link: string; id: string; same: boolean }[];
   // Links of parts that stay as they are.
   leave?: string[];
   projectState?: string | null;

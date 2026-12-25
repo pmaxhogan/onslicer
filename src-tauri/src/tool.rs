@@ -160,6 +160,8 @@ pub struct Abilities {
     pub reading: bool,
     /// Take an answer to whether a new body is the same part as an old one.
     pub same_part: bool,
+    /// Take an answer to whether a part with the name of a linked one is it.
+    pub same_name: bool,
     /// End when the program that started it is gone.
     pub parent_pid: bool,
 }
@@ -178,6 +180,7 @@ impl Abilities {
             group: contract >= 2,
             reading: has("reading"),
             same_part: has("same-part"),
+            same_name: has("same-name"),
             parent_pid: has("parent-pid"),
         })
     }
@@ -194,6 +197,10 @@ impl Abilities {
             (
                 self.same_part,
                 "update a split part of which one body changed a lot",
+            ),
+            (
+                self.same_name,
+                "ask about a part that only has the name of a linked one",
             ),
         ];
         let not: Vec<_> = all.iter().filter(|(can, _)| !can).map(|a| a.1).collect();
@@ -229,7 +236,8 @@ pub enum Outcome {
     /// Cut parts that changed so much that nobody can say whether the cuts are
     /// still in the right place, asked again with `--when-unsure apply|skip`,
     /// or whose old cut can be read in several ways (`Unsure::unclear`), or
-    /// that may be another part now (`Unsure::replaced`).
+    /// that may be another part now (`Unsure::replaced`), or parts that only
+    /// have the name of a linked one (`Unsure::same_name`).
     Unsure {
         parts: Vec<Unsure>,
     },
@@ -270,6 +278,9 @@ pub struct Unsure {
     pub replaced: Vec<Replaced>,
     /// Which question about `replaced` this is, to be named with a yes.
     pub replaced_id: String,
+    /// It has to be said of each whether it is the linked part, with
+    /// `--same-name`.
+    pub same_name: Vec<SameName>,
     /// How many of the projects from before an update are kept.
     pub backups: Option<u64>,
     /// In mm, along x, y and z.
@@ -277,6 +288,21 @@ pub struct Unsure {
     pub size_after: Vec<f64>,
     /// The share of the old surface that is still there, 0 to 1.
     pub stayed: Option<f64>,
+}
+
+/// A part that has the name of a linked one, but another shape than that had.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SameName {
+    /// Which question this is, to be named with the answer.
+    pub id: String,
+    pub name: String,
+    pub object: String,
+    /// In mm. `size_linked` is that of the part when it was linked.
+    pub size_here: Vec<f64>,
+    pub size_linked: Vec<f64>,
+    /// The linked part is in the project as well.
+    pub bound: bool,
 }
 
 /// A body of a split part that is gone, and the new one in its place.
@@ -300,6 +326,14 @@ pub struct Reading {
     pub pieces: Vec<String>,
 }
 
+/// What the user said about a `SameName`.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct Told {
+    pub link: String,
+    pub id: String,
+    pub same: bool,
+}
+
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 pub struct Chosen {
     pub link: String,
@@ -318,6 +352,8 @@ pub struct Answers {
     /// with the `Unsure::replaced_id` that the user has seen. Only the user
     /// says so. When something changed since, the tool asks again.
     pub same_part: BTreeMap<String, String>,
+    /// Only what the user said. The project keeps a no.
+    pub same_name: Vec<Told>,
     /// The links of parts that stay as they are.
     pub leave: Vec<String>,
     /// `Updated::project_state` of the question: what the user was asked about.
@@ -341,6 +377,7 @@ impl Answers {
             || self.when_unsure.as_deref() == Some("apply")
             || !self.readings.is_empty()
             || !self.same_part.is_empty()
+            || !self.same_name.is_empty()
     }
 }
 
@@ -421,10 +458,12 @@ fn findings(json: &Value, levels: &[&str]) -> Vec<String> {
     all
 }
 
-/// The links whose parts were left as they were because the user said so.
+/// The links of which nothing was updated because of a doubt, or because the
+/// user said so. The project still has their old entries.
 pub fn skipped(json: &Value) -> Vec<String> {
     let all = json["skipped"].as_array().into_iter().flatten();
-    all.map(|s| text(&s["link"])).collect()
+    all.filter_map(|s| s["link"].as_str().map(String::from))
+        .collect()
 }
 
 /// `json`: the whole result. The tool says its contract in it since it takes an
@@ -454,6 +493,17 @@ fn unsure(u: &Value, json: &Value) -> Unsure {
             size_after: sizes(&r["size_after"]),
         })
         .collect();
+    let same_name: Vec<_> = list(&u["same_name"])
+        .iter()
+        .map(|p| SameName {
+            id: text(&p["id"]),
+            name: text(&p["name"]),
+            object: text(&p["object_name"]),
+            size_here: sizes(&p["size_here"]),
+            size_linked: sizes(&p["size_stored"]),
+            bound: u["bound"] == true,
+        })
+        .collect();
     let stuck = (unclear && readings.is_empty()).then(|| match current {
         true => {
             "It cannot be told how the part was turned, so its cut cannot be made again.".into()
@@ -468,6 +518,7 @@ fn unsure(u: &Value, json: &Value) -> Unsure {
         stuck,
         replaced,
         replaced_id: text(&u["replaced_id"]),
+        same_name,
         backups: json["policy"]["keep_backups"].as_u64(),
         size_before: sizes(&u["size_before"]),
         size_after: sizes(&u["size_after"]),
@@ -504,13 +555,24 @@ pub fn outcome(code: i32, json: &Value) -> Outcome {
             }
             let all = json["decision"]["unsure"].as_array();
             let all = all.into_iter().flatten();
-            let parts: Vec<_> = all.map(|u| unsure(u, json)).collect();
+            let all: Vec<_> = all.collect();
+            let parts: Vec<_> = all.iter().map(|u| unsure(u, json)).collect();
             // Every part we name has a link, and the answer goes by it.
             let mute = |p: &Unsure| {
                 let replaced = !p.replaced.is_empty();
-                (p.unclear || replaced) && p.link.is_empty() || replaced && p.replaced_id.is_empty()
+                let named = !p.same_name.is_empty();
+                (p.unclear || replaced || named) && p.link.is_empty()
+                    || replaced && p.replaced_id.is_empty()
+                    || p.same_name.iter().any(|n| n.id.is_empty())
             };
-            if parts.is_empty() || parts.iter().any(mute) {
+            // It must not look like the question about a large change.
+            let empty = |(u, p): (&&Value, &Unsure)| {
+                let reasons = u["reasons"].as_array();
+                p.same_name.is_empty()
+                    && reasons.is_some_and(|r| r.contains(&"same-name-other-shape".into()))
+            };
+            let odd = parts.iter().any(mute) || all.iter().zip(&parts).any(empty);
+            if parts.is_empty() || odd {
                 let error = "the project tool asks something this version does not know".into();
                 return Outcome::Failed { error };
             }
@@ -559,6 +621,49 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
             assert_eq!(size(), before);
         }
+    }
+
+    #[test]
+    fn what_was_left_alone_is_known_by_its_link() {
+        let entry = |link| {
+            json!({ "link": link, "mesh_file": "a.stl", "reason": "split-part-left",
+            "readings": [], "replaced": [] })
+        };
+        let left = json!({ "level": "warn", "code": "split-part-left", "name": "a.stl_2", "text": "left" });
+        let answer = json!({ "contract": 6, "skipped": [entry(json!("l_1")), entry(json!(null))],
+            "findings": [left] });
+        assert_eq!(skipped(&answer), ["l_1"]);
+        let warnings = vec!["a.stl_2: left".to_string()];
+        assert_eq!(outcome(6, &answer), Outcome::Done { warnings });
+    }
+
+    #[test]
+    fn a_part_that_only_has_the_name_is_asked_about() {
+        let part = json!({ "id": "7a", "name": "lid.stl", "object_name": "box",
+            "size_here": [60, 40, 5], "size_stored": null });
+        let mut u = json!({ "link": "l_1", "mesh_file": "lid.stl", "bound": true,
+            "reasons": ["same-name-other-shape"], "same_name": [part] });
+        let ask = |u: &Value| outcome(4, &json!({ "contract": 6, "decision": { "unsure": [u] } }));
+        let Outcome::Unsure { parts } = ask(&u) else {
+            panic!("not a question");
+        };
+        let one = SameName {
+            id: "7a".into(),
+            name: "lid.stl".into(),
+            object: "box".into(),
+            size_here: vec![60.0, 40.0, 5.0],
+            size_linked: vec![],
+            bound: true,
+        };
+        assert_eq!(parts[0].same_name, [one]);
+        // It could not be answered, and must not look like another question.
+        for (key, value) in [("link", json!(null)), ("same_name", json!([]))] {
+            let mut odd = u.clone();
+            odd[key] = value;
+            assert!(matches!(ask(&odd), Outcome::Failed { .. }), "{key}");
+        }
+        u["same_name"][0]["id"] = json!(null);
+        assert!(matches!(ask(&u), Outcome::Failed { .. }));
     }
 
     #[test]
@@ -691,7 +796,8 @@ mod tests {
             said.contains("old cut") && !said.contains("add parts"),
             "{said}"
         );
-        let new = of(json!({ "contract": 5, "features": ["reading", "same-part", "x"] }));
+        let new =
+            of(json!({ "contract": 6, "features": ["reading", "same-part", "same-name", "x"] }));
         assert_eq!(new.unwrap().lacks(), None);
     }
 
@@ -708,7 +814,8 @@ mod tests {
         };
         let old = says(r#"{"contract": 2}"#).await.unwrap();
         assert!(old.contains("older than the app expects"), "{old}");
-        let new = says(r#"{"contract": 5, "features": ["reading", "same-part"]}"#).await;
+        let new =
+            says(r#"{"contract": 6, "features": ["reading", "same-part", "same-name"]}"#).await;
         assert_eq!(new, None);
         assert!(says("").await.is_some());
         assert_eq!(problem(Err("missing".into())).await, Some("missing".into()));

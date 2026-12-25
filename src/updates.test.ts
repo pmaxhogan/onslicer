@@ -4,6 +4,7 @@ import {
   addAnswers,
   appliedText,
   linkWarnings,
+  nextAnswers,
   question,
   readNotes,
   updatedText,
@@ -87,6 +88,7 @@ describe("an old cut that can be read in several ways", () => {
         { link: "l_bar", n: 1 },
       ],
       samePart: {},
+      sameName: [],
       leave: ["l_lid"],
     });
   });
@@ -128,6 +130,63 @@ describe("a body of a split part that may be another one now", () => {
     const both = ask({ ...lid, unclear: true, readings });
     expect(both?.parts.map((p) => p.options?.length)).toEqual([2, 2]);
     expect(both?.text).toMatch(/Where was it cut.*\n\n.*same part/s);
+  });
+});
+
+describe("a part that only has the name of the linked one", () => {
+  const part = (id: string, bound = false) => ({
+    id,
+    name: "lid.stl",
+    object: "box",
+    sizeHere: [60, 40, 5],
+    sizeLinked: [60, 40, 8],
+    bound,
+  });
+  const lid = { ...unsure("lid"), sameName: [part("7a")] };
+  const ask = (...parts: UnsurePart[]) => question({ kind: "unsure", parts });
+
+  it("is left alone until the user says what it is", () => {
+    const asked = ask(unsure("pin"), lid);
+    expect(asked?.text).toContain("another shape");
+    expect(asked?.choices.map((c) => c.answers)).toEqual([{}]);
+    expect(asked?.parts).toHaveLength(1);
+    expect(asked?.parts[0].name).toBe("lid in box");
+    expect(asked?.parts[0].lines).toEqual([
+      "60 x 40 x 5 mm here, 60 x 40 x 8 mm when it was linked",
+      "No other part in the project is linked to this one in Onshape.",
+    ]);
+    const options = asked?.parts[0].options;
+    expect(options?.map((o) => o.first)).toEqual([true, false, false]);
+    expect(options?.map((o) => o.answers)).toEqual([
+      { leave: ["l_lid"] },
+      { sameName: [{ link: "l_lid", id: "7a", same: true }] },
+      { sameName: [{ link: "l_lid", id: "7a", same: false }] },
+    ]);
+    expect(options?.[0].label).toBe("Decide later: leave it as it is for now");
+  });
+
+  it("is asked about one by one, and says what else is left", () => {
+    const two = ask({ ...lid, sameName: [part("7a"), part("7b")] });
+    expect(two?.parts).toHaveLength(2);
+    const all = "Decide later: leave all parts from this file as they are for now";
+    expect(two?.parts[1].options?.[0].label).toBe(all);
+    const linked = ask({ ...lid, sameName: [{ ...part("7a", true), sizeLinked: [], object: "" }] });
+    expect(linked?.parts[0].name).toBe("lid");
+    expect(linked?.parts[0].options?.[0].label).toBe(all);
+    expect(linked?.parts[0].lines).toEqual([
+      "60 x 40 x 5 mm here; its size when it was linked is not known",
+      "The linked part is in the project, too.",
+    ]);
+  });
+
+  it("is answered anew when it is asked again", () => {
+    const told = (id: string, same = true) => ({ link: "l_lid", id, same });
+    const pin = { link: "l_pin", id: "1", same: false };
+    const both = addAnswers({ sameName: [told("7a")] }, { sameName: [told("7b", false)] });
+    expect(both.sameName).toEqual([told("7a"), told("7b", false)]);
+    const again = nextAnswers({ sameName: [pin, told("7a")] }, { sameName: [told("9c")] });
+    expect(again.sameName).toEqual([pin, told("9c")]);
+    expect(nextAnswers({ sameName: [pin] }, { whenMoved: "stay" }).sameName).toEqual([pin]);
   });
 });
 

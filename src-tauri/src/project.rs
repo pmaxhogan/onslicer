@@ -20,7 +20,7 @@ use crate::names::clean_link;
 use crate::pinned::{self, Pinned, Snapshots};
 use crate::settings::now_iso;
 use crate::source::{sig16, Kind, Source};
-use crate::tool::{outcome, skipped, Answers, Chosen, Outcome, Tool};
+use crate::tool::{outcome, skipped, Answers, Chosen, Outcome, Told, Tool};
 
 /// One write at a time, so that two sends cannot pick the same names.
 static WRITING: LazyLock<AsyncMutex<()>> = LazyLock::new(|| AsyncMutex::new(()));
@@ -578,6 +578,10 @@ fn target(seen: &Value, link: &str) -> Target {
         // Split off: the tool says what it cannot do with them.
         parts = pieces.iter().collect();
     }
+    // Only the name says that they belong to it: the tool asks about them.
+    let undecided = list(&entry["undecided"]);
+    let undecided: Vec<_> = undecided.iter().filter_map(find).collect();
+    parts.extend(&undecided);
     let data = list(&seen["link_data"]["links"]);
     let kept = data.iter().filter(|l| l["id"] == link);
     let mut kept = kept.filter_map(|l| l["applied"]["src_entry"].as_str());
@@ -762,6 +766,10 @@ async fn update_once(
         }
         for (link, id) in answers.same_part.iter().filter(|(link, _)| here(link)) {
             args.extend(["--same-part".into(), format!("{link}=yes:{id}").into()]);
+        }
+        for Told { link, id, same } in answers.same_name.iter().filter(|t| here(&t.link)) {
+            let said = if *same { "yes" } else { "no" };
+            args.extend(["--same-name".into(), format!("{link}={said}:{id}").into()]);
         }
         let (code, answer) = tool.run(args).await?;
         Ok::<_, String>((outcome(code, &answer), skipped(&answer)))
@@ -1128,6 +1136,8 @@ pub mod tests {
         pub answers: Mutex<Vec<(i32, Value)>>,
         /// Mesh files whose parts the user deleted.
         pub deleted: Vec<String>,
+        /// Mesh files of which only the name is left.
+        pub undecided: Vec<String>,
         /// The slicer has the project open.
         pub open: bool,
     }
@@ -1148,6 +1158,14 @@ pub mod tests {
             if args[0] == "inspect" {
                 let mut seen = seen(Path::new(&args[1]), &self.deleted);
                 seen["open"] = json!({ "open": self.open, "pids": [] });
+                for link in seen["links"].as_array_mut().unwrap() {
+                    let file = link["mesh_file"].as_str().unwrap().to_string();
+                    if self.undecided.contains(&file) {
+                        link["undecided"] = link["parts"].take();
+                        link["parts"] = json!([]);
+                        link["state"] = json!("undecided");
+                    }
+                }
                 return Ok((0, seen));
             }
             let mut answers = self.answers.lock().unwrap();
@@ -1183,8 +1201,12 @@ pub mod tests {
         let links = linked(project).links;
         let at = |i: usize| json!({ "object_id": i, "part": 0 });
         let link = |(i, l): (usize, &crate::link::Link)| match deleted.contains(&l.mesh_file) {
-            true => json!({ "id": l.id, "state": "no-part", "parts": [], "pieces": [] }),
-            false => json!({ "id": l.id, "state": "applied", "parts": [at(i)], "pieces": [] }),
+            true => {
+                json!({ "id": l.id, "mesh_file": l.mesh_file, "state": "no-part", "parts": [], "pieces": [] })
+            }
+            false => {
+                json!({ "id": l.id, "mesh_file": l.mesh_file, "state": "applied", "parts": [at(i)], "pieces": [] })
+            }
         };
         let object = |(i, l): (usize, &crate::link::Link)| {
             let guid = format!("g-{}", l.id);
@@ -1712,6 +1734,74 @@ pub mod tests {
         update(&tool, &project, &both, &yes).await.unwrap();
         assert_eq!(given("--same-part"), [format!("{one}=yes:0f")]);
         assert!(given("--when-unsure").is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_the_user_says_that_a_part_with_the_name_is_the_linked_one() {
+        let dir = TempDir::new();
+        let mut tool = FakeTool::default();
+        let (project, new) = with_update(&dir.0, &tool).await;
+        let link = new.link.clone();
+        let one = std::slice::from_ref(&new);
+        let mesh = || std::fs::read(project.with_file_name("JHD.stl")).unwrap();
+        let before = mesh();
+        tool.undecided = vec!["JHD.stl".into()];
+        let given = |flag: &str| {
+            let last = tool.calls.lock().unwrap().last().unwrap().clone();
+            let pairs = last.windows(2).filter(|a| a[0] == flag);
+            pairs.map(|a| a[1].clone()).collect::<Vec<_>>()
+        };
+        let next = |answer: (i32, Value)| *tool.answers.lock().unwrap() = vec![answer];
+        let named = |id: &str| json!({ "id": id, "name": "JHD.stl", "size_here": [1, 2, 3] });
+        let question = json!({ "contract": 6, "decision": { "unsure": [{ "link": link,
+            "mesh_file": "JHD.stl", "reasons": ["same-name-other-shape"], "bound": false,
+            "same_name": [named("7a"), named("7b")] }] } });
+        next((4, question));
+        let asked = update(&tool, &project, one, &Answers::default()).await;
+        let asked = asked.unwrap();
+        let Outcome::Unsure { parts } = &asked.outcome else {
+            panic!("{asked:?}");
+        };
+        assert_eq!(parts[0].same_name.len(), 2);
+        // The tool has to be told which part is meant, or it asks nothing.
+        let named = given("--part");
+        assert_eq!(named.len(), 1);
+        assert!(
+            named[0].starts_with(&format!("guid:g-{link}=")),
+            "{named:?}"
+        );
+        assert!(given("--same-name").is_empty());
+        assert!(mesh() == before);
+
+        let told = |id: &str, same| Told {
+            link: link.clone(),
+            id: id.into(),
+            same,
+        };
+        let mut answers = Answers {
+            same_name: vec![told("7a", false), told("7b", false)],
+            ..Answers::default()
+        };
+        // Not without saying what was asked about.
+        let unasked = update(&tool, &project, one, &answers).await.unwrap();
+        assert_eq!(unasked.outcome, Outcome::Changed);
+        answers.project_state = asked.project_state.clone();
+        let left = json!({ "skipped": [{ "link": link, "reason": "same-name-other-shape" }],
+            "findings": [{ "level": "info", "code": "same-name-other-shape", "text": "left" }] });
+        next((0, left));
+        let no = update(&tool, &project, one, &answers).await.unwrap();
+        assert_eq!((no.updated, no.skipped), (0, 1));
+        assert!(no.warnings.is_empty());
+        let both = [format!("{link}=no:7a"), format!("{link}=no:7b")];
+        assert_eq!(given("--same-name"), both);
+        assert!(mesh() == before);
+
+        answers.same_name = vec![told("7a", true)];
+        answers.project_state = project_state(&project, one).await;
+        let yes = update(&tool, &project, one, &answers).await.unwrap();
+        assert_eq!((yes.updated, yes.skipped), (1, 0));
+        assert_eq!(given("--same-name"), [format!("{link}=yes:7a")]);
+        assert!(mesh() != before);
     }
 
     #[tokio::test]

@@ -422,7 +422,7 @@ async fn followed(app: &AppHandle, background: bool) -> Result<Vec<(PathBuf, Lin
         true => library::known_links(app).await?,
         false => library::links(app, None).await?,
     };
-    links.retain(|(_, l)| !l.detached);
+    links.retain(|(_, l)| l.followed());
     Ok(links)
 }
 
