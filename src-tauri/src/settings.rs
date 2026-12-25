@@ -8,6 +8,8 @@ use std::time::SystemTime;
 use tauri::{AppHandle, Wry};
 use tauri_plugin_store::{Store, StoreExt};
 
+use crate::data;
+
 pub const SETTINGS_FILE: &str = "settings.json";
 pub const API_CALLS_TOTAL: &str = "apiCallsTotal";
 pub const API_CALLS_SINCE: &str = "apiCallsSince";
@@ -19,7 +21,7 @@ pub const API_CALL_LIMIT: &str = "apiCallLimit";
 pub const AUTO_SAVE: &str = "autoSave";
 
 pub fn store(app: &AppHandle) -> Result<Arc<Store<Wry>>, String> {
-    app.store(SETTINGS_FILE)
+    app.store(data::app_data_dir(app)?.join(SETTINGS_FILE))
         .map_err(|e| format!("cannot open {SETTINGS_FILE}: {e}"))
 }
 

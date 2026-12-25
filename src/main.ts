@@ -1,11 +1,17 @@
-import { getVersion } from "@tauri-apps/api/app";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check } from "@tauri-apps/plugin-updater";
 import * as api from "./api";
 import { configFormHtml, picksFrom } from "./config";
+import { Host } from "./host";
 import { FocusPoller } from "./poll";
-import { emptyText, filterProjects, projectHtml, updatable, usesDocument } from "./projects";
+import {
+  countState,
+  emptyText,
+  filterProjects,
+  projectHtml,
+  updatable,
+  usesDocument,
+} from "./projects";
 import { KeyedPool } from "./pool";
 import type {
   AuthMode,
@@ -17,9 +23,11 @@ import type {
   DocsResult,
   Element,
   Part,
+  Pending,
   Picks,
   LibraryView,
   ProjectSettings,
+  ProjectView,
   Refresh,
   SaveResult,
   SlicerState,
@@ -65,9 +73,64 @@ function errMsg(e: unknown): string {
 let docs: Doc[] = [];
 let currentDoc: Doc | null = null;
 let appVersion = "";
-getVersion()
+api
+  .version()
   .then((v) => (appVersion = v))
   .catch(() => {});
+
+// ---------- the program around the page ----------
+
+declare global {
+  interface Window {
+    wx?: { postMessage(message: string): void };
+    onslicerHost?: Host;
+  }
+}
+
+const host = api.embedded
+  ? new Host(
+      (message) => {
+        if (!window.wx) throw new Error("no host");
+        window.wx.postMessage(message);
+      },
+      { "host.projectChanged": () => void loadProjects() },
+    )
+  : null;
+
+let updatesTold = -1;
+
+// The host shows the number where it is seen without this page.
+function tellUpdates(projects: ProjectView[]): void {
+  if (!host) return;
+  const waiting = projects
+    .map((p) => ({ path: p.path, count: countState(p, "updateAvailable") }))
+    .filter((p) => p.count > 0);
+  const count = waiting.reduce((n, p) => n + p.count, 0);
+  if (count === updatesTold) return;
+  updatesTold = count;
+  host.send("host.updatesAvailable", { count, projects: waiting }).catch(() => {});
+}
+
+// Onshape sometimes wants to see a browser before it exports. The host opens
+// its page; our own window is for a host that cannot.
+function showWebCheck(check: Pending["webCheck"]): void {
+  $("#check-banner").hidden = !check;
+  if (!check || !host) return;
+  const status = $("#check-text");
+  status.textContent = "Onshape wants to check your browser before it exports.";
+  const here = $<HTMLButtonElement>("#check-here");
+  here.hidden = true;
+  $("#check-start").onclick = () => {
+    status.textContent = "Waiting for Onshape's check...";
+    host.send("host.webCheck", check).catch((e: unknown) => {
+      status.textContent = `The check was not finished: ${errMsg(e)}`;
+      here.hidden = false;
+    });
+  };
+  here.onclick = () =>
+    void api.webCheckHere().catch((e: unknown) => (status.textContent = errMsg(e)));
+  $("#check-cancel").onclick = () => void api.cancelWebCheck().catch(() => {});
+}
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 function toast(msg: string, isErr = false, ms = 3500): void {
@@ -220,6 +283,7 @@ async function loadProjects(): Promise<void> {
   badge.hidden = count === 0;
   badge.textContent = String(count);
   badge.title = `${plural(count, "project")} with updates`;
+  tellUpdates(library.projects);
   renderView();
 }
 
@@ -243,7 +307,9 @@ function renderProjects(): void {
       const btn = row.querySelector<HTMLButtonElement>(selector);
       if (btn) btn.onclick = () => void run().catch((e) => toast(errMsg(e), true, 6000));
     };
-    act(".open", () => api.openProject(p.path));
+    act(".open", () =>
+      host ? host.send("host.openProject", { path: p.path }) : api.openProject(p.path),
+    );
     act(".reveal", () => api.revealProject(p.path));
     for (const btn of row.querySelectorAll<HTMLButtonElement>("[data-doc]")) {
       btn.onclick = () => {
@@ -437,25 +503,7 @@ async function setAutoSave(on: boolean): Promise<void> {
 }
 
 // Native window focus; without it, the webview's own focus events.
-function watchFocus(): void {
-  const domFallback = () => {
-    window.addEventListener("focus", () => onFocusChange(true));
-    window.addEventListener("blur", () => onFocusChange(false));
-  };
-  let appWindow: ReturnType<typeof getCurrentWindow>;
-  try {
-    appWindow = getCurrentWindow();
-  } catch {
-    domFallback();
-    return;
-  }
-  appWindow.onFocusChanged(({ payload }) => onFocusChange(payload)).catch(domFallback);
-  appWindow
-    .isFocused()
-    .then(onFocusChange)
-    .catch(() => {});
-}
-watchFocus();
+api.onFocus(onFocusChange);
 
 // Banner, Print buttons and the settings dropdown all follow the state.
 function applySlicerState(state: SlicerState): void {
@@ -471,6 +519,7 @@ function applySlicerState(state: SlicerState): void {
 }
 
 async function refreshSlicers(fn: () => Promise<SlicerState> = api.listSlicers): Promise<void> {
+  if (api.embedded) return;
   const errBox = $("#slicer-error");
   try {
     applySlicerState(await fn());
@@ -1086,7 +1135,9 @@ function addActions(row: HTMLElement, entry: Entry, part: Part | null, label: st
       esc(label),
     ).then(() => refreshSlicers());
   };
-  row.append(save, print);
+  row.append(save);
+  // Inside the slicer there is nothing to hand a file to.
+  if (!api.embedded) row.append(print);
 }
 
 async function runAction(
@@ -1277,6 +1328,8 @@ async function saveSettings(): Promise<void> {
 // ---------- auto-update ----------
 
 async function checkForUpdate(): Promise<void> {
+  // The program around the page updates itself, and us with it.
+  if (api.embedded) return;
   // A debug build is always "older" than the latest release (its version is
   // the 0.1.0 placeholder), and installing would replace the user's installed
   // app, so only release builds update themselves.
@@ -1308,6 +1361,8 @@ $("#view-docs").onclick = () => showView("docs");
 $("#view-projects").onclick = () => showProjectsOf(null);
 $("#doc-filter button").onclick = () => showProjectsOf(null);
 $("#dlg-projects").onclick = () => showProjectsOf(currentDoc);
+$<HTMLInputElement>("#set-library").onchange = (e) =>
+  void saveProjectSettings({ library: (e.target as HTMLInputElement).value.trim() || null });
 $("#pick-library").onclick = () => void changeProjectSettings(api.pickLibrary);
 $("#set-updates").onchange = (e) =>
   void saveProjectSettings({
@@ -1333,6 +1388,15 @@ $("#slicer-rescan").onclick = () => void rescanSlicers();
 $("#update-restart").onclick = () => void relaunch();
 $<HTMLInputElement>("#autosave-toggle").onchange = (e) =>
   void setAutoSave((e.target as HTMLInputElement).checked);
+
+if (host) {
+  document.documentElement.classList.add("embedded");
+  // No folder dialog from a hidden process: the path can be typed.
+  $<HTMLInputElement>("#set-library").readOnly = false;
+  window.onslicerHost = host;
+  host.send("host.ready", {}).catch(() => {});
+  api.onPending((p) => showWebCheck(p.webCheck));
+}
 
 void (async () => {
   void checkForUpdate();

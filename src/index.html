@@ -185,6 +185,13 @@
         align-items: center;
         gap: 12px;
       }
+      .embedded .own-window,
+      .embedded #slicer-banner,
+      .embedded #pick-library,
+      .embedded h1 {
+        /* Above the layout rules of single dialogs. */
+        display: none !important;
+      }
       #grid[hidden] {
         display: none;
       }
@@ -695,11 +702,13 @@
         color: #e74c3c;
         font-size: 13px;
       }
+      #check-banner,
       #slicer-banner {
         max-width: 1400px;
         margin: 14px auto 0;
         padding: 0 22px;
       }
+      #check-banner .inner,
       #slicer-banner .inner {
         background: var(--panel);
         border: 1px solid #c0392b;
@@ -710,6 +719,7 @@
         align-items: center;
         gap: 12px;
       }
+      #check-banner .inner span,
       #slicer-banner .inner span {
         flex: 1;
       }
@@ -820,6 +830,15 @@
           rescan, or pick its executable with Other... in Settings. Saving still works.</span
         >
         <button id="slicer-banner-settings" class="primary">Open settings</button>
+      </div>
+    </div>
+
+    <div id="check-banner" hidden>
+      <div class="inner">
+        <span id="check-text"></span>
+        <button id="check-start" class="primary">Open the check</button>
+        <button id="check-here" hidden>Try in a separate window</button>
+        <button id="check-cancel">Not now</button>
       </div>
     </div>
 
@@ -959,8 +978,8 @@
         <div id="set-error" class="error" hidden></div>
         <div><button id="settings-save" class="primary">Save</button></div>
 
-        <h3>Slicer</h3>
-        <label
+        <h3 class="own-window">Slicer</h3>
+        <label class="own-window"
           >Open prints in
           <span class="row">
             <select id="set-slicer"></select>
@@ -973,8 +992,8 @@
             </button>
           </span>
         </label>
-        <div id="slicer-path" class="hint path"></div>
-        <div id="slicer-error" class="error" hidden></div>
+        <div id="slicer-path" class="hint path own-window"></div>
+        <div id="slicer-error" class="error own-window" hidden></div>
 
         <h3>Projects</h3>
         <label

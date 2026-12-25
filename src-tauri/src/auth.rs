@@ -27,16 +27,26 @@ use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, COOKIE};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
+use std::path::Path;
+use std::sync::OnceLock;
 use tauri::async_runtime::Mutex as AsyncMutex;
 use tauri::{AppHandle, State};
-use tauri_plugin_store::StoreExt;
 
 use crate::quota::{self, CheckPace};
+use crate::settings;
 
 /// Keyring service name shared by every secret.
 pub const KEYRING_SERVICE: &str = "com.pmaxhogan.onslicer";
 
-const STORE_FILE: &str = "settings.json";
+static SERVICE: OnceLock<String> = OnceLock::new();
+
+/// Data in another folder comes with its own sign-in, so that a test run can
+/// neither read nor replace the user's. Before any other call here.
+pub fn separate_secrets(data_dir: &Path) {
+    let name = crate::model::text_hash(&data_dir.to_string_lossy());
+    let _ = SERVICE.set(format!("{KEYRING_SERVICE}.{name:016x}"));
+}
+
 const STORE_KEY: &str = "auth";
 const ACCESS_KEY: &str = "api-access-key";
 const SECRET_KEY: &str = "api-secret-key";
@@ -318,7 +328,7 @@ pub fn mode(app: &AppHandle) -> Result<AuthMode, String> {
 }
 
 fn load_stored(app: &AppHandle) -> Result<StoredAuth, String> {
-    let store = app.store(STORE_FILE).map_err(|e| e.to_string())?;
+    let store = settings::store(app)?;
     Ok(store
         .get(STORE_KEY)
         .and_then(|v| serde_json::from_value(v).ok())
@@ -326,7 +336,7 @@ fn load_stored(app: &AppHandle) -> Result<StoredAuth, String> {
 }
 
 fn save_stored(app: &AppHandle, stored: &StoredAuth) -> Result<(), String> {
-    let store = app.store(STORE_FILE).map_err(|e| e.to_string())?;
+    let store = settings::store(app)?;
     store.set(
         STORE_KEY,
         serde_json::to_value(stored).map_err(|e| e.to_string())?,
@@ -342,7 +352,8 @@ fn save_stored(app: &AppHandle, stored: &StoredAuth) -> Result<(), String> {
 const CHUNK_CHARS: usize = 1000;
 
 fn entry(account: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, account).map_err(|e| e.to_string())
+    let service = SERVICE.get().map_or(KEYRING_SERVICE, String::as_str);
+    keyring::Entry::new(service, account).map_err(|e| e.to_string())
 }
 
 fn get(account: &str) -> Result<Option<String>, String> {

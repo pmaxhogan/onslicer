@@ -243,3 +243,12 @@ export interface ProjectSettings {
   updates: "onClick" | "automatic" | "manual";
   objects: "perPart" | "oneObject";
 }
+
+// ---------- inside another program ----------
+
+// GET /api/pending: what waits for the user.
+export interface Pending {
+  version: number;
+  // Onshape wants to see a browser, and maybe a person.
+  webCheck: { url: string; cookie: string } | null;
+}

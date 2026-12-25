@@ -1,0 +1,50 @@
+import { describe, expect, it, vi } from "vitest";
+import { Host } from "./host";
+
+function host(handlers = {}) {
+  const sent: { v: number; id: string; type: string; payload: unknown }[] = [];
+  const h = new Host((m) => sent.push(JSON.parse(m) as (typeof sent)[number]), handlers);
+  return { h, sent };
+}
+
+describe("Host", () => {
+  it("matches each answer to its message", async () => {
+    const { h, sent } = host();
+    const a = h.send("host.openProject", { path: "/a.3mf" });
+    const b = h.send("host.focus", {});
+    expect(sent[0]).toEqual({
+      v: 1,
+      id: "1",
+      type: "host.openProject",
+      payload: { path: "/a.3mf" },
+    });
+    h.receive({ v: 1, type: "host.result", id: sent[1].id, ok: false, error: "busy" });
+    h.receive({ v: 1, type: "host.result", id: sent[0].id, ok: true });
+    await expect(a).resolves.toBeUndefined();
+    await expect(b).rejects.toBe("busy");
+  });
+
+  it("has a reason when the host gives none, or is not there", async () => {
+    const { h } = host();
+    const a = h.send("host.focus", {});
+    h.receive({ type: "host.result", id: "1", ok: false });
+    await expect(a).rejects.toContain("could not");
+    const alone = new Host(() => {
+      throw new TypeError("no wx");
+    });
+    await expect(alone.send("host.focus", {})).rejects.toContain("does not answer");
+  });
+
+  it("hands events on and ignores what it does not know", () => {
+    const changed = vi.fn();
+    const { h } = host({ "host.projectChanged": changed });
+    h.receive({ type: "host.projectChanged", payload: { path: "/a", dirty: true } });
+    expect(changed).toHaveBeenCalledWith({ path: "/a", dirty: true });
+    h.receive({ type: "host.applyResult", payload: {} });
+    h.receive({ type: "host.theme", payload: { dark: true } });
+    h.receive({ type: "host.result", id: "77", ok: true });
+    h.receive(null);
+    h.receive("text");
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+});

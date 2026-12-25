@@ -27,6 +27,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use tauri::{AppHandle, State};
 
+use crate::settings;
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Slicer {
@@ -254,7 +256,6 @@ pub async fn select_slicer(
 // Tauri / store glue
 // ---------------------------------------------------------------------------
 
-const STORE_FILE: &str = "settings.json";
 const STORE_KEY: &str = "slicers";
 
 /// The `slicers` value in settings.json.
@@ -275,12 +276,9 @@ struct Persistence {
 
 impl Persistence {
     fn open(app: &AppHandle) -> Result<Self, String> {
-        use tauri_plugin_store::StoreExt;
         // Returns the instance the frontend already loaded for the same file,
         // so both sides share one in-memory copy.
-        let store = app
-            .store(STORE_FILE)
-            .map_err(|e| format!("Could not open {STORE_FILE}: {e}"))?;
+        let store = settings::store(app)?;
         let raw = store
             .get(STORE_KEY)
             .and_then(|v| serde_json::from_value::<Persisted>(v).ok());
@@ -300,7 +298,7 @@ impl Persistence {
         self.store.set(STORE_KEY, value);
         self.store
             .save()
-            .map_err(|e| format!("Could not save {STORE_FILE}: {e}"))
+            .map_err(|e| format!("Could not save the settings: {e}"))
     }
 }
 

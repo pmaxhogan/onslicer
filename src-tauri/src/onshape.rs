@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use reqwest::header::{
-    HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, COOKIE, LOCATION, RETRY_AFTER,
+    HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, COOKIE, LOCATION, RETRY_AFTER, USER_AGENT,
 };
 use reqwest::{redirect, Method, Response, StatusCode, Url};
 use tauri::async_runtime::Mutex as AsyncMutex;
@@ -15,6 +15,7 @@ use tauri::{AppHandle, Manager, Wry};
 use tauri_plugin_store::Store;
 
 use crate::auth::{self, Auth, AuthMode};
+use crate::embedded::Embedded;
 use crate::model::CallStats;
 use crate::quota::{self, CallLog, KeyUsage};
 use crate::settings;
@@ -130,6 +131,8 @@ pub struct Onshape {
     count_lock: Mutex<()>,
     /// The token from the last passed Onshape WAF check (see waf.rs).
     waf_token: Mutex<Option<String>>,
+    /// The browser that passed it, when it was not our own webview.
+    waf_agent: Mutex<Option<String>>,
     /// One WAF check at a time: parallel requests that all get challenged
     /// share the first one's answer.
     waf_lock: AsyncMutex<()>,
@@ -144,6 +147,7 @@ impl Onshape {
             session_calls: AtomicU64::new(0),
             count_lock: Mutex::new(()),
             waf_token: Mutex::new(None),
+            waf_agent: Mutex::new(None),
             waf_lock: AsyncMutex::new(()),
             paused_until: Mutex::new(None),
         }
@@ -189,7 +193,16 @@ impl Onshape {
         if current.is_some() && current.as_deref() != used {
             return Ok(());
         }
-        let token = waf::solve(app, url, action == "captcha", used).await?;
+        // Inside a host the check belongs in the host's own tab: a window
+        // from a hidden process is easily missed.
+        let token = match app.try_state::<Embedded>() {
+            Some(e) => {
+                let passed = e.web_check(&waf::probe_url(url)?, used).await?;
+                *self.waf_agent.lock().unwrap_or_else(|e| e.into_inner()) = passed.user_agent;
+                passed.cookie
+            }
+            None => waf::solve(app, url, action == "captcha", used).await?,
+        };
         self.set_waf_token(token);
         Ok(())
     }
@@ -250,6 +263,10 @@ impl Onshape {
                 metered = headers.contains_key(AUTHORIZATION);
                 if let Some(t) = &waf_token {
                     add_cookie(&mut headers, waf::TOKEN_COOKIE, t)?;
+                    let agent = self.waf_agent.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(a) = agent.as_deref().and_then(|a| a.parse().ok()) {
+                        headers.insert(USER_AGENT, a);
+                    }
                 }
                 req = req.headers(headers);
             }

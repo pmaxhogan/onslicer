@@ -1,7 +1,9 @@
 mod auth;
+mod bridge;
 mod commands;
 mod configs;
 mod data;
+mod embedded;
 mod files;
 mod library;
 mod link;
@@ -11,6 +13,7 @@ mod onshape;
 mod pinned;
 mod quota;
 mod selftest;
+mod server;
 mod settings;
 mod slicers;
 mod source;
@@ -18,10 +21,33 @@ mod waf;
 
 use tauri::WebviewWindowBuilder;
 
+/// The token comes first, before anything that takes time.
+fn embedded_mode() -> Result<Option<embedded::Embedded>, String> {
+    let Some(options) = embedded::options(std::env::args())? else {
+        return Ok(None);
+    };
+    if let Some(dir) = &options.data_dir {
+        auth::separate_secrets(dir);
+    }
+    let token = embedded::read_token(std::io::stdin().lock())?;
+    Ok(Some(embedded::Embedded::new(options, token)))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let embedded = match embedded_mode() {
+        Ok(embedded) => embedded,
+        Err(e) => {
+            eprintln!("onslicer: {e}");
+            std::process::exit(2);
+        }
+    };
     let client = onshape::http_client();
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    if let Some(state) = embedded {
+        builder = builder.manage(state);
+    }
+    builder
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -72,6 +98,11 @@ pub fn run() {
                 // Headless: no main window. A WAF check may still open
                 // its own window (see waf.rs).
                 tauri::async_runtime::spawn(selftest::run_and_exit(app.handle().clone()));
+            } else if embedded::active(app.handle()) {
+                // No Dock icon, but still able to show a window (waf.rs).
+                #[cfg(target_os = "macos")]
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                embedded::start(app.handle())?;
             } else {
                 // The window is declared in tauri.conf.json with create=false
                 // so that the selftest can skip it.
@@ -88,14 +119,14 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app, event| {
+        .run(|app, event| {
             // Headless, the WAF check window is the only window; closing it
-            // must not end the selftest, which exits on its own.
+            // must not end the process, which exits on its own.
             if let tauri::RunEvent::ExitRequested {
                 api, code: None, ..
             } = event
             {
-                if selftest::requested() {
+                if selftest::requested() || embedded::active(app) {
                     api.prevent_exit();
                 }
             }

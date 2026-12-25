@@ -28,6 +28,7 @@ use tauri::async_runtime::Mutex as AsyncMutex;
 use tauri::{AppHandle, Manager};
 
 use crate::configs::Configuration;
+use crate::embedded;
 use crate::files;
 use crate::model::*;
 use crate::onshape::{api_url, error_chain, Onshape, ANY, JSON_ACCEPT};
@@ -49,6 +50,9 @@ pub fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
 /// The real app data dir, also in a selftest.
 pub fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Some(dir) = embedded::data_dir(app) {
+        return Ok(dir);
+    }
     app.path()
         .app_data_dir()
         .map_err(|e| format!("no app data dir: {e}"))

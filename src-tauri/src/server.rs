@@ -1,0 +1,426 @@
+//! The HTTP side of the embedded mode: the page, and the same commands the
+//! page otherwise reaches through Tauri. Only on 127.0.0.1, but every web page
+//! the user visits can send requests there too, so: a token on everything but
+//! the static files, no foreign Origin, and only our own Host (a DNS name
+//! pointed at 127.0.0.1 has another one).
+
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use tokio::net::TcpListener;
+use tokio::sync::watch;
+
+/// Of `onslicer/bridge/protocol.json` in the host's repo.
+pub const PROTOCOL: u32 = 1;
+const MAX_BODY: usize = 32 << 20;
+/// How long a request for news is held. Below the usual 30 s and 60 s limits.
+const HOLD: Duration = Duration::from_secs(25);
+const PAGE_POLICY: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; \
+    img-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+
+pub enum Answer {
+    Json(String),
+    Raw(Vec<u8>),
+}
+
+pub enum CallError {
+    /// No such command, or arguments of the wrong shape.
+    BadCall(String),
+    /// The command's own message for the user.
+    Failed(String),
+}
+
+/// What waits for the user. State rather than events, so that a page that is
+/// loaded again misses nothing.
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Pending {
+    pub version: u64,
+    pub web_check: Option<WebCheck>,
+}
+
+/// Onshape wants to see a browser, and maybe a person (waf.rs).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct WebCheck {
+    pub url: String,
+    pub cookie: String,
+}
+
+pub trait Backend: Send + Sync + 'static {
+    fn call(
+        &self,
+        command: &str,
+        args: Value,
+    ) -> impl Future<Output = Result<Answer, CallError>> + Send;
+    /// A file of the page, and its type.
+    fn asset(&self, path: &str) -> Option<(Vec<u8>, String)>;
+    fn pending(&self) -> watch::Receiver<Pending>;
+    fn web_check_passed(&self, passed: Passed) -> Result<(), String>;
+}
+
+struct Shared<B> {
+    backend: B,
+    token: [u8; 32],
+    /// The only Host this server answers to.
+    host: String,
+}
+
+type App<B> = State<Arc<Shared<B>>>;
+
+fn digest(token: &str) -> [u8; 32] {
+    Sha256::digest(token.as_bytes()).into()
+}
+
+fn refuse(status: StatusCode, why: &str) -> Response {
+    (status, Json(json!({ "error": why }))).into_response()
+}
+
+fn header(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
+    headers.get(name)?.to_str().ok()
+}
+
+async fn own_requests_only<B: Backend>(
+    State(app): App<B>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let headers = request.headers();
+    if header(headers, header::HOST) != Some(&app.host) {
+        return refuse(StatusCode::MISDIRECTED_REQUEST, "unknown host");
+    }
+    if headers.contains_key(header::ORIGIN)
+        && header(headers, header::ORIGIN) != Some(&format!("http://{}", app.host))
+    {
+        return refuse(StatusCode::FORBIDDEN, "foreign origin");
+    }
+    next.run(request).await
+}
+
+async fn with_token<B: Backend>(State(app): App<B>, request: Request, next: Next) -> Response {
+    let given = header(request.headers(), header::AUTHORIZATION)
+        .and_then(|v| v.strip_prefix("Bearer "))
+        // Hashes, so that the time a comparison takes tells nothing.
+        .is_some_and(|t| digest(t) == app.token);
+    if !given {
+        return refuse(StatusCode::UNAUTHORIZED, "no valid token");
+    }
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn health() -> Response {
+    Json(json!({
+        "ok": true,
+        "protocol": PROTOCOL,
+        "version": env!("CARGO_PKG_VERSION"),
+    }))
+    .into_response()
+}
+
+async fn call<B: Backend>(
+    State(app): App<B>,
+    Path(command): Path<String>,
+    Json(args): Json<Value>,
+) -> Response {
+    // On its own task: a page that is closed or loaded again must not stop a
+    // save halfway.
+    let done = tokio::spawn(async move { app.backend.call(&command, args).await }).await;
+    match done {
+        Ok(Ok(Answer::Json(body))) => {
+            ([(header::CONTENT_TYPE, "application/json")], body).into_response()
+        }
+        Ok(Ok(Answer::Raw(body))) => {
+            ([(header::CONTENT_TYPE, "application/octet-stream")], body).into_response()
+        }
+        Ok(Err(CallError::BadCall(why))) => refuse(StatusCode::BAD_REQUEST, &why),
+        Ok(Err(CallError::Failed(why))) => refuse(StatusCode::UNPROCESSABLE_ENTITY, &why),
+        Err(_) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "onslicer failed inside"),
+    }
+}
+
+#[derive(Deserialize)]
+struct After {
+    after: Option<u64>,
+}
+
+/// Answers when there is something newer than `after`, or after `HOLD`.
+async fn pending<B: Backend>(State(app): App<B>, Query(After { after }): Query<After>) -> Response {
+    let mut news = app.backend.pending();
+    if let Some(after) = after {
+        let newer = news.wait_for(|p| p.version > after);
+        let _ = tokio::time::timeout(HOLD, newer).await;
+    }
+    let now = news.borrow().clone();
+    Json(now).into_response()
+}
+
+/// The answer of a passed check, and the browser that passed it: the firewall
+/// may tie the one to the other.
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Passed {
+    pub cookie: String,
+    #[serde(default)]
+    pub user_agent: Option<String>,
+}
+
+async fn web_check<B: Backend>(State(app): App<B>, Json(passed): Json<Passed>) -> Response {
+    match app.backend.web_check_passed(passed) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(why) => refuse(StatusCode::CONFLICT, &why),
+    }
+}
+
+async fn page<B: Backend>(State(app): App<B>, request: Request) -> Response {
+    let path = match request.uri().path() {
+        "/" => "/index.html",
+        path => path,
+    };
+    // The page's files have plain names; nothing else is looked up.
+    let plain = path
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+        && !path.contains("..");
+    let asset = plain.then(|| app.backend.asset(path)).flatten();
+    let Some((bytes, kind)) = asset else {
+        return refuse(StatusCode::NOT_FOUND, "no such file");
+    };
+    Response::builder()
+        .header(header::CONTENT_TYPE, kind)
+        .header(header::CONTENT_SECURITY_POLICY, PAGE_POLICY)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::REFERRER_POLICY, "no-referrer")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// Serves until the process ends.
+pub async fn serve<B: Backend>(
+    listener: TcpListener,
+    token: &str,
+    backend: B,
+) -> std::io::Result<()> {
+    let shared = Arc::new(Shared {
+        backend,
+        token: digest(token),
+        host: listener.local_addr()?.to_string(),
+    });
+    let api = Router::new()
+        .route("/health", get(health))
+        .route("/pending", get(pending::<B>))
+        .route("/call/{command}", post(call::<B>))
+        .route("/host/web-check", post(web_check::<B>))
+        .fallback(|| async { refuse(StatusCode::NOT_FOUND, "no such address") })
+        .layer(DefaultBodyLimit::max(MAX_BODY))
+        .layer(middleware::from_fn_with_state(
+            shared.clone(),
+            with_token::<B>,
+        ));
+    let app = Router::new()
+        .nest("/api", api)
+        .fallback(get(page::<B>))
+        .layer(middleware::from_fn_with_state(
+            shared.clone(),
+            own_requests_only::<B>,
+        ))
+        .with_state(shared);
+    axum::serve(listener, app).await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use reqwest::{Client, RequestBuilder};
+
+    use super::*;
+
+    struct Fake {
+        pending: watch::Sender<Pending>,
+        passed: Mutex<Vec<Passed>>,
+        finished: Arc<Mutex<bool>>,
+    }
+
+    impl Backend for Arc<Fake> {
+        async fn call(&self, command: &str, args: Value) -> Result<Answer, CallError> {
+            match command {
+                "echo" => Ok(Answer::Json(args.to_string())),
+                "picture" => Ok(Answer::Raw(vec![1, 2, 3])),
+                "fails" => Err(CallError::Failed("the reason".into())),
+                "slow" => {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    *self.finished.lock().unwrap() = true;
+                    Ok(Answer::Json("null".into()))
+                }
+                _ => Err(CallError::BadCall("unknown command".into())),
+            }
+        }
+
+        fn asset(&self, path: &str) -> Option<(Vec<u8>, String)> {
+            assert!(!path.contains("..") && !path.contains('%'), "{path}");
+            (path == "/index.html").then(|| (b"<html>".to_vec(), "text/html".into()))
+        }
+
+        fn pending(&self) -> watch::Receiver<Pending> {
+            self.pending.subscribe()
+        }
+
+        fn web_check_passed(&self, passed: Passed) -> Result<(), String> {
+            if passed.cookie == "old" {
+                return Err("an old one".into());
+            }
+            self.passed.lock().unwrap().push(passed);
+            Ok(())
+        }
+    }
+
+    const TOKEN: &str = "0123";
+
+    struct Running {
+        fake: Arc<Fake>,
+        base: String,
+        client: Client,
+    }
+
+    async fn start() -> Running {
+        let fake = Arc::new(Fake {
+            pending: watch::channel(Pending::default()).0,
+            passed: Mutex::default(),
+            finished: Arc::default(),
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(serve(listener, TOKEN, fake.clone()));
+        let client = crate::onshape::http_client();
+        Running { fake, base, client }
+    }
+
+    impl Running {
+        fn get(&self, path: &str) -> RequestBuilder {
+            self.client.get(format!("{}{path}", self.base))
+        }
+
+        fn post(&self, path: &str, body: Value) -> RequestBuilder {
+            let url = format!("{}{path}", self.base);
+            self.client.post(url).bearer_auth(TOKEN).json(&body)
+        }
+    }
+
+    async fn status(request: RequestBuilder) -> u16 {
+        request.send().await.unwrap().status().as_u16()
+    }
+
+    #[tokio::test]
+    async fn the_page_needs_no_token_and_everything_else_does() {
+        let s = start().await;
+        let page = s.get("/?embedded=1").send().await.unwrap();
+        assert_eq!(page.status(), 200);
+        assert!(page.headers().contains_key("content-security-policy"));
+        assert_eq!(page.text().await.unwrap(), "<html>");
+        assert_eq!(status(s.get("/missing.js")).await, 404);
+        assert_eq!(status(s.get("/%2e%2e/%2e%2e/etc/passwd")).await, 404);
+
+        for path in ["/api/health", "/api/pending", "/api/nothing"] {
+            assert_eq!(status(s.get(path)).await, 401, "{path}");
+            assert_eq!(status(s.get(path).bearer_auth("wrong")).await, 401);
+        }
+        let call = s.client.post(format!("{}/api/call/echo", s.base));
+        assert_eq!(status(call.json(&json!({}))).await, 401);
+        assert_eq!(status(s.get("/api/health").bearer_auth(TOKEN)).await, 200);
+        assert_eq!(status(s.get("/api/nothing").bearer_auth(TOKEN)).await, 404);
+    }
+
+    #[tokio::test]
+    async fn other_sites_are_refused_even_with_the_token() {
+        let s = start().await;
+        let health = || s.get("/api/health").bearer_auth(TOKEN);
+        assert_eq!(status(health().header("origin", &s.base)).await, 200);
+        for origin in ["https://example.com", "null", "http://127.0.0.1:1"] {
+            assert_eq!(status(health().header("origin", origin)).await, 403);
+        }
+        // DNS rebinding: another name for this address.
+        assert_eq!(status(health().header("host", "example.com")).await, 421);
+        assert_eq!(status(s.get("/").header("host", "example.com")).await, 421);
+    }
+
+    #[tokio::test]
+    async fn commands_answer_like_through_tauri() {
+        let s = start().await;
+        let echo = s.post("/api/call/echo", json!({ "a": 1 })).send().await;
+        assert_eq!(
+            echo.unwrap().json::<Value>().await.unwrap(),
+            json!({ "a": 1 })
+        );
+        let raw = s.post("/api/call/picture", json!({})).send().await.unwrap();
+        assert_eq!(raw.headers()["content-type"], "application/octet-stream");
+        assert_eq!(raw.bytes().await.unwrap().as_ref(), [1, 2, 3]);
+        let failed = s.post("/api/call/fails", json!({})).send().await.unwrap();
+        assert_eq!(failed.status(), 422);
+        assert_eq!(
+            failed.json::<Value>().await.unwrap(),
+            json!({ "error": "the reason" })
+        );
+        assert_eq!(status(s.post("/api/call/none", json!({}))).await, 400);
+    }
+
+    #[tokio::test]
+    async fn a_closed_page_does_not_stop_a_command() {
+        let s = start().await;
+        let slow = s.post("/api/call/slow", json!({}));
+        let cut = slow.timeout(Duration::from_millis(80)).send().await;
+        assert!(cut.is_err());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(*s.fake.finished.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn news_arrive_when_they_happen() {
+        let s = start().await;
+        let ask = |after: &str| s.get(&format!("/api/pending{after}")).bearer_auth(TOKEN);
+        let first: Value = ask("").send().await.unwrap().json().await.unwrap();
+        assert_eq!(first, json!({ "version": 0, "webCheck": null }));
+        let waiting = tokio::spawn(ask("?after=0").send());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!waiting.is_finished());
+        s.fake.pending.send_modify(|p| {
+            p.version = 1;
+            p.web_check = Some(WebCheck {
+                url: "https://x".into(),
+                cookie: "c".into(),
+            });
+        });
+        let news: Value = waiting.await.unwrap().unwrap().json().await.unwrap();
+        assert_eq!(news["webCheck"]["url"], "https://x");
+        // A page loaded later sees it too.
+        let again: Value = ask("").send().await.unwrap().json().await.unwrap();
+        assert_eq!(again, news);
+    }
+
+    #[tokio::test]
+    async fn the_host_hands_over_the_passed_check() {
+        let s = start().await;
+        let send = |body| s.post("/api/host/web-check", body);
+        assert_eq!(status(send(json!({ "cookie": "a" }))).await, 200);
+        let with_agent = json!({ "cookie": "b", "userAgent": "Browser/1" });
+        assert_eq!(status(send(with_agent)).await, 200);
+        assert_eq!(status(send(json!({ "cookie": "old" }))).await, 409);
+        let passed = s.fake.passed.lock().unwrap();
+        assert_eq!(passed[0].user_agent, None);
+        assert_eq!(passed[1].user_agent.as_deref(), Some("Browser/1"));
+    }
+}

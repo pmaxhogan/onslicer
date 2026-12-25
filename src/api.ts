@@ -1,6 +1,11 @@
-// Typed wrappers around the Tauri commands. All Onshape calls, caches,
-// exports and slicer launches happen in the Rust backend.
-import { invoke } from "@tauri-apps/api/core";
+// Typed wrappers around the commands of the Rust backend, which makes all
+// Onshape calls and keeps all caches, exports and projects. The one place that
+// knows how the backend is reached: through Tauri in our own window, over HTTP
+// inside another program (see server.rs).
+import { getVersion } from "@tauri-apps/api/app";
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { embeddedToken, httpEngine, watchPending } from "./engine";
 import type {
   AuthInput,
   AuthSettings,
@@ -17,6 +22,7 @@ import type {
   Part,
   PartsCache,
   PartsResult,
+  Pending,
   Picks,
   ProjectSettings,
   Refresh,
@@ -24,6 +30,40 @@ import type {
   SlicerState,
   Tracked,
 } from "./types";
+
+const token = embeddedToken(window.location);
+const engine = token === null ? null : httpEngine(token, (url, init) => fetch(url, init));
+
+export const embedded = engine !== null;
+
+const invoke = <T>(command: string, args?: Record<string, unknown>): Promise<T> =>
+  engine ? engine.invoke<T>(command, args) : tauriInvoke<T>(command, args);
+
+export const version = () => (engine ? engine.version() : getVersion());
+
+// Tells about the window's focus, and once how it is now.
+export function onFocus(changed: (focused: boolean) => void): void {
+  const fromPage = () => {
+    window.addEventListener("focus", () => changed(true));
+    window.addEventListener("blur", () => changed(false));
+  };
+  if (engine) return fromPage();
+  const own = getCurrentWindow();
+  own.onFocusChanged(({ payload }) => changed(payload)).catch(fromPage);
+  own
+    .isFocused()
+    .then(changed)
+    .catch(() => {});
+}
+
+// Only inside another program; our own window shows Onshape's check itself.
+export function onPending(show: (p: Pending) => void): void {
+  if (engine) void watchPending(engine, show, (ms) => new Promise((r) => setTimeout(r, ms)));
+}
+
+export const cancelWebCheck = () => invoke<void>("cancel_web_check");
+
+export const webCheckHere = () => invoke<void>("web_check_here");
 
 export const getDocs = (refresh: Refresh) => invoke<DocsResult>("get_docs", { refresh });
 
