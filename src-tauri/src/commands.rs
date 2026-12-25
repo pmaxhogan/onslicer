@@ -288,7 +288,10 @@ pub async fn update_project(
     path: PathBuf,
     answers: Answers,
 ) -> Result<ProjectUpdate, String> {
-    update_closed(&app, &path, &answers).await
+    let done = update_closed(&app, &path, &answers).await?;
+    // The host reads the count, and may have no page that lists them again.
+    let _ = library::list(&app).await;
+    Ok(done)
 }
 
 static UPDATE_LOCK: LazyLock<AsyncMutex<()>> = LazyLock::new(AsyncMutex::default);

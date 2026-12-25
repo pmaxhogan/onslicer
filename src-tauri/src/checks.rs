@@ -273,6 +273,11 @@ impl Checks {
             s.changed = per_project.iter().map(|p| p.changed).sum();
             s.per_project = per_project;
         });
+        // Up to date by now, so nothing is left to say about it.
+        let waiting: BTreeSet<_> = view.updates().map(|(path, ..)| path).collect();
+        let retain = |path: &PathBuf, _: &mut String| waiting.contains(path);
+        self.state().not_updated.retain(retain);
+        self.show_error();
     }
 
     /// Something that decides about the next check may be different now.
@@ -444,8 +449,6 @@ pub async fn check(app: &AppHandle, all: bool, background: bool) -> Result<Libra
             }
             Err(e) => state.problems = vec![e.clone()],
         }
-        let waiting: BTreeSet<_> = view.updates().map(|(path, ..)| path.clone()).collect();
-        state.not_updated.retain(|path, _| waiting.contains(path));
     }
     checks.show_error();
     let found = result?;
@@ -735,5 +738,16 @@ mod tests {
             assert!(json.get(name).is_some(), "{name}");
         }
         assert_eq!(json["perProject"][0]["path"], "/a");
+    }
+
+    #[test]
+    fn a_project_that_is_up_to_date_has_nothing_to_decide() {
+        let checks = Checks::new();
+        let text = "box: an update needs a decision".to_string();
+        checks.state().not_updated.insert("/box.3mf".into(), text);
+        checks.show_error();
+        assert!(checks.status.borrow().error.is_some());
+        checks.count(&LibraryView::default());
+        assert_eq!(checks.status.borrow().error, None);
     }
 }

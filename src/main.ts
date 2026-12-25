@@ -169,7 +169,13 @@ async function showPicked(pick: Pick): Promise<void> {
   const auth = authSettings ?? (await api.getAuthSettings().catch(() => null));
   if (!readsAtOnce(auth) && !(await confirmPicked(pick))) return;
   if (busy()) return drop();
-  await openPick(pick);
+  const choosing = await openPick(pick);
+  // Then the send screen comes later, from the same dialog, or not at all.
+  if (choosing)
+    await Promise.race([
+      closed($<HTMLDialogElement>("#dlg")),
+      new Promise((r) => send.addEventListener("close", r, { once: true })),
+    ]);
   await closed(send);
 }
 
@@ -205,7 +211,8 @@ async function openLink(text: string): Promise<void> {
 }
 
 // Opens the send screen for a pick, or as much of the way as Onshape tells.
-async function openPick(pick: Pick): Promise<void> {
+// True if the user has to choose a configuration first.
+async function openPick(pick: Pick): Promise<boolean> {
   try {
     // As it is now, unless that uses up one of the limited calls.
     const listed = authSettings?.mode === "apiKey" && docs.find((d) => d.id === pick.documentId);
@@ -213,7 +220,7 @@ async function openPick(pick: Pick): Promise<void> {
     if (doc.workspaceId !== pick.workspaceId)
       throw new Error("That is a branch of the document. Only its main workspace can be used.");
     await openDoc(doc);
-    if (currentDoc !== doc) return;
+    if (currentDoc !== doc) return false;
     const gen = dlgGen;
     const target = pickTarget(
       pick,
@@ -222,14 +229,17 @@ async function openPick(pick: Pick): Promise<void> {
     const entry = dlgEntries.find((e) => e.el.id === target.tab);
     if (!entry?.box) throw new Error("There is nothing to print in that tab.");
     entry.row.scrollIntoView({ block: "center" });
-    if (!(await usePickedConfig(doc, entry, target.configuration)) || gen !== dlgGen) return;
-    if (!entry.parts && !(await loadParts(entry))) return;
+    const known = await usePickedConfig(doc, entry, target.configuration);
+    if (gen !== dlgGen) return false;
+    if (!known) return true;
+    if (!entry.parts && !(await loadParts(entry))) return false;
     const part = entry.parts?.find((p) => p.partId === target.item) ?? null;
     await openSend(entry, part);
     if (target.item && !part) toast("Onshape no longer lists that part. Choose here.", true, 6000);
   } catch (e) {
     toast(errMsg(e), true, 6000);
   }
+  return false;
 }
 
 // False when the user has to choose the configuration first.

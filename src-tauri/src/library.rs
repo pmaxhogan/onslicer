@@ -284,7 +284,7 @@ pub struct ProjectView {
     error: Option<String>,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryView {
     library: PathBuf,
