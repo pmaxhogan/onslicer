@@ -14,7 +14,7 @@ use tauri::async_runtime::Mutex as AsyncMutex;
 use tauri::{AppHandle, Manager, Wry};
 use tauri_plugin_store::Store;
 
-use crate::auth::{self, Auth, AuthMode};
+use crate::auth::{self, Auth, AuthMode, Tries};
 use crate::checks;
 use crate::data;
 use crate::embedded::Embedded;
@@ -92,7 +92,7 @@ pub fn api_url(path: &str) -> Result<Url, String> {
 
 /// The seconds a Retry-After header asks for. Its date form is not used by
 /// Onshape and counts as absent.
-fn retry_after(headers: &HeaderMap) -> Option<Duration> {
+pub fn retry_after(headers: &HeaderMap) -> Option<Duration> {
     let secs = headers.get(RETRY_AFTER)?.to_str().ok()?.trim().parse();
     secs.ok().map(Duration::from_secs)
 }
@@ -308,7 +308,7 @@ impl Onshape {
         let auth = app.state::<Auth>();
         let mut url = start.clone();
         let mut hops = 0;
-        let mut retried = false;
+        let mut auth_tries = Tries::default();
         let mut waf_tries = 0;
         let mut waited = false;
         while hops < MAX_HOPS {
@@ -325,9 +325,11 @@ impl Onshape {
             }
             // Whether this request counts toward the plan's yearly limit.
             let mut metered = false;
+            let mut session = None;
             let waf_token = if onshape { self.waf_token() } else { None };
             if onshape {
-                let mut headers = auth.headers_for(app, &url).await?;
+                let (mut headers, sent) = auth.headers_for(app, &url).await?;
+                session = sent;
                 metered = headers.contains_key(AUTHORIZATION);
                 if let Some(t) = &waf_token {
                     add_cookie(&mut headers, waf::TOKEN_COOKIE, t)?;
@@ -399,21 +401,20 @@ impl Onshape {
             if onshape && status.as_u16() < 400 {
                 self.count_call(app, metered);
                 self.out_of_calls.store(false, Ordering::Relaxed);
-                auth.note_response_cookies(res.headers());
+                auth.note_response_cookies(res.headers(), session.as_ref());
                 if let Some(t) = waf::token_from_response(res.headers()) {
                     self.set_waf_token(t);
                 }
             }
             if onshape
-                && !retried
                 && (status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN)
+                && auth
+                    .handle_auth_failure(app, status, session.as_ref(), &mut auth_tries)
+                    .await?
             {
-                retried = true;
-                if auth.handle_auth_failure(app, status).await? {
-                    url = start.clone();
-                    hops = 0;
-                    continue;
-                }
+                url = start.clone();
+                hops = 0;
+                continue;
             }
             if status.is_redirection() && method == Method::GET {
                 let loc = res

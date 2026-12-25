@@ -23,7 +23,7 @@
 //! retry. Session mode sends a cookie string pasted from the browser as is.
 
 use base64::Engine;
-use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, COOKIE};
+use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE, COOKIE};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -38,6 +38,7 @@ use tauri::{AppHandle, Manager, State};
 use crate::checks::Checks;
 use crate::onshape::Onshape;
 use crate::settings;
+use crate::waf;
 
 /// Keyring service name shared by every secret.
 pub const KEYRING_SERVICE: &str = "com.pmaxhogan.onslicer";
@@ -103,6 +104,10 @@ struct StoredAuth {
 
 /// How often the program may sign in by itself, whatever asks for it.
 const LOGIN_EVERY: Duration = Duration::from_secs(5 * 60);
+/// The same after an answer that may count as a failed sign-in at Onshape.
+const LOGIN_RARELY: Duration = Duration::from_secs(60 * 60);
+/// How often one request is sent again because the session changed meanwhile.
+const NEWER_TRIES: u8 = 3;
 
 /// Whether to send the stored email and password once more. Every request that
 /// is turned down leads here, and failed sign-ins can lock the account.
@@ -110,36 +115,75 @@ const LOGIN_EVERY: Duration = Duration::from_secs(5 * 60);
 struct LoginGate {
     /// Onshape did not take them: only the user can change that.
     refused: bool,
-    last: Option<Instant>,
+    /// Not before this, and why not.
+    wait: Option<(Instant, String)>,
 }
 
 impl LoginGate {
-    fn check(&self, now: Instant) -> Result<(), &'static str> {
+    fn check(&self, now: Instant) -> Result<(), String> {
         if self.refused {
             return Err("Onshape did not accept the stored email or password. \
-                        They are not tried again until you save them in Settings.");
+                        They are not tried again until you save them in Settings."
+                .into());
         }
-        if self.last.is_some_and(|t| now < t + LOGIN_EVERY) {
-            return Err("Onshape does not accept the sign-in from a moment ago. \
-                        The next one is tried in a few minutes.");
+        match &self.wait {
+            Some((until, why)) if now < *until => {
+                let minutes = (*until - now).as_secs().div_ceil(60).max(1);
+                Err(format!("{why} - the next sign-in is in {minutes} min"))
+            }
+            _ => Ok(()),
         }
-        Ok(())
     }
 
-    fn answered(&mut self, status: StatusCode, now: Instant) {
-        self.last = Some(now);
-        self.refused = status.is_client_error() && status != StatusCode::TOO_MANY_REQUESTS;
+    fn wait(&mut self, time: Duration, why: &str) {
+        self.wait = Some((Instant::now() + time, why.into()));
     }
+}
+
+/// The session that a request was sent with. Two are the same sign-in if their
+/// number is; the text changes with nearly every answer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sent {
+    session: String,
+    sign_in: u64,
+}
+
+/// What was already done for one request that Onshape turned down.
+#[derive(Default)]
+pub struct Tries {
+    newer: u8,
+    signed_in: bool,
+}
+
+/// What signing in needs to know of the program around it.
+struct Host<'a> {
+    /// Read while nothing else can sign in or change the sign-in.
+    stored: &'a (dyn Fn() -> Result<StoredAuth, String> + Sync),
+    login_url: reqwest::Url,
+    /// Called for each sign-in that got an answer.
+    count: &'a (dyn Fn() + Sync),
+}
+
+/// Secrets as read from the credential store; `None` means "known to be
+/// absent".
+#[derive(Default)]
+struct Secrets {
+    known: HashMap<&'static str, Option<String>>,
+    /// Grows whenever the session is replaced, but not when Onshape rotates it.
+    sign_in: u64,
 }
 
 /// Managed state, registered in lib.rs with `app.manage(Auth::new(client))`.
 /// `client` is the shared reqwest client (redirects disabled).
 pub struct Auth {
     client: reqwest::Client,
-    /// Keyring reads are cached; `None` inside means "known to be absent".
-    secrets: std::sync::Mutex<HashMap<&'static str, Option<String>>>,
+    secrets: std::sync::Mutex<Secrets>,
+    /// The credential store; tests have their own.
+    read: fn(&str) -> Result<Option<String>, String>,
+    write: fn(&str, Option<&str>) -> Result<(), String>,
     /// Serializes password logins so parallel requests that all hit an
-    /// expired session trigger one sign-in, not one each.
+    /// expired session trigger one sign-in, not one each. Also held while the
+    /// sign-in is changed in Settings.
     login: AsyncMutex<LoginGate>,
     /// Onshape turned the stored sign-in down: trying it over and over could
     /// lock the account.
@@ -150,7 +194,12 @@ impl Auth {
     pub fn new(client: reqwest::Client) -> Self {
         Self {
             client,
-            secrets: std::sync::Mutex::new(HashMap::new()),
+            secrets: std::sync::Mutex::default(),
+            read: read_secret,
+            write: |account, value| match value {
+                Some(v) => write_secret(account, v),
+                None => delete_secret(account),
+            },
             login: AsyncMutex::default(),
             refused: AtomicBool::new(false),
         }
@@ -174,12 +223,13 @@ impl Auth {
     /// `*.onshape.com` hosts, including the sibling host the STL export
     /// redirects to. Errors with a user-facing message when the selected mode
     /// has no usable credentials, e.g. "Onshape API keys not set - open Settings".
+    /// The session among them, if any, is what the other two calls want back.
     pub async fn headers_for(
         &self,
         app: &AppHandle,
         _url: &reqwest::Url,
-    ) -> Result<HeaderMap, String> {
-        match load_stored(app)?.mode {
+    ) -> Result<(HeaderMap, Option<Sent>), String> {
+        let session = match load_stored(app)?.mode {
             AuthMode::ApiKey => {
                 let (Some(access), Some(secret)) =
                     (self.secret(ACCESS_KEY)?, self.secret(SECRET_KEY)?)
@@ -188,20 +238,21 @@ impl Auth {
                 };
                 let mut headers = HeaderMap::new();
                 headers.insert(AUTHORIZATION, header_value(&basic_auth(&access, &secret))?);
-                Ok(headers)
+                return Ok((headers, None));
             }
-            AuthMode::Password => {
-                let session = match self.secret(SESSION)? {
-                    Some(s) => s,
-                    None => self.login(app, None, false).await?,
-                };
-                cookie_headers(&session)
-            }
-            AuthMode::Session => match self.secret(SESSION)? {
-                Some(s) => cookie_headers(&s),
-                None => Err("Onshape session not set - open Settings".into()),
+            AuthMode::Password => match self.session()? {
+                Some(s) => s,
+                None => {
+                    self.renew(&host(&|| load_stored(app), &counter(app))?, None)
+                        .await?
+                }
             },
-        }
+            AuthMode::Session => match self.session()? {
+                Some(s) => s,
+                None => return Err("Onshape session not set - open Settings".into()),
+            },
+        };
+        Ok((cookie_headers(&session.session)?, Some(session)))
     }
 
     /// Onshape rotates the `on` session cookie on each response. GETs still
@@ -209,45 +260,73 @@ impl Auth {
     /// keeps the rotated values. Only in memory: the stored session still
     /// works for GETs, and the first response of a run rotates it again.
     /// Call only with successful responses (an error may set a fresh,
-    /// signed-out session). A no-op with API keys, where no session is
-    /// loaded.
-    pub(crate) fn note_response_cookies(&self, headers: &HeaderMap) {
-        self.refused.store(false, Ordering::Relaxed);
-        let updates = session_cookies(headers);
-        if updates.is_empty() {
-            return;
-        }
-        let Ok(mut cache) = self.secrets.lock() else {
+    /// signed-out session). A no-op with API keys, where nothing was `sent`,
+    /// and for a late answer to a session that was replaced since.
+    pub(crate) fn note_response_cookies(&self, headers: &HeaderMap, sent: Option<&Sent>) {
+        let Some(sent) = sent else {
+            self.refused.store(false, Ordering::Relaxed);
             return;
         };
-        if let Some(Some(current)) = cache.get(SESSION) {
-            let merged = merge_cookies(current, &updates);
-            if merged != *current {
-                cache.insert(SESSION, Some(merged));
+        let Ok(mut secrets) = self.secrets.lock() else {
+            return;
+        };
+        if secrets.sign_in != sent.sign_in {
+            return;
+        }
+        self.refused.store(false, Ordering::Relaxed);
+        let updates = session_cookies(headers);
+        if let Some(Some(current)) = secrets.known.get_mut(SESSION) {
+            if !updates.is_empty() {
+                *current = merge_cookies(current, &updates);
             }
         }
     }
 
-    /// Called once when an onshape.com response came back 401 or 403.
-    /// `Ok(true)`: credentials were refreshed (for example a fresh password
-    /// login), so the caller retries the request once. `Ok(false)`: nothing to
-    /// refresh, so the caller surfaces the original error.
+    /// Called when an onshape.com response came back 401 or 403, with the
+    /// session it was `sent` with. `Ok(true)`: there is another session now, so
+    /// the caller sends the request again. `Ok(false)`: nothing to refresh, so
+    /// the caller surfaces the original error.
     pub async fn handle_auth_failure(
         &self,
         app: &AppHandle,
         status: StatusCode,
+        sent: Option<&Sent>,
+        tries: &mut Tries,
     ) -> Result<bool, String> {
-        match load_stored(app)?.mode {
+        let stored = || load_stored(app);
+        let count = counter(app);
+        self.turned_down(&host(&stored, &count)?, status, sent, tries)
+            .await
+    }
+
+    async fn turned_down(
+        &self,
+        host: &Host<'_>,
+        status: StatusCode,
+        sent: Option<&Sent>,
+        tries: &mut Tries,
+    ) -> Result<bool, String> {
+        let Some(sent) = sent else {
+            return Ok(false);
+        };
+        // Another request renewed it, or its answer rotated it, after this one
+        // was sent. That says nothing about the session there is now.
+        if self.session()?.is_some_and(|s| s != *sent) {
+            tries.newer += 1;
+            return Ok(tries.newer <= NEWER_TRIES);
+        }
+        if tries.signed_in {
+            return Ok(false);
+        }
+        tries.signed_in = true;
+        match (host.stored)()?.mode {
             AuthMode::ApiKey => Ok(false),
-            AuthMode::Password => {
-                let failed = self.secret(SESSION)?;
-                match self.login(app, failed.as_deref(), false).await {
-                    Ok(_) => Ok(true),
-                    // It can be about one document only.
-                    Err(_) if status == StatusCode::FORBIDDEN => Ok(false),
-                    Err(e) => Err(e),
-                }
-            }
+            AuthMode::Password => match self.renew(host, Some(sent)).await {
+                Ok(_) => Ok(true),
+                // It can be about one document only.
+                Err(_) if status == StatusCode::FORBIDDEN => Ok(false),
+                Err(e) => Err(e),
+            },
             AuthMode::Session => {
                 // A 403 can be about one document only.
                 if status == StatusCode::UNAUTHORIZED {
@@ -258,84 +337,125 @@ impl Auth {
         }
     }
 
-    /// Signs in with the stored email + password and stores the session.
-    /// `failed` is the session that just got rejected: if another request
-    /// already replaced it while this one waited for the lock, reuse that.
-    /// `by_user`: with an email or password that was just typed.
-    async fn login(
-        &self,
-        app: &AppHandle,
-        failed: Option<&str>,
-        by_user: bool,
-    ) -> Result<String, String> {
+    /// Signs in by itself. `failed` is the session that just got rejected: if
+    /// there is another one after waiting for the lock, that is used.
+    async fn renew(&self, host: &Host<'_>, failed: Option<&Sent>) -> Result<Sent, String> {
         let mut gate = self.login.lock().await;
-        if let Some(current) = self.secret(SESSION)? {
-            if failed != Some(current.as_str()) {
-                return Ok(current);
-            }
+        if let Some(current) = self.session()?.filter(|s| failed != Some(s)) {
+            return Ok(current);
         }
-        let email = load_stored(app)?.username;
+        self.sign_in(&mut gate, host).await
+    }
+
+    /// The user saved the sign-in: whatever happened before does not count any
+    /// more. `test` signs in at once, so that a typo shows in the dialog.
+    async fn saved(&self, gate: &mut LoginGate, host: &Host<'_>, test: bool) -> Result<(), String> {
+        *gate = LoginGate::default();
+        self.refused.store(false, Ordering::Relaxed);
+        if test {
+            self.set_secret(SESSION, None)?;
+            self.sign_in(gate, host).await?;
+        }
+        Ok(())
+    }
+
+    /// Sends the stored email and password, if `gate` lets it, and stores the
+    /// session.
+    async fn sign_in(&self, gate: &mut LoginGate, host: &Host<'_>) -> Result<Sent, String> {
+        let stored = (host.stored)()?;
+        if stored.mode != AuthMode::Password {
+            return Err("the Onshape sign-in was changed - try again".into());
+        }
         let password = self.secret(PASSWORD)?;
-        let Some(password) = password.filter(|_| !email.is_empty()) else {
+        let Some(password) = password.filter(|_| !stored.username.is_empty()) else {
             return Err("Onshape email or password not set - open Settings".into());
         };
-        if by_user {
-            *gate = LoginGate::default();
-        }
         gate.check(Instant::now())?;
+        // Before it is sent: nobody may be left to wait for the answer.
+        gate.wait(LOGIN_EVERY, "Onshape did not answer the last sign-in");
         let res = self
             .client
-            .post(crate::onshape::api_url(LOGIN)?)
+            .post(host.login_url.clone())
             .header("Accept", "application/json;charset=UTF-8; qs=0.09")
-            .json(&json!({ "email": email, "password": password }))
+            .json(&json!({ "email": stored.username, "password": password }))
             .timeout(crate::onshape::SMALL_TIMEOUT)
             .send()
             .await
             .map_err(|e| {
-                // It may have arrived there all the same.
-                if !e.is_connect() {
-                    gate.last = Some(Instant::now());
+                if e.is_connect() {
+                    gate.wait = None;
                 }
                 format!("Onshape sign-in failed: {e}")
             })?;
-        app.state::<Onshape>().count_request(app);
+        (host.count)();
         let status = res.status();
-        let cookies = session_cookies(res.headers());
-        gate.answered(status, Instant::now());
-        self.refused.store(gate.refused, Ordering::Relaxed);
-        if !status.is_success() {
+        let headers = res.headers();
+        // Only Onshape itself answers in JSON, a firewall sends a web page.
+        let json = headers
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains("json"));
+        let firewall = headers.contains_key(waf::ACTION);
+        let retry_after = crate::onshape::retry_after(headers).unwrap_or_default();
+        let cookies = session_cookies(headers);
+        let why = if firewall {
+            "Onshape's firewall wants a browser check for the sign-in".to_string()
+        } else if !status.is_success() {
             let body = res.text().await.unwrap_or_default();
-            return Err(crate::model::error_text(
-                "Onshape sign-in failed:",
-                status.as_u16(),
-                &body,
-            ));
-        }
-        if cookies.is_empty() {
-            return Err("Onshape sign-in returned no session cookies".into());
-        }
-        self.set_secret(SESSION, Some(&cookies))?;
-        Ok(cookies)
+            crate::model::error_text("Onshape sign-in failed:", status.as_u16(), &body)
+        } else if cookies.is_empty() {
+            "Onshape sign-in returned no session cookies".into()
+        } else {
+            gate.wait(LOGIN_EVERY, "Onshape ended the session from a moment ago");
+            self.refused.store(false, Ordering::Relaxed);
+            return self.set_secret(SESSION, Some(&cookies));
+        };
+        gate.refused = !firewall
+            && (status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN && json);
+        self.refused.store(gate.refused, Ordering::Relaxed);
+        let wait = if status == StatusCode::TOO_MANY_REQUESTS {
+            retry_after.clamp(LOGIN_EVERY, LOGIN_RARELY)
+        } else if status.is_client_error() && json && !firewall {
+            LOGIN_RARELY
+        } else {
+            LOGIN_EVERY
+        };
+        gate.wait(wait, &why);
+        Err(why)
     }
 
     fn secret(&self, account: &'static str) -> Result<Option<String>, String> {
-        let mut cache = self.secrets.lock().map_err(|e| e.to_string())?;
-        if let Some(v) = cache.get(account) {
-            return Ok(v.clone());
-        }
-        let v = read_secret(account)?;
-        cache.insert(account, v.clone());
-        Ok(v)
+        self.known(account).map(|(value, _)| value)
     }
 
-    fn set_secret(&self, account: &'static str, value: Option<&str>) -> Result<(), String> {
-        let mut cache = self.secrets.lock().map_err(|e| e.to_string())?;
-        match value {
-            Some(v) => write_secret(account, v)?,
-            None => delete_secret(account)?,
+    fn session(&self) -> Result<Option<Sent>, String> {
+        let (session, sign_in) = self.known(SESSION)?;
+        Ok(session.map(|session| Sent { session, sign_in }))
+    }
+
+    /// The secret, and the number of the sign-in at that moment.
+    fn known(&self, account: &'static str) -> Result<(Option<String>, u64), String> {
+        let mut secrets = self.secrets.lock().map_err(|e| e.to_string())?;
+        if let Some(v) = secrets.known.get(account) {
+            return Ok((v.clone(), secrets.sign_in));
         }
-        cache.insert(account, value.map(str::to_owned));
-        Ok(())
+        let v = (self.read)(account)?;
+        secrets.known.insert(account, v.clone());
+        Ok((v, secrets.sign_in))
+    }
+
+    /// Returns it as the session it is, if it is one.
+    fn set_secret(&self, account: &'static str, value: Option<&str>) -> Result<Sent, String> {
+        let mut secrets = self.secrets.lock().map_err(|e| e.to_string())?;
+        (self.write)(account, value)?;
+        secrets.known.insert(account, value.map(str::to_owned));
+        if account == SESSION {
+            secrets.sign_in += 1;
+        }
+        Ok(Sent {
+            session: value.unwrap_or_default().to_owned(),
+            sign_in: secrets.sign_in,
+        })
     }
 
     fn settings(&self, app: &AppHandle) -> Result<AuthSettings, String> {
@@ -367,6 +487,9 @@ pub async fn save_auth_settings(
     auth: State<'_, Auth>,
     input: AuthInput,
 ) -> Result<AuthSettings, String> {
+    // Nothing signs in with half of the old and half of the new sign-in, and
+    // nothing that started before can pass for a test of the new one.
+    let mut gate = auth.login.lock().await;
     let mut stored = load_stored(&app)?;
     let mode_changed = stored.mode != input.mode;
     stored.mode = input.mode;
@@ -395,19 +518,31 @@ pub async fn save_auth_settings(
 
     // A session from one mode is not valid for the other: a pasted browser
     // session must not survive a switch to password mode or the reverse.
-    if input.mode == AuthMode::Password && (credentials_changed || mode_changed) {
-        auth.set_secret(SESSION, None)?;
-        auth.login(&app, None, true).await?;
-    } else if mode_changed && input.mode != AuthMode::Session {
+    let test = input.mode == AuthMode::Password && (credentials_changed || mode_changed);
+    if mode_changed && input.mode == AuthMode::ApiKey {
         auth.set_secret(SESSION, None)?;
     }
-    if !credentials_changed {
-        // Saved once more, as the message says: another try.
-        *auth.login.lock().await = LoginGate::default();
-    }
-    auth.refused.store(false, Ordering::Relaxed);
+    let from_store = || load_stored(&app);
+    let count = counter(&app);
+    auth.saved(&mut gate, &host(&from_store, &count)?, test)
+        .await?;
     app.state::<Checks>().start_over();
     auth.settings(&app)
+}
+
+fn counter(app: &AppHandle) -> impl Fn() + Sync + '_ {
+    || app.state::<Onshape>().count_request(app)
+}
+
+fn host<'a>(
+    stored: &'a (dyn Fn() -> Result<StoredAuth, String> + Sync),
+    count: &'a (dyn Fn() + Sync),
+) -> Result<Host<'a>, String> {
+    Ok(Host {
+        stored,
+        login_url: crate::onshape::api_url(LOGIN)?,
+        count,
+    })
 }
 
 // ---------- store ----------
@@ -560,7 +695,8 @@ fn cookie_value<'a>(cookies: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// `name=value` pairs of every Set-Cookie in a login response, joined into a
-/// Cookie header. Cookies the server deletes (empty value) are skipped.
+/// Cookie header. Cookies the server deletes (empty value) are skipped, and so
+/// is the firewall's, which is kept apart from the session.
 fn session_cookies(headers: &HeaderMap) -> String {
     headers
         .get_all(reqwest::header::SET_COOKIE)
@@ -570,7 +706,7 @@ fn session_cookies(headers: &HeaderMap) -> String {
         .map(str::trim)
         .filter(|p| {
             p.split_once('=')
-                .is_some_and(|(k, v)| !k.is_empty() && !v.is_empty())
+                .is_some_and(|(k, v)| !k.is_empty() && !v.is_empty() && k != waf::TOKEN_COOKIE)
         })
         .collect::<Vec<_>>()
         .join("; ")
@@ -591,6 +727,9 @@ fn normalize_cookie(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn basic_auth_encodes_key_pair() {
@@ -669,22 +808,306 @@ mod tests {
         assert_eq!(read_secret(account).unwrap(), None);
     }
 
-    #[test]
-    fn a_refused_password_is_not_tried_again() {
-        let start = Instant::now();
-        let later = |minutes: u64| start + Duration::from_secs(60 * minutes);
-        let mut gate = LoginGate::default();
-        assert!(gate.check(start).is_ok());
-        gate.answered(StatusCode::OK, start);
-        assert!(gate.check(later(4)).is_err(), "one document may be refused");
-        assert!(gate.check(later(5)).is_ok(), "the session may have ended");
-        gate.answered(StatusCode::TOO_MANY_REQUESTS, later(5));
-        assert!(gate.check(later(9)).is_err());
-        assert!(gate.check(later(10)).is_ok());
-        for refused in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
-            gate.answered(refused, later(10));
-            assert!(gate.check(later(60 * 24)).is_err(), "never by itself");
+    const EXPIRED: &str = "on=expired";
+    const JSON: &str = "Content-Type: application/json\r\n";
+
+    /// An `Auth` with an email and a password, and a server that answers its
+    /// sign-ins. Nothing of it touches the credential store.
+    struct Fake {
+        auth: Auth,
+        url: reqwest::Url,
+        /// The passwords it was asked to sign in with.
+        asked: Arc<Mutex<Vec<String>>>,
+        /// Status line and headers of the next answers; the last one stays.
+        /// "" does not answer at all.
+        answers: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Fake {
+        fn new(session: Option<&str>, answers: &[&str]) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let asked = Arc::new(Mutex::new(vec![]));
+            let answers: Vec<String> = answers.iter().map(|s| s.to_string()).collect();
+            let answers = Arc::new(Mutex::new(answers));
+            let (log, next) = (asked.clone(), answers.clone());
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let (log, next) = (log.clone(), next.clone());
+                    std::thread::spawn(move || answer(stream.unwrap(), &log, &next));
+                }
+            });
+            crate::onshape::http_client(); // sets up what every client needs
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .read_timeout(Duration::from_millis(300))
+                .build()
+                .unwrap();
+            let mut auth = Auth::new(client);
+            auth.read = |_| Ok(None);
+            auth.write = |_, _| Ok(());
+            auth.set_secret(PASSWORD, Some("one")).unwrap();
+            auth.set_secret(SESSION, session).unwrap();
+            let url = format!("http://127.0.0.1:{port}/").parse().unwrap();
+            Self {
+                auth,
+                url,
+                asked,
+                answers,
+            }
         }
+
+        fn will_answer(&self, answer: &str) {
+            *self.answers.lock().unwrap() = vec![answer.into()];
+        }
+
+        fn asked(&self) -> usize {
+            self.asked.lock().unwrap().len()
+        }
+
+        fn host(&self) -> Host<'_> {
+            Host {
+                stored: &|| {
+                    Ok(StoredAuth {
+                        mode: AuthMode::Password,
+                        username: "made@up.example".into(),
+                    })
+                },
+                login_url: self.url.clone(),
+                count: &|| (),
+            }
+        }
+
+        /// A request that is taken with any session but `EXPIRED`.
+        async fn request(&self) -> Result<(), String> {
+            let mut tries = Tries::default();
+            loop {
+                let sent = match self.auth.session()? {
+                    Some(s) => s,
+                    None => self.auth.renew(&self.host(), None).await?,
+                };
+                if sent.session != EXPIRED {
+                    return Ok(());
+                }
+                if !self.turned_down(401, &sent, &mut tries).await? {
+                    return Err("401".into());
+                }
+            }
+        }
+
+        async fn turned_down(
+            &self,
+            status: u16,
+            sent: &Sent,
+            tries: &mut Tries,
+        ) -> Result<bool, String> {
+            let status = StatusCode::from_u16(status).unwrap();
+            self.auth
+                .turned_down(&self.host(), status, Some(sent), tries)
+                .await
+        }
+
+        async fn save(&self, password: &str) -> Result<(), String> {
+            let mut gate = self.auth.login.lock().await;
+            self.auth.set_secret(PASSWORD, Some(password))?;
+            self.auth.saved(&mut gate, &self.host(), true).await
+        }
+
+        /// How long until it may sign in again, and then lets that pass.
+        async fn time_passes(&self) -> u64 {
+            let mut gate = self.auth.login.lock().await;
+            let (until, _) = gate.wait.take().expect("nothing to wait for");
+            (until - Instant::now()).as_secs().div_ceil(60)
+        }
+    }
+
+    fn answer(mut stream: TcpStream, log: &Mutex<Vec<String>>, next: &Mutex<Vec<String>>) {
+        let mut text = String::new();
+        let mut buf = [0; 4096];
+        while !text.ends_with('}') {
+            let n = stream.read(&mut buf).unwrap();
+            assert!(n > 0, "half a request: {text}");
+            text += std::str::from_utf8(&buf[..n]).unwrap();
+        }
+        let body: serde_json::Value =
+            serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let number = {
+            let mut log = log.lock().unwrap();
+            log.push(body["password"].as_str().unwrap().to_string());
+            log.len()
+        };
+        let answer = {
+            let mut next = next.lock().unwrap();
+            if next.len() > 1 {
+                next.remove(0)
+            } else {
+                next[0].clone()
+            }
+        };
+        if answer.is_empty() {
+            std::thread::sleep(Duration::from_secs(1));
+            return;
+        }
+        let answer = answer.replace('#', &number.to_string());
+        // A little late, so that others wait for the lock meanwhile.
+        std::thread::sleep(Duration::from_millis(50));
+        let _ = write!(
+            stream,
+            "HTTP/1.1 {answer}Content-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+    }
+
+    fn signed_in() -> String {
+        "200 OK\r\nSet-Cookie: on=new#; Path=/\r\n".into()
+    }
+
+    fn refusal() -> String {
+        format!("401 Unauthorized\r\n{JSON}")
+    }
+
+    #[tokio::test]
+    async fn a_refused_password_is_sent_once() {
+        for refusal in [refusal(), format!("403 Forbidden\r\n{JSON}")] {
+            let f = Fake::new(Some(EXPIRED), &[&refusal]);
+            let many = futures_util::future::join_all((0..10).map(|_| f.request())).await;
+            assert!(many.iter().all(|r| r.is_err()));
+            for _ in 0..5 {
+                let e = f.request().await.unwrap_err();
+                assert!(e.contains("until you save them in Settings"), "{e}");
+            }
+            assert!(f.auth.refused());
+            f.auth.login.lock().await.wait = None; // a day later, say
+            f.request().await.unwrap_err();
+            assert_eq!(f.asked(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_refusal_blocks_for_good() {
+        let html = "Content-Type: text/html\r\n";
+        for (answer, minutes) in [
+            ("503 Unavailable\r\n".to_string(), 5),
+            (format!("429 Too Many\r\n{JSON}Retry-After: 900\r\n"), 15),
+            (format!("429 Too Many\r\n{JSON}"), 5),
+            (String::new(), 5),
+            (format!("405 Not Allowed\r\n{html}"), 5),
+            (format!("403 Forbidden\r\n{html}"), 5),
+            (
+                format!(
+                    "202 Accepted\r\n{}: challenge\r\nSet-Cookie: x=y\r\n",
+                    waf::ACTION
+                ),
+                5,
+            ),
+            ("200 OK\r\nSet-Cookie: aws-waf-token=t\r\n".into(), 5),
+            (format!("400 Bad Request\r\n{JSON}"), 60),
+        ] {
+            let f = Fake::new(None, &[&answer]);
+            f.request().await.unwrap_err();
+            assert_eq!(f.auth.session().unwrap(), None, "{answer}");
+            assert!(!f.auth.refused(), "{answer}");
+            let e = f.request().await.unwrap_err();
+            assert!(e.contains(&format!("in {minutes} min")), "{answer}: {e}");
+            assert_eq!(f.asked(), 1, "{answer}");
+            f.will_answer(&signed_in());
+            assert_eq!(f.time_passes().await, minutes, "{answer}");
+            f.request().await.unwrap();
+            assert_eq!(f.asked(), 2, "{answer}");
+        }
+    }
+
+    #[tokio::test]
+    async fn nothing_was_sent_without_a_connection() {
+        let mut f = Fake::new(None, &[&signed_in()]);
+        let url = std::mem::replace(&mut f.url, "http://127.0.0.1:1/".parse().unwrap());
+        f.request().await.unwrap_err();
+        f.url = url;
+        f.request().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn one_expired_session_is_one_sign_in() {
+        let f = Fake::new(Some(EXPIRED), &[&signed_in()]);
+        let old = f.auth.session().unwrap().unwrap();
+        let (a, b) = tokio::join!(f.request(), f.request());
+        a.and(b).unwrap();
+        // The answer to a third one, sent before that, comes only now.
+        let mut tries = Tries::default();
+        assert!(f.turned_down(401, &old, &mut tries).await.unwrap());
+        assert!(!tries.signed_in);
+        let mut late = HeaderMap::new();
+        late.insert("set-cookie", HeaderValue::from_static("on=late"));
+        f.auth.note_response_cookies(&late, Some(&old));
+        assert_eq!(f.auth.session().unwrap().unwrap().session, "on=new1");
+        assert_eq!(f.asked(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_rotated_cookie_is_no_reason_to_sign_in() {
+        let f = Fake::new(Some("on=1"), &[&signed_in()]);
+        let mut sent = f.auth.session().unwrap().unwrap();
+        let mut tries = Tries::default();
+        for i in 2..=4 {
+            let mut headers = HeaderMap::new();
+            headers.insert("set-cookie", format!("on={i}").parse().unwrap());
+            f.auth.note_response_cookies(&headers, Some(&sent));
+            assert!(f.turned_down(401, &sent, &mut tries).await.unwrap());
+            sent = f.auth.session().unwrap().unwrap();
+            assert_eq!(sent.session, format!("on={i}"));
+        }
+        assert_eq!(f.asked(), 0);
+        // It has ended all the same: that still renews it, once.
+        assert!(f.turned_down(401, &sent, &mut tries).await.unwrap());
+        assert_eq!(f.asked(), 1);
+        let sent = f.auth.session().unwrap().unwrap();
+        assert!(!f.turned_down(401, &sent, &mut tries).await.unwrap());
+        assert_eq!(f.asked(), 1);
+    }
+
+    #[tokio::test]
+    async fn it_signs_in_again_by_itself_after_a_while() {
+        let f = Fake::new(Some(EXPIRED), &[&signed_in()]);
+        f.request().await.unwrap();
+        f.auth.set_secret(SESSION, Some(EXPIRED)).unwrap();
+        let e = f.request().await.unwrap_err();
+        assert!(e.contains("in 5 min"), "{e}");
+        // One document may be refused with a good session.
+        let sent = f.auth.session().unwrap().unwrap();
+        let one = f.turned_down(403, &sent, &mut Tries::default()).await;
+        assert_eq!(one, Ok(false));
+        assert_eq!(f.asked(), 1);
+        assert_eq!(f.time_passes().await, 5);
+        f.request().await.unwrap();
+        assert_eq!(f.asked(), 2);
+    }
+
+    #[tokio::test]
+    async fn saving_is_always_a_new_try() {
+        let f = Fake::new(Some(EXPIRED), &[&refusal()]);
+        f.request().await.unwrap_err();
+        f.save("two").await.unwrap_err();
+        assert!(f.auth.refused());
+        f.request().await.unwrap_err();
+        assert_eq!(f.asked(), 2);
+        f.will_answer(&signed_in());
+        f.save("three").await.unwrap();
+        assert!(!f.auth.refused());
+        f.request().await.unwrap();
+        // Also right after another sign-in, and although there is a session.
+        f.will_answer(&refusal());
+        f.save("four").await.unwrap_err();
+        f.request().await.unwrap_err();
+        assert_eq!(*f.asked.lock().unwrap(), ["one", "two", "three", "four"]);
+    }
+
+    #[tokio::test]
+    async fn a_new_password_is_tested_although_the_old_one_just_signed_in() {
+        let f = Fake::new(Some(EXPIRED), &[&signed_in(), &refusal()]);
+        let (old, new) = tokio::join!(f.request(), f.save("typo"));
+        old.unwrap();
+        new.unwrap_err();
+        assert_eq!(f.auth.session().unwrap(), None);
+        assert_eq!(*f.asked.lock().unwrap(), ["one", "typo"]);
     }
 
     #[test]
