@@ -28,6 +28,7 @@ import {
   fileName,
   filterDocs,
   fmtDate,
+  fmtWhen,
   listWord,
   plural,
   refreshSummary,
@@ -119,7 +120,7 @@ function showDocs(data: DocsResult): void {
   const open = currentDoc;
   if (open) currentDoc = docs.find((d) => d.id === open.id) ?? open;
   const v = appVersion ? `v${appVersion} \u00b7 ` : "";
-  docsMeta = `${v}${plural(docs.length, "doc")} \u00b7 ${data.fromCache ? "cached" : "fresh"} ${fmtDate(data.fetchedAt)}`;
+  docsMeta = `${v}${plural(docs.length, "doc")} \u00b7 ${data.fromCache ? "cached" : "fresh"} ${fmtWhen(data.fetchedAt)}`;
   render();
 }
 
@@ -815,7 +816,59 @@ async function openSettings(): Promise<void> {
     $("#set-error").hidden = false;
   }
   if (!dlg.open) dlg.showModal();
-  await refreshSlicers();
+  await Promise.all([refreshSlicers(), renderTracked()]);
+}
+
+// The exports being watched, those that vanished from Onshape first.
+async function renderTracked(): Promise<void> {
+  const errBox = $("#tracked-error");
+  errBox.hidden = true;
+  try {
+    const items = await api.listTracked();
+    const gone = items.filter((t) => t.gone).length;
+    $("#tracked-summary").textContent =
+      plural(items.length, "file") + (gone ? ` (${gone} no longer in Onshape)` : "");
+    $("#tracked").hidden = !items.length;
+    $("#tracked-list").replaceChildren(
+      ...items.map((t) => {
+        const row = document.createElement("div");
+        row.className = t.gone ? "item gone" : "item";
+        const name = document.createElement("span");
+        name.textContent = t.name;
+        name.title = `Last saved ${fmtWhen(t.exportedAt)}`;
+        const remove = document.createElement("button");
+        remove.textContent = "Remove";
+        remove.title = "Stop watching this export. Its file stays";
+        remove.onclick = () => void untrack(t.key, remove);
+        row.append(name, remove);
+        return row;
+      }),
+    );
+  } catch (e) {
+    errBox.textContent = errMsg(e);
+    errBox.hidden = false;
+  }
+}
+
+async function untrack(key: string, btn: HTMLButtonElement): Promise<void> {
+  btn.disabled = true;
+  try {
+    await api.untrackExport(key);
+    markSaved(key);
+    await renderTracked();
+  } catch (e) {
+    btn.disabled = false;
+    toast("Cannot remove it: " + errMsg(e), true, 6000);
+  }
+}
+
+// ---------- refresh note ----------
+
+const NOTE_HIDDEN = "noteHidden";
+
+function hideNote(): void {
+  $("#note").hidden = true;
+  localStorage.setItem(NOTE_HIDDEN, "1");
 }
 
 async function saveSettings(): Promise<void> {
@@ -883,6 +936,12 @@ $("#open-settings").onclick = () => void openSettings();
 $("#slicer-banner-settings").onclick = () => void openSettings();
 $("#settings-close").onclick = () => $<HTMLDialogElement>("#settings").close();
 $("#settings-save").onclick = () => void saveSettings();
+$("#open-exports").onclick = () =>
+  void api
+    .openExports()
+    .catch((e: unknown) => toast("Cannot open the folder: " + errMsg(e), true, 6000));
+$("#note").hidden = localStorage.getItem(NOTE_HIDDEN) === "1";
+$("#note-close").onclick = hideNote;
 $("#set-mode").onchange = showModeFields;
 $("#set-slicer").onchange = () => void onSlicerChange();
 $("#slicer-rescan").onclick = () => void rescanSlicers();

@@ -20,6 +20,14 @@ export function fmtDate(iso: string | null | undefined): string {
     : "";
 }
 
+// When something was fetched: the time if that was today, else also the day.
+export function fmtWhen(iso: string | null | undefined, now = new Date()): string {
+  if (!iso) return "";
+  const at = new Date(iso);
+  const time = at.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  return at.toDateString() === now.toDateString() ? time : `${fmtDate(iso)}, ${time}`;
+}
+
 const ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
 
 export function esc(s: string | null | undefined): string {

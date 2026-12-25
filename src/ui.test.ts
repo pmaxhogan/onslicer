@@ -13,6 +13,7 @@ import {
   fileName,
   filterDocs,
   fmtDate,
+  fmtWhen,
   plural,
   refreshSummary,
   secretPlaceholder,
@@ -59,6 +60,15 @@ describe("formatting", () => {
   it("formats dates and tolerates missing ones", () => {
     expect(fmtDate(null)).toBe("");
     expect(fmtDate("2026-03-04T12:00:00Z")).toMatch(/2026/);
+  });
+
+  it("shows the time of a fetch, and the day unless it was today", () => {
+    const now = new Date(2026, 2, 4, 18, 0);
+    const at = (d: number) => fmtWhen(new Date(2026, 2, d, 9, 5).toISOString(), now);
+    expect(fmtWhen(null)).toBe("");
+    expect(at(4)).toMatch(/9.05/);
+    expect(at(4)).not.toMatch(/2026/);
+    expect(at(3)).toMatch(/2026.*9.05/);
   });
 
   it("pluralizes", () => {

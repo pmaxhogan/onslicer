@@ -17,6 +17,7 @@ import type {
   Refresh,
   SaveResult,
   SlicerState,
+  Tracked,
 } from "./types";
 
 export const getDocs = (refresh: Refresh) => invoke<DocsResult>("get_docs", { refresh });
@@ -45,6 +46,10 @@ export const checkExports = () => invoke<ExportCheck>("check_exports");
 
 // Re-export a tracked target by its exportKey (auto-save).
 export const resaveExport = (key: string) => invoke<SaveResult>("resave_export", { key });
+
+export const listTracked = () => invoke<Tracked[]>("list_tracked");
+export const untrackExport = (key: string) => invoke<void>("untrack_export", { key });
+export const openExports = () => invoke<void>("open_exports");
 
 export const getAutoSave = () => invoke<boolean>("get_auto_save");
 export const setAutoSave = (on: boolean) => invoke<void>("set_auto_save", { on });

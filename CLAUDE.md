@@ -1,39 +1,60 @@
 # onslicer
 
-Tauri 2 desktop app (Windows, NSIS): browse Onshape documents, export STL, open it in a slicer.
+Tauri 2 desktop app (Windows NSIS, macOS arm64 app/dmg): browse Onshape documents, export STL, open it in a slicer.
 
 ## Commands
 
 - `npm run dev` - tauri dev (Vite dev server on :1420)
 - `npm run build:web` - typecheck + Vite build into `dist/` (Rust builds need `dist/` to exist)
 - `npm test` / `npm run lint` / `npm run format:check` / `npm run check:ascii`
-- `cd src-tauri && ~/.cargo/bin/cargo fmt|clippy|test` - use the rustup toolchain in
-  `~/.cargo/bin`; the Chocolatey cargo on PATH has no rustfmt/clippy and mixing the two
-  toolchains in one target dir needs a `cargo clean`
+- `cd src-tauri && cargo fmt|clippy|test` - on the Windows desktop use the rustup toolchain in
+  `~/.cargo/bin`: the Chocolatey cargo on PATH has no rustfmt/clippy and mixing the two in one
+  target dir needs a `cargo clean`. On the Mac the cargo on PATH is rustup's
+- `npx tauri build --debug --no-bundle` then `src-tauri/target/debug/onslicer` - the real app
+  with the built frontend; a debug build never updates itself
+- `gh workflow run ci.yml --ref <branch>` - tests a pushed branch on Windows and macOS without
+  releasing (clippy for Windows cannot run on a Mac: ring needs the Windows C headers)
 - Live end-to-end check: run the app with `ONSLICER_SELFTEST=1` (headless, prints one JSON
-  line, exits 0/1, writes `selftest-result.json` to the app data dir)
+  line, exits 0/1, writes `selftest-result.json` to the app data dir); `=waf` checks only the
+  firewall and needs no sign-in
+- `cargo test credential_store -- --ignored` - round trip through the real credential store
 
 ## Layout
 
-- `src/` - TypeScript UI (`main.ts` wiring, `ui.ts` pure helpers with tests, `api.ts` typed
+- `src/` - TypeScript UI (`main.ts` wiring, `ui.ts` pure helpers with tests, `poll.ts` pace of
+  the change checks, `pool.ts` limit on parallel re-saves, `api.ts` typed
   `invoke` wrappers, `types.ts` / `contract-types.ts` command JSON shapes)
 - `src-tauri/src/` - Rust backend: `onshape.rs` HTTP client (manual redirects, auth only to
-  https `*.onshape.com`, call counter), `auth.rs` sign-in modes + Credential Manager,
+  https `*.onshape.com`, call counter, timeouts, 429/402 pause), `auth.rs` sign-in modes +
+  credential store, `files.rs` atomic writes, `model.rs` pure logic with tests,
   `data.rs` disk caches and exports, `slicers.rs` detection/selection/launch,
   `commands.rs` Tauri commands, `selftest.rs`, `settings.rs`
-- `.github/workflows/` - `ci.yml` (js, rust, coverage jobs on PRs and main), `build.yml`
-  (release after green ci on main), Dependabot auto-merge
+- `.github/workflows/` - `ci.yml` (js, rust on Windows and macOS, coverage jobs on PRs and main), `build.yml`
+  (release after green ci on main, Windows first, then macOS into the same release), Dependabot auto-merge
 
 ## Gotchas
 
 - Every push to `main` releases after ci is green, and installed copies auto-update.
-- Dev builds and the installed app share one app data dir (`%APPDATA%com.pmaxhogan.onslicer`:
-  `settings.json`, `cache/`, `exports/`) and the same Credential Manager entries.
+- Dependabot merges do not release by themselves; the next push to `main` carries them.
+- Every check for changes costs one call, and a tab that changed a refetch. Anything done per
+  tracked export per check adds up to thousands of calls a day (it was once 18 a minute): keep
+  failures from being retried (`SaveFailures`) and use the cached lists.
+- Onshape gives a part a new id after some edits. Its tracked export is then "gone": it stops
+  updating and shows in Settings > Tracked exports.
+- `cache/exported.json` cannot be fetched again, unlike the other files in `cache/`. An unreadable
+  one is an error (after its `.bak`), never an empty list. Write files with `files::write`.
+- Dev builds and the installed app share one app data dir (`%APPDATA%\com.pmaxhogan.onslicer`, on
+  macOS `~/Library/Application Support/com.pmaxhogan.onslicer`:
+  `settings.json`, `cache/`, `exports/`) and the same credential store entries.
 - The Credential Manager is not reachable from SSH / session-0 shells (error 1312). Run the app
   or the selftest from the desktop session.
 - Onshape's AWS WAF challenges the export endpoints (`/stl`, `/translations`) for any
   non-browser client without API keys. `waf.rs` passes the check in a hidden webview window
   (shown after 3 s or for a CAPTCHA) and sends its `aws-waf-token` cookie, memory only.
+- macOS: start a slicer with `open -a <bundle>`, never the binary inside (a second copy each
+  time). keyring needs its `apple-native` feature, or it silently keeps secrets in memory only.
+  wry's `cookies_for_url` matches the exact host only. Bundles are ad-hoc signed, not notarized;
+  `tauri.macos.conf.json` replaces the arrays of `tauri.conf.json`.
 - `GET /assemblies/...` leaves composite-part instances out unless `includeNonSolids=true`.
   Assembly instances (`get_asm_items`) export through the part studio STL endpoint with the
   instance's `configuration`, and are cached in `cache/parts/` like part lists.
@@ -52,7 +73,8 @@ Tauri 2 desktop app (Windows, NSIS): browse Onshape documents, export STL, open 
 - mode: test.coverage-ratchet=compare-job
 - exception: lint.eslint-prettier - eslint.config.js adds browser globals for src/ and ignores Tauri/cache dirs. Reason: src/ is the Tauri webview frontend. (2026-11-07)
 - exception: style.ascii-only - check-ascii.mjs also skips .icns. Reason: Tauri macOS icon binary. (2026-11-07)
-- exception: ci.deploy-on-main - ci.yml is ci/node-ts plus a Windows rust job (fmt, clippy, cargo test) and the coverage compare job inline; build.yml releases via workflow_run after ci is green on main. Reason: Tauri app with a Rust shell; workflow-run auto-merge keys on the single ci workflow. (2026-11-07)
+- exception: test.coverage-ratchet - stays on compare-job although the repo is public (repo detect says ratchet: ruleset). Reason: the coverage ruleset is ruled out by repo.no-protection and direct push to main. (2026-12-24)
+- exception: ci.deploy-on-main - ci.yml is ci/node-ts plus a Windows and macOS rust job (fmt, clippy, cargo test) and the coverage compare job inline; build.yml releases via workflow_run after ci is green on main. Reason: Tauri app with a Rust shell; workflow-run auto-merge keys on the single ci workflow. (2026-11-07)
 - exception: deps.dependabot-policy - dependabot.yml is dependabot/multi-ecosystem (npm + cargo in /src-tauri + actions, one weekly PR). Reason: Tauri app with a Rust manifest. (2026-11-07)
 - exception: deps.dependabot-mechanism - stays on workflow-run although the repo is public (repo detect says native). Reason: native auto-merge needs a ruleset with required checks, which repo.no-protection and direct push to main rule out. (2026-12-25)
 

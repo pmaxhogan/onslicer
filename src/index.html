@@ -160,6 +160,11 @@
         font-size: 12.5px;
         line-height: 1.65;
       }
+      #note-close {
+        float: right;
+        margin-left: 12px;
+        padding: 0 6px;
+      }
       #note b {
         color: var(--text);
         font-weight: 600;
@@ -500,6 +505,30 @@
         color: var(--muted);
         line-height: 1.5;
       }
+      #tracked summary {
+        cursor: pointer;
+        font-size: 13px;
+      }
+      #tracked-list {
+        max-height: 260px;
+        overflow-y: auto;
+        margin-top: 8px;
+      }
+      #tracked-list .item {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 4px 0;
+        font-size: 13px;
+      }
+      #tracked-list .item span {
+        flex: 1;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      #tracked-list .gone span {
+        color: #e74c3c;
+      }
       #settings .hint a {
         color: var(--accent);
       }
@@ -586,12 +615,13 @@
 
     <div id="note">
       <div class="inner">
+        <button id="note-close" title="Hide this for good" aria-label="Hide">&#x2715;</button>
         <b>When to refresh:</b>
-        <b>Edited a part's geometry?</b> Nothing &mdash; Print always exports live from Onshape.
-        &middot; <b>Created or edited a document?</b> &#x27F3; Refresh up top - changed docs then
-        refetch their tabs when opened. &middot; <b>Still missing a part or tab?</b> &#x27F3; inside
-        that document's dialog. &middot; <b>Deleted a document?</b> Shift+click &#x27F3; Refresh for
-        a full re-list.
+        <b>Edited a part's geometry?</b> Nothing - Print always exports live from Onshape. &middot;
+        <b>Created or edited a document?</b> &#x27F3; Refresh up top - changed docs then refetch
+        their tabs when opened. &middot; <b>Still missing a part or tab?</b> &#x27F3; inside that
+        document's dialog. &middot; <b>Deleted a document?</b> Shift+click &#x27F3; Refresh for a
+        full re-list.
       </div>
     </div>
 
@@ -705,6 +735,18 @@
         </label>
         <div id="slicer-path" class="hint path"></div>
         <div id="slicer-error" class="error" hidden></div>
+
+        <h3>Tracked exports</h3>
+        <div class="hint">
+          Every file you saved or printed is watched for changes in Onshape, and with Auto-save on,
+          kept up to date. Removing one here keeps its file.
+        </div>
+        <div><button id="open-exports">Open export folder</button></div>
+        <details id="tracked">
+          <summary id="tracked-summary"></summary>
+          <div id="tracked-list"></div>
+        </details>
+        <div id="tracked-error" class="error" hidden></div>
       </div>
     </dialog>
 

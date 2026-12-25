@@ -108,6 +108,29 @@ pub async fn resave_export(app: AppHandle, key: String) -> Result<SaveResult, St
 }
 
 #[tauri::command]
+pub async fn list_tracked(app: AppHandle) -> Result<Vec<Tracked>, String> {
+    data::list_tracked(&app).await
+}
+
+/// Stop following an export; its file stays.
+#[tauri::command]
+pub async fn untrack_export(app: AppHandle, key: String) -> Result<(), String> {
+    data::untrack(&app, &key).await
+}
+
+/// Shows the folder with the exported files in Explorer or Finder.
+#[tauri::command]
+pub async fn open_exports(app: AppHandle) -> Result<(), String> {
+    let dir = data::exports_dir(&app)?;
+    let program = if cfg!(windows) { "explorer" } else { "open" };
+    std::process::Command::new(program)
+        .arg(&dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("cannot open {}: {e}", dir.display()))
+}
+
+#[tauri::command]
 pub fn get_auto_save(app: AppHandle) -> Result<bool, String> {
     Ok(settings::store(&app)?
         .get(settings::AUTO_SAVE)

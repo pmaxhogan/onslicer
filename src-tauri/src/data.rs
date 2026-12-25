@@ -105,6 +105,32 @@ async fn body_bytes(res: Response) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("download failed: {}", error_chain(&e)))
 }
 
+/// What `bytes` are if they are clearly not an STL file. Anything doubtful
+/// passes: refusing a good file is worse.
+fn not_an_stl(bytes: &[u8]) -> Option<&'static str> {
+    let triangles = bytes
+        .get(80..84)
+        .map(|n| u32::from_le_bytes([n[0], n[1], n[2], n[3]]) as usize);
+    if triangles.is_some_and(|n| bytes.len() == 84 + 50 * n) {
+        return None;
+    }
+    match bytes.trim_ascii_start().first() {
+        None => Some("an empty file"),
+        Some(b'<') => Some("a web page"),
+        Some(b'{') => Some("a message"),
+        Some(_) => None,
+    }
+}
+
+/// The body of an STL download, which goes over the last good export.
+async fn stl_bytes(res: Response) -> Result<Vec<u8>, String> {
+    let bytes = body_bytes(res).await?;
+    match not_an_stl(&bytes) {
+        None => Ok(bytes),
+        Some(what) => Err(format!("Onshape sent {what} instead of an STL file")),
+    }
+}
+
 async fn body_json<T: DeserializeOwned>(what: &str, res: Response) -> Result<T, String> {
     let bytes = body_bytes(res).await?;
     serde_json::from_slice(&bytes).map_err(|e| format!("{what}: unexpected response: {e}"))
@@ -682,7 +708,7 @@ async fn get_stl(app: &AppHandle, url: Url) -> Result<Vec<u8>, String> {
     if !res.status().is_success() {
         return Err(http_error("STL export", res).await);
     }
-    body_bytes(res).await
+    stl_bytes(res).await
 }
 
 /// The part an assembly instance shows, in its configuration and in its own
@@ -866,7 +892,7 @@ async fn export_assembly(
     if !res.status().is_success() {
         return Err(http_error("assembly download", res).await);
     }
-    let mut bytes = body_bytes(res).await?;
+    let mut bytes = stl_bytes(res).await?;
     stl_to_mm(&mut bytes)?;
     Ok(bytes)
 }
@@ -977,6 +1003,45 @@ pub async fn resave(app: &AppHandle, key: &str) -> Result<SaveResult, String> {
     }
 }
 
+/// Every tracked export, the ones that are gone first, then by name. Reads
+/// only the caches.
+pub async fn list_tracked(app: &AppHandle) -> Result<Vec<Tracked>, String> {
+    let records = read_records(&records_path(app)?).await?;
+    let docs: Option<DocsCache> = read_json(&data_path(app, "cache/docs.json")?).await;
+    let docs = docs.map(|d| d.items);
+    let mut out = Vec::with_capacity(records.items.len());
+    for (key, rec) in &records.items {
+        let tabs = raw_elements(app, &rec.doc_id).await?;
+        let parts = peek_parts(app, &rec.doc_id, &rec.element_id).await?;
+        out.push(tracked(
+            key,
+            rec,
+            docs.as_deref(),
+            tabs.as_ref().map(|t| t.items.as_slice()),
+            parts.as_ref().map(|p| p.items.as_slice()),
+        ));
+    }
+    out.sort_by(|a, b| b.gone.cmp(&a.gone).then_with(|| a.name.cmp(&b.name)));
+    Ok(out)
+}
+
+/// Stops following an export. Its file stays where it is.
+pub async fn untrack(app: &AppHandle, key: &str) -> Result<(), String> {
+    update_records(app, |r| {
+        r.items.remove(key);
+    })
+    .await?;
+    save_failures().succeeded(key);
+    Ok(())
+}
+
+/// The folder exports are written to, created if need be.
+pub fn exports_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = data_path(app, "exports")?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
 /// Lets re-saves of several parts of one tab share a single part list fetch.
 static PART_LIST_LOCK: LazyLock<AsyncMutex<()>> = LazyLock::new(|| AsyncMutex::new(()));
 
@@ -988,9 +1053,7 @@ async fn resave_record(
     if let Some(left) = onshape(app).paused() {
         return Err(format!("Onshape asked for a pause ({} s left)", left.as_secs()).into());
     }
-    let part_id = key
-        .strip_prefix(&format!("{}/{}/", rec.doc_id, rec.element_id))
-        .filter(|p| !p.is_empty());
+    let part_id = key_part(key, rec);
     let doc = get_docs(app, Refresh::None)
         .await?
         .data
@@ -1123,6 +1186,19 @@ mod tests {
         assert_eq!(keys(&read_records(&path).await.unwrap()), ["a", "b"]);
         std::fs::write(&path, b"{\"items\": {\"a\"").unwrap();
         assert_eq!(keys(&read_records(&path).await.unwrap()), ["a", "b"]);
+    }
+
+    #[test]
+    fn web_pages_and_empty_bodies_are_not_stl_files() {
+        assert_eq!(not_an_stl(b""), Some("an empty file"));
+        assert_eq!(not_an_stl(b"\n <!DOCTYPE html>"), Some("a web page"));
+        assert_eq!(not_an_stl(b"{\"message\":\"x\"}"), Some("a message"));
+        assert_eq!(not_an_stl(b"solid part\nendsolid"), None);
+        // Whatever the free-form header of a binary file starts with.
+        let mut binary = vec![b'<'; 80];
+        binary.extend(1u32.to_le_bytes());
+        binary.extend([0; 50]);
+        assert_eq!(not_an_stl(&binary), None);
     }
 
     #[tokio::test]

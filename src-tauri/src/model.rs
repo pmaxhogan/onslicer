@@ -274,6 +274,21 @@ pub struct ExportCheck {
     pub docs: Option<DocsResult>,
 }
 
+/// invoke("list_tracked"): one export auto-save and the change check follow,
+/// named from the cached lists.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Tracked {
+    /// As in `ExportCheck::stale`.
+    pub key: String,
+    /// "document / tab / part", as much of it as is still known.
+    pub name: String,
+    /// Not in Onshape any more as far as the cached lists tell, so it no
+    /// longer updates.
+    pub gone: bool,
+    pub exported_at: String,
+}
+
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct CallStats {
@@ -459,6 +474,47 @@ fn ends_with_ci(s: &str, suffix: &str) -> bool {
 /// same string for the Save buttons.
 pub fn export_key(doc_id: &str, element_id: &str, part_id: Option<&str>) -> String {
     format!("{doc_id}/{element_id}/{}", part_id.unwrap_or(""))
+}
+
+/// The part (or assembly instance) id in an `export_key`, None for a whole tab.
+pub fn key_part<'a>(key: &'a str, rec: &ExportRecord) -> Option<&'a str> {
+    key.strip_prefix(&format!("{}/{}/", rec.doc_id, rec.element_id))
+        .filter(|p| !p.is_empty())
+}
+
+/// How to list the export `key`. `docs`, `tabs` and `parts` are the cached
+/// lists it is looked up in; None (not cached) says nothing about it being gone.
+pub fn tracked(
+    key: &str,
+    rec: &ExportRecord,
+    docs: Option<&[Doc]>,
+    tabs: Option<&[Element]>,
+    parts: Option<&[Part]>,
+) -> Tracked {
+    let entry = |name: String, gone: bool| Tracked {
+        key: key.to_string(),
+        name,
+        gone,
+        exported_at: rec.exported_at.clone(),
+    };
+    let Some(doc) = docs.and_then(|d| d.iter().find(|d| d.id == rec.doc_id)) else {
+        return entry("a document not in the list".into(), docs.is_some());
+    };
+    let Some(tab) = tabs.and_then(|t| t.iter().find(|e| e.id == rec.element_id)) else {
+        return entry(
+            format!("{} / a tab no longer in it", doc.name),
+            tabs.is_some(),
+        );
+    };
+    let tab_name = format!("{} / {}", doc.name, tab.name);
+    let Some(id) = key_part(key, rec) else {
+        return entry(tab_name, false);
+    };
+    match parts.map(|p| p.iter().find(|p| p.part_id == id)) {
+        Some(Some(p)) => entry(format!("{tab_name} / {}", p.name), false),
+        Some(None) => entry(format!("{tab_name} / a part no longer in it"), true),
+        None => entry(format!("{tab_name} / one part"), false),
+    }
 }
 
 /// What an export record compares: the tab's microversion, followed for an
@@ -1388,6 +1444,33 @@ mod tests {
     fn export_key_leaves_the_part_empty_for_a_whole_tab() {
         assert_eq!(export_key("d", "e", None), "d/e/");
         assert_eq!(export_key("d", "e", Some("JHD")), "d/e/JHD");
+    }
+
+    #[test]
+    fn tracked_exports_are_named_and_flagged_from_the_cached_lists() {
+        let docs: Vec<Doc> = serde_json::from_str(r#"[{"id":"d","name":"Doc"}]"#).unwrap();
+        let mut tab = el("PARTSTUDIO", None, "Tab");
+        tab.id = "e".into();
+        let tabs = [tab];
+        let parts: Vec<Part> = serde_json::from_str(r#"[{"partId":"P","name":"Arm"}]"#).unwrap();
+        let rec = record("e", Some("1"));
+        let get = |key: &str, tabs: Option<&[Element]>, parts: Option<&[Part]>| {
+            let t = tracked(key, &rec, Some(&docs), tabs, parts);
+            (t.name, t.gone)
+        };
+        let parts = Some(&parts[..]);
+        let tabs = Some(&tabs[..]);
+        assert_eq!(get("d/e/", tabs, None), ("Doc / Tab".into(), false));
+        assert_eq!(get("d/e/P", tabs, parts), ("Doc / Tab / Arm".into(), false));
+        assert!(get("d/e/Q", tabs, parts).1, "the part is gone");
+        assert!(
+            !get("d/e/Q", tabs, None).1,
+            "an unknown list proves nothing"
+        );
+        assert!(get("d/e/P", Some(&[]), None).1, "the tab is gone");
+        assert!(!get("d/e/P", None, None).1);
+        assert!(tracked("d/e/", &rec, Some(&[]), None, None).gone);
+        assert!(!tracked("d/e/", &rec, None, None, None).gone);
     }
 
     #[test]

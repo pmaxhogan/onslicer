@@ -111,6 +111,15 @@ export interface ExportCheck {
   docs?: DocsResult;
 }
 
+// invoke("list_tracked"): an export that change checks and auto-save follow.
+export interface Tracked {
+  key: string;
+  name: string;
+  // No longer in Onshape, so it does not update any more.
+  gone: boolean;
+  exportedAt: string;
+}
+
 // invoke("get_call_stats")
 export interface CallStats {
   session: number;
