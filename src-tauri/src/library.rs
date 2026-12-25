@@ -139,8 +139,7 @@ fn project_files(root: &Path) -> std::io::Result<Vec<PathBuf>> {
 }
 
 fn read_row(path: &Path, size: u64, modified_ms: u64) -> Row {
-    let read = link::read_data(path).and_then(|d| d.map(|d| link::parse(&d)).transpose());
-    let (project, error) = match read {
+    let (project, error) = match link::read(path) {
         Ok(project) => (project, None),
         Err(e) => (None, Some(e)),
     };

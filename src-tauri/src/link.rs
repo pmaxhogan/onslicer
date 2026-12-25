@@ -16,8 +16,10 @@ use crate::source::Source;
 pub const SCHEMA: &str = "onslicer.link/1";
 pub const LINK_ENTRY: &str = "Auxiliaries/Onshape/link.json";
 const SCHEMA_NAME: &str = "onslicer.link/";
+const PARTS_ENTRY: &str = "Metadata/model_settings.config";
 const MAX_LINK_DATA: u64 = 32 << 20;
 const MAX_THUMB: u64 = 8 << 20;
+const MAX_PARTS: u64 = 64 << 20;
 
 /// What the library needs to know about a project.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -118,6 +120,8 @@ pub fn put_open(links: &mut Vec<Link>, open: &InOpen) -> BTreeSet<String> {
             let is_saved = |l: &Link| saved.iter().any(|s| s.id == l.id && s.sig == l.sig);
             *links = all.iter().filter_map(parse_link).collect();
             for link in links.iter_mut() {
+                // Also with a no and nothing else: the slicer goes by names and
+                // does not know of the no, so it could change that very part.
                 link.no_part |= without_part.contains(&link.id);
             }
             let new = links.iter().filter(|l| !is_saved(l));
@@ -229,6 +233,76 @@ pub fn read_data(file: &Path) -> Result<Option<Value>, String> {
         .map_err(|_| "its Onshape links are not readable".into())
 }
 
+/// What the library needs of a project file; None for one without links.
+pub fn read(file: &Path) -> Result<Option<LinkedProject>, String> {
+    let Some(data) = read_data(file)? else {
+        return Ok(None);
+    };
+    let mut project = parse(&data)?;
+    if project.links.iter().any(|l| l.no_part) {
+        // Without that list a part too many is the safe answer: an update that
+        // is offered in vain says so, one that is not offered does not.
+        let parts = read_entry(file, PARTS_ENTRY, MAX_PARTS).ok().flatten();
+        let parts = parts.unwrap_or_default();
+        let parts = String::from_utf8_lossy(&parts);
+        for link in project.links.iter_mut().filter(|l| l.no_part) {
+            let raw = data["links"].as_array().into_iter().flatten();
+            let mut raw = raw.filter(|l| l["id"] == link.id.as_str());
+            let others = raw.next().map(|l| &l["bind"]["not_this"]);
+            link.no_part = !parts.is_empty() && !has_named(&parts, &link.mesh_file, others);
+        }
+    }
+    Ok(Some(project))
+}
+
+/// Whether a part has the name `mesh_file`, or that of a piece of it, and is
+/// none of `others`. A cut without a record leaves nothing else to go by. Only
+/// roughly the tool's own rule, which is asked before anything is done.
+fn has_named(parts: &str, mesh_file: &str, others: Option<&Value>) -> bool {
+    let name = mesh_file.to_lowercase();
+    let others: Vec<_> = others
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .collect();
+    let is_other = |guid: &str| {
+        let mut others = others.iter().filter_map(|g| g.as_str());
+        others.any(|g| g.eq_ignore_ascii_case(guid))
+    };
+    let values = |text: &str, key: &str| -> Vec<String> {
+        let key = format!(" {key}=\"");
+        text.split(&key)
+            .skip(1)
+            .filter_map(|t| Some(unescape(t.split_once('"')?.0)))
+            .collect()
+    };
+    parts.split("<part ").skip(1).any(|part| {
+        let part = part.split("</part>").next().unwrap_or_default();
+        let head = part.split('>').next().unwrap_or_default();
+        let named = values(part, "value").iter().any(|value| {
+            let file = value.rsplit(['/', '\\']).next().unwrap_or_default();
+            file.to_lowercase().starts_with(&name)
+        });
+        named
+            && !values(&format!(" {head}"), "uuid")
+                .iter()
+                .any(|g| is_other(g))
+    })
+}
+
+fn unescape(text: &str) -> String {
+    [
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&apos;", "'"),
+        ("&#39;", "'"),
+        ("&amp;", "&"),
+    ]
+    .iter()
+    .fold(text.to_string(), |text, (from, to)| text.replace(from, to))
+}
+
 /// The picture of the first plate, which the slicer writes when it saves.
 pub fn read_thumb(file: &Path) -> Result<Option<Vec<u8>>, String> {
     read_entry(file, "Metadata/plate_1.png", MAX_THUMB)
@@ -286,6 +360,57 @@ pub mod tests {
 
     fn source() -> Source {
         crate::pinned::tests::sources("e1", &["JHD"]).remove(0)
+    }
+
+    /// The pieces of a cut without a record are known by their names only.
+    #[test]
+    fn a_no_beside_pieces_that_only_have_names_leaves_a_link_with_parts() {
+        let dir = TempDir::new();
+        let file = dir.0.join("a.3mf");
+        let part = |guid: &str, name: &str| {
+            format!(
+                r#"<object id="1"><metadata key="name" value="x"/><part id="1" uuid="{guid}">
+                <metadata key="name" value="{name}"/></part></object>"#
+            )
+        };
+        for (parts, no_part) in [
+            (part("G1", "JHD &amp; 2.stl"), true),
+            (part("g1", "JHD &amp; 2.stl") + &part("g2", "lid.stl"), true),
+            (
+                part("g1", "JHD &amp; 2.stl") + &part("g2", "JHD &amp; 2.stl"),
+                false,
+            ),
+            (
+                part("g1", "JHD &amp; 2.stl") + &part("g2", "jhd &amp; 2.stl_A"),
+                false,
+            ),
+            (
+                part("g1", "JHD &amp; 2.stl") + &part("", "JHD &amp; 2.stl_3"),
+                false,
+            ),
+        ] {
+            let mut link = link_json("l_1", &source(), "e:t1", "abc");
+            link["mesh_file"] = "JHD & 2.stl".into();
+            link["bind"] = json!({ "guids": [], "pieces": [], "not_this": ["g1"] });
+            let data = json!({ "schema": SCHEMA, "project_id": "p_1", "links": [link] });
+            let data = data.to_string();
+            let entries = [
+                (LINK_ENTRY, data.as_bytes()),
+                (PARTS_ENTRY, parts.as_bytes()),
+            ];
+            write_zip(&file, &entries);
+            let read = read(&file).unwrap().unwrap();
+            assert_eq!(read.links[0].no_part, no_part, "{parts}");
+
+            // Not in an open project, whatever it says.
+            for without in [BTreeSet::new(), BTreeSet::from(["l_1".to_string()])] {
+                let mut links = read.links.clone();
+                let raw: Value = serde_json::from_str(&data).unwrap();
+                let told = raw["links"].as_array().unwrap().clone();
+                put_open(&mut links, &InOpen::Told(told, without.clone()));
+                assert!(links[0].no_part);
+            }
+        }
     }
 
     #[test]

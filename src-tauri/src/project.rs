@@ -1167,7 +1167,7 @@ pub mod tests {
     use super::*;
     use crate::files::tests::TempDir;
     use crate::link::tests::write_zip;
-    use crate::link::{parse, read_data, LinkedProject, LINK_ENTRY};
+    use crate::link::{read_data, LinkedProject, LINK_ENTRY};
     use crate::pinned::tests::{sources, state, Fake};
     use crate::source::InAssembly;
 
@@ -1287,7 +1287,7 @@ pub mod tests {
     }
 
     fn linked(project: &Path) -> LinkedProject {
-        parse(&read_data(project).unwrap().unwrap()).unwrap()
+        link::read(project).unwrap().unwrap()
     }
 
     fn listing(dir: &Path) -> Vec<String> {
@@ -2030,6 +2030,24 @@ pub mod tests {
     }
 
     /// After an undo the open project has an older mesh than its folder.
+    #[test]
+    fn only_our_own_header_names_a_revision() {
+        let mesh = |header: &str| format!("{header:<80}rest").into_bytes();
+        let ours = mesh("onslicer/1 l=l_a s=0123456789abcdef h=00");
+        assert_eq!(revision_of(&ours, "l_a"), Some("0123456789abcdef"));
+        assert_eq!(revision_of(&ours, "l_b"), None);
+        assert_eq!(revision_of(&ours[..60], "l_a"), None);
+        for other in [
+            "",
+            "solid part",
+            "onslicer/1 l=l_a s=",
+            "onslicer/1 l=l_a s=0123 h=00",
+            "onslicer/1 l=l_a s=../../../../abcd h=00",
+        ] {
+            assert_eq!(revision_of(&mesh(other), "l_a"), None, "{other}");
+        }
+    }
+
     #[tokio::test]
     async fn a_mesh_is_kept_under_its_own_revision() {
         let dir = TempDir::new();
@@ -3044,6 +3062,71 @@ pub mod tests {
                 "{name}: {asked:?}"
             );
         }
+    }
+
+    /// A cut that can be read in several ways, and a part that only has the name
+    /// of the same link: a no is kept although the cut stays as it is.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_keeps_a_no_beside_a_cut_that_is_left() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap());
+        let dir = TempDir::new();
+        let (project, other) = (dir.0.join("p.3mf"), dir.0.join("other.stl"));
+        linked_sample(&sample.join("readings.3mf"), &project);
+        std::fs::copy(sample.join("same-name/longer/part.stl"), &other).unwrap();
+        let add = ["--add".into(), OsString::from(&other)];
+        let args = ["update".into(), OsString::from(&project)];
+        let (code, said) = tool
+            .run(args.into_iter().chain(add).collect())
+            .await
+            .unwrap();
+        assert!([0, 6].contains(&code), "{said}");
+        rewrite(&project, "Metadata/model_settings.config", |text| {
+            text.replace("other.stl", "part.stl")
+        });
+        // The link has known a part before.
+        rewrite(&project, LINK_ENTRY, |text| {
+            let mut data: Value = serde_json::from_str(&text).unwrap();
+            data["links"][0]["bind"] = json!({ "object_names": [], "pieces": [],
+                "guids": ["11111111-2222-4333-8444-555555555555"] });
+            data.to_string()
+        });
+        let link = linked(&project).links[0].id.clone();
+        let mesh = sample.join("readings/longer/part.stl");
+        let new = [new_mesh(&dir.0.join("cache"), &link, &mesh).await];
+        let ask = async |answers: Answers| update(&tool, &project, &new, &answers).await.unwrap();
+        let before = widths(&tool, &project).await;
+        let asked = ask(Answers::default()).await;
+        let Outcome::Unsure { parts } = &asked.outcome else {
+            panic!("{asked:?}");
+        };
+        let named = &parts[0].same_name;
+        assert_eq!((parts[0].unclear, named.len()), (true, 1), "{asked:?}");
+        let no = Told {
+            link,
+            id: named[0].id.clone(),
+            same: false,
+        };
+        let done = ask(Answers {
+            same_name: vec![no],
+            when_unsure: Some("skip".into()),
+            project_state: asked.project_state.clone(),
+            ..Answers::default()
+        })
+        .await;
+        assert!(matches!(done.outcome, Outcome::Done { .. }), "{done:?}");
+        assert_eq!((done.updated, done.skipped), (0, 1));
+        assert_eq!(widths(&tool, &project).await, before);
+        let asked = ask(Answers::default()).await;
+        let Outcome::Unsure { parts } = &asked.outcome else {
+            panic!("{asked:?}");
+        };
+        assert!(
+            parts[0].unclear && parts[0].same_name.is_empty(),
+            "{asked:?}"
+        );
+        assert!(!linked(&project).links[0].no_part);
     }
 
     /// On `piece-left` of `ONSLICER_SAMPLE`: nothing says which body the parts
