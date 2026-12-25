@@ -299,6 +299,12 @@ try {
 } finally {
   const failed = record.filter((r) => !r.ok).length;
   console.log(`\n${record.length - failed} ok, ${failed} failed. Record: ${recordFile}`);
+  // The engine keeps the sign-in of this folder apart from the installed app's.
+  const none = { username: "", password: "", session: "", accessKey: "", secretKey: "" };
+  await call("save_auth_settings", { input: { mode: "session", ...none } }).then(
+    () => console.log("The sign-in of this run was deleted."),
+    (e) => console.log(`The sign-in of this run is still in the credential store: ${e.message}`),
+  );
   keyboard.close();
   engine.removeAllListeners("exit");
   engine.stdin.end();

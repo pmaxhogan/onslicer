@@ -3,7 +3,7 @@
 // call to Onshape. Start it wherever the engine is started; it takes the same
 // arguments, token and stdin, and prints the same line:
 //
-//   ONSLICER_ENGINE=<engine> ONSLICER_CLI=<onslicer-cli> scripts/stand-in-engine.mjs serve --port 0
+//   ONSLICER_REAL_ENGINE=<engine> ONSLICER_CLI=<onslicer-cli> scripts/stand-in-engine.mjs serve --port 0
 //
 // The document "sample box" has one tab, "parts", with the parts "lid" and
 // "pin". Everything is kept in ONSLICER_STAND_IN (default: a folder
@@ -180,7 +180,7 @@ seed();
 // ---------- the engine, and what it would ask Onshape for ----------
 
 const engine = spawn(
-  process.env.ONSLICER_ENGINE ?? join(root, "src-tauri/target/debug/onslicer"),
+  process.env.ONSLICER_REAL_ENGINE ?? join(root, "src-tauri/target/debug/onslicer"),
   ["serve", "--port", "0", "--data-dir", data],
   { stdio: ["pipe", "pipe", "inherit"] },
 );
