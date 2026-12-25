@@ -38,6 +38,8 @@ pub const SMALL_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A 429 that asks for at most this is waited out once, in the request.
 const SHORT_WAIT: Duration = Duration::from_secs(10);
+/// Worth a line in the log. 500 was seen at the start.
+const FEW_LEFT: u32 = 100;
 /// How long background work pauses after a 429 without a Retry-After.
 const DEFAULT_PAUSE: Duration = Duration::from_secs(60);
 /// The longest such pause, and the one after a 402 (allocation used up).
@@ -69,6 +71,12 @@ pub fn api_url(path: &str) -> Result<Url, String> {
 fn retry_after(headers: &HeaderMap) -> Option<Duration> {
     let secs = headers.get(RETRY_AFTER)?.to_str().ok()?.trim().parse();
     secs.ok().map(Duration::from_secs)
+}
+
+/// Requests left before Onshape answers 429.
+fn remaining(headers: &HeaderMap) -> Option<u32> {
+    let left = headers.get("x-rate-limit-remaining")?.to_str().ok()?;
+    left.trim().parse().ok()
 }
 
 /// "45 s", "12 min", rounded up.
@@ -275,6 +283,9 @@ impl Onshape {
                 .await
                 .map_err(|e| format!("request failed: {}", error_chain(&e)))?;
             let status = res.status();
+            if let Some(left) = remaining(res.headers()).filter(|l| onshape && *l < FEW_LEFT) {
+                eprintln!("Onshape takes {left} more requests for now");
+            }
             if let Some(action) = waf::action(&res) {
                 if !onshape {
                     return Err(format!("{url} wants a browser security check ({action})"));

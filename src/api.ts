@@ -7,6 +7,7 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { embeddedToken, httpEngine, watchPending } from "./engine";
 import type {
+  Answers,
   AuthInput,
   AuthSettings,
   CallStats,
@@ -120,9 +121,10 @@ export const listProjects = () => invoke<LibraryView>("list_projects");
 export const checkProjects = (docs: Doc[] | null, background: boolean) =>
   invoke<ProjectCheck>("check_projects", { docs, background });
 
-// Puts what was fetched into a closed project; `whenMoved` answers "moved".
-export const updateProject = (path: string, whenMoved: "stay" | "follow" | null) =>
-  invoke<ProjectUpdate>("update_project", { path, whenMoved });
+// Puts what was fetched into a closed project; `answers` has
+// those to the questions it asked before.
+export const updateProject = (path: string, answers: Answers) =>
+  invoke<ProjectUpdate>("update_project", { path, answers });
 
 // The same for the project open in the host. Its answer goes to finishStaged.
 export const stageUpdate = (path: string) => invoke<ReloadLinked>("stage_update", { path });

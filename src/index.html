@@ -313,11 +313,11 @@
         font-size: 13px;
         white-space: pre-line;
       }
-      #moved-parts dt {
+      #question-parts dt {
         margin-top: 8px;
         font-weight: 600;
       }
-      #moved-parts dd {
+      #question-parts dd {
         margin: 2px 0 0;
         color: var(--muted);
         font-size: 13px;
@@ -983,19 +983,17 @@
       </form>
     </dialog>
 
-    <dialog id="moved" class="form">
+    <dialog id="question" class="form">
       <div class="dlg-head">
-        <h2 id="moved-title"></h2>
-        <button id="moved-close" aria-label="Close">&#x2715;</button>
+        <h2 id="question-title"></h2>
+        <button id="question-close" aria-label="Close">&#x2715;</button>
       </div>
       <div class="dlg-body">
-        <div>
-          The whole part was moved inside its Onshape tab. Should it move on the plate as well?
-        </div>
-        <div id="moved-parts"></div>
+        <div id="question-text"></div>
+        <div id="question-parts"></div>
         <div class="send-actions">
-          <button id="moved-stay" class="primary">Keep its place</button>
-          <button id="moved-follow">Move it along</button>
+          <button id="question-0" class="primary"></button>
+          <button id="question-1"></button>
         </div>
       </div>
     </dialog>
@@ -1010,14 +1008,43 @@
         <label
           >Sign in with
           <select id="set-mode">
-            <option value="apiKey">API keys</option>
             <option value="password">Email + password</option>
             <option value="session">Browser session</option>
+            <option value="apiKey">API keys (limited number of calls)</option>
           </select>
         </label>
+        <div class="mode-fields" data-mode="password">
+          <div class="hint">
+            Not for accounts with two-factor or company sign-in: use the browser session for those.
+          </div>
+          <label
+            >Email
+            <input id="set-username" type="email" autocomplete="off" spellcheck="false" />
+          </label>
+          <label
+            >Password
+            <input id="set-password" type="password" autocomplete="off" placeholder="password" />
+          </label>
+        </div>
+        <div class="mode-fields" data-mode="session">
+          <div class="hint">
+            Paste the Cookie header of a request to cad.onshape.com from your browser's developer
+            tools while signed in.
+          </div>
+          <label
+            >Session cookie
+            <textarea
+              id="set-session"
+              rows="3"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="cookie"
+            ></textarea>
+          </label>
+        </div>
         <div class="mode-fields" data-mode="apiKey">
           <div class="hint">
-            Create an API key in the
+            Only for accounts that cannot sign in the other ways. Create an API key in the
             <a href="https://cad.onshape.com/appstore/dev-portal" target="_blank" rel="noreferrer"
               >Onshape developer portal</a
             >.
@@ -1050,32 +1077,6 @@
               >cad.onshape.com/user/developer</a
             >.
           </div>
-        </div>
-        <div class="mode-fields" data-mode="password">
-          <label
-            >Email
-            <input id="set-username" type="email" autocomplete="off" spellcheck="false" />
-          </label>
-          <label
-            >Password
-            <input id="set-password" type="password" autocomplete="off" placeholder="password" />
-          </label>
-        </div>
-        <div class="mode-fields" data-mode="session">
-          <div class="hint">
-            Paste the Cookie header of a request to cad.onshape.com from your browser's developer
-            tools while signed in.
-          </div>
-          <label
-            >Session cookie
-            <textarea
-              id="set-session"
-              rows="3"
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="cookie"
-            ></textarea>
-          </label>
         </div>
         <div class="hint">
           Secrets are stored in the Windows Credential Manager or the macOS Keychain and only ever

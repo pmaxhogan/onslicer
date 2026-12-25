@@ -95,7 +95,7 @@ pub async fn call(app: &AppHandle, command: &str, args: Value) -> Result<Answer,
             done(commands::check_projects(h, a.get("docs")?, a.get("background")?).await)
         }
         "update_project" => {
-            done(commands::update_project(h, a.get("path")?, a.get("whenMoved")?).await)
+            done(commands::update_project(h, a.get("path")?, a.get("answers")?).await)
         }
         "stage_update" => done(commands::stage_update(h, a.get("path")?).await),
         "finish_staged" => {

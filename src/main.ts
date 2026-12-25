@@ -15,8 +15,9 @@ import {
   usesDocument,
 } from "./projects";
 import { KeyedPool } from "./pool";
-import { appliedText, Taken, updatedText, updateKeys } from "./updates";
+import { appliedText, Taken, updatedText, updateKeys, question, type Question } from "./updates";
 import type {
+  Answers,
   AddParts,
   AuthMode,
   AuthSettings,
@@ -31,7 +32,6 @@ import type {
   Pick,
   Picks,
   LibraryView,
-  Outcome,
   ProjectSettings,
   ProjectTool,
   ProjectView,
@@ -181,7 +181,7 @@ async function openLink(text: string): Promise<void> {
 
 // Opens the send screen for a pick, or as much of the way as Onshape tells.
 async function openPick(pick: Pick): Promise<void> {
-  for (const id of ["#send", "#settings", "#moved"]) $<HTMLDialogElement>(id).close();
+  for (const id of ["#send", "#settings", "#question"]) $<HTMLDialogElement>(id).close();
   try {
     const doc = await api.findDoc(pick.documentId);
     if (doc.workspaceId !== pick.workspaceId)
@@ -689,25 +689,22 @@ async function updateClosed(): Promise<void> {
     const keys = updateKeys([p]);
     if (openInHost(p.path) || !keys.some((k) => !triedUpdates.has(k))) continue;
     keys.forEach((k) => triedUpdates.add(k));
-    await updateProject(p, null, true).catch((e) => toast(`${p.name}: ${errMsg(e)}`, true, 8000));
+    await updateProject(p, {}, true).catch((e) => toast(`${p.name}: ${errMsg(e)}`, true, 8000));
   }
 }
 
 // `quiet`: nobody asked, so no question either; the update stays available.
-async function updateProject(
-  p: ProjectView,
-  whenMoved: "stay" | "follow" | null = null,
-  quiet = false,
-): Promise<void> {
+async function updateProject(p: ProjectView, answers: Answers = {}, quiet = false): Promise<void> {
   if (updating.has(p.path)) return;
   updating.add(p.path);
   renderView();
   try {
     if (openInHost(p.path)) return await updateOpen(p);
-    const done = await api.updateProject(p.path, whenMoved);
-    if (done.outcome.kind === "moved") {
-      if (!quiet) askMoved(p, done.outcome.parts);
-      else toast(`${p.name}: a part was moved in Onshape. Update it to decide.`, false, 8000);
+    const done = await api.updateProject(p.path, answers);
+    const asked = question(done.outcome);
+    if (asked) {
+      if (!quiet) askQuestion(p, asked, answers);
+      else toast(`${p.name}: an update needs a decision. Click Update there.`, false, 8000);
       return;
     }
     const { text, bad } = updatedText(done, p.name);
@@ -733,25 +730,26 @@ async function updateOpen(p: ProjectView): Promise<void> {
   toast(text, bad, 8000);
 }
 
-type MovedParts = Extract<Outcome, { kind: "moved" }>["parts"];
-
-function askMoved(p: ProjectView, parts: MovedParts): void {
-  const dlg = $<HTMLDialogElement>("#moved");
-  $("#moved-title").textContent = `Update ${p.name}`;
-  $("#moved-parts").innerHTML = `<dl>${parts
+function askQuestion(p: ProjectView, asked: Question, answers: Answers): void {
+  const dlg = $<HTMLDialogElement>("#question");
+  $("#question-title").textContent = `Update ${p.name}`;
+  $("#question-text").textContent = asked.text;
+  $("#question-parts").innerHTML = `<dl>${asked.parts
     .map(
-      (m) => `<dt>${esc(m.meshFile.replace(/\.stl$/i, ""))}</dt>
-        <dd>Keep: ${esc(m.stay)}</dd><dd>Move: ${esc(m.follow)}</dd>`,
+      (part) => `<dt>${esc(part.name)}</dt>${part.lines.map((l) => `<dd>${esc(l)}</dd>`).join("")}`,
     )
     .join("")}</dl>`;
-  const answer = (button: string, choice: "stay" | "follow") => {
-    $(button).onclick = () => {
+  asked.choices.forEach((choice, i) => {
+    const button = $(`#question-${i}`);
+    button.textContent = choice.label;
+    button.onclick = () => {
       dlg.close();
-      updateProject(p, choice).catch((e) => toast(errMsg(e), true, 8000));
+      // There can be a second question; the tool wants all answers together.
+      updateProject(p, { ...answers, ...choice.answers }).catch((e) =>
+        toast(errMsg(e), true, 8000),
+      );
     };
-  };
-  answer("#moved-stay", "stay");
-  answer("#moved-follow", "follow");
+  });
   dlg.showModal();
 }
 
@@ -1837,7 +1835,7 @@ async function checkForUpdate(): Promise<void> {
 // In the projects view: look for changed parts.
 $("#refresh").onclick = (e) =>
   void (view === "projects" ? refreshProjects() : loadDocs(e.shiftKey ? "full" : "normal"));
-$("#moved-close").onclick = () => $<HTMLDialogElement>("#moved").close();
+$("#question-close").onclick = () => $<HTMLDialogElement>("#question").close();
 $("#dlg-refresh").onclick = (e) => {
   if (currentDoc) void openDoc(currentDoc, e.shiftKey ? "full" : "normal");
 };

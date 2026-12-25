@@ -291,6 +291,16 @@ export type Outcome =
   | { kind: "done"; warnings: string[] }
   | { kind: "refused"; reasons: string[] }
   | { kind: "moved"; parts: { meshFile: string; cut: boolean; stay: string; follow: string }[] }
+  | {
+      // Cut parts that changed a lot. Sizes in mm; `stayed` 0 to 1.
+      kind: "unsure";
+      parts: {
+        meshFile: string;
+        sizeBefore: number[];
+        sizeAfter: number[];
+        stayed: number | null;
+      }[];
+    }
   | { kind: "open" }
   | { kind: "changed" }
   | { kind: "failed"; error: string };
@@ -334,8 +344,16 @@ export interface ProjectCheck {
 // invoke("update_project")
 export interface ProjectUpdate {
   updated: number;
+  // Left as they were, as the user answered.
+  skipped: number;
   outcome: Outcome;
   problems: string[];
+}
+
+// To the outcomes "moved" and "unsure".
+export interface Answers {
+  whenMoved?: "stay" | "follow";
+  whenUnsure?: "apply" | "skip";
 }
 
 export interface ProjectTool {

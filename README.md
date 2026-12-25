@@ -19,14 +19,14 @@ automatically) - no export -> save -> import dance.
    Privacy & Security > Open Anyway. After an update macOS asks again whether onslicer may read
    its saved sign-in.
 2. Open the settings (&#x2699;) and choose how to sign in to Onshape:
-   - **API keys**: create a key pair in the
-     [Onshape developer portal](https://cad.onshape.com/appstore/dev-portal) (read scopes are
-     enough) and paste the access key + secret.
-   - **Email + password**: onslicer signs in the way the Onshape website does and keeps the
+   - **Email + password** (default): onslicer signs in the way the Onshape website does and keeps the
      session; when it expires it signs in again by itself. Accounts with 2FA or SSO cannot use
      this mode.
    - **Browser session**: paste the `Cookie` header of any request to cad.onshape.com from your
      browser's DevTools (Network tab). Paste a fresh one when it expires.
+   - **API keys** (optional; limited calls a year, see 4): create a key pair in the
+     [Onshape developer portal](https://cad.onshape.com/appstore/dev-portal) (read scopes are
+     enough) and paste the access key + secret.
 
    Passwords, keys and sessions are stored in the Windows Credential Manager or the macOS
    Keychain and only ever sent to onshape.com.

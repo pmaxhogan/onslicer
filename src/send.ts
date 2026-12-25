@@ -60,6 +60,8 @@ export function problem(outcome: Outcome): string | null {
       return outcome.reasons.join("\n") || "The project tool refused.";
     case "moved":
       return `Moved in Onshape: ${outcome.parts.map((p) => p.meshFile).join(", ")}`;
+    case "unsure":
+      return `Changed a lot in Onshape: ${outcome.parts.map((p) => p.meshFile).join(", ")}`;
     case "failed":
       return outcome.error;
   }

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const TIMEOUT: Duration = Duration::from_secs(300);
@@ -117,6 +117,11 @@ pub enum Outcome {
     Moved {
         parts: Vec<Moved>,
     },
+    /// Cut parts that changed so much that nobody can say whether the cuts are
+    /// still in the right place. Asked again with `--when-unsure apply|skip`.
+    Unsure {
+        parts: Vec<Unsure>,
+    },
     /// Bambu Studio has the project open.
     Open,
     /// The file was saved by something else in the meantime.
@@ -136,6 +141,25 @@ pub struct Moved {
     pub follow: String,
 }
 
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Unsure {
+    pub mesh_file: String,
+    /// In mm, along x, y and z.
+    pub size_before: Vec<f64>,
+    pub size_after: Vec<f64>,
+    /// The share of the old surface that is still there, 0 to 1.
+    pub stayed: Option<f64>,
+}
+
+/// The user's answers to the questions, in the tool's words.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Answers {
+    pub when_moved: Option<String>,
+    pub when_unsure: Option<String>,
+}
+
 fn text(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_string()
 }
@@ -151,6 +175,12 @@ fn findings(json: &Value, levels: &[&str]) -> Vec<String> {
             None => text(&f["text"]),
         })
         .collect()
+}
+
+/// The links whose parts were left as they were because the user said so.
+pub fn skipped(json: &Value) -> Vec<String> {
+    let all = json["skipped"].as_array().into_iter().flatten();
+    all.map(|s| text(&s["link"])).collect()
 }
 
 pub fn outcome(code: i32, json: &Value) -> Outcome {
@@ -177,11 +207,29 @@ pub fn outcome(code: i32, json: &Value) -> Outcome {
                     follow: text(&m["follow"]),
                 })
                 .collect();
+            if !parts.is_empty() {
+                return Outcome::Moved { parts };
+            }
+            let sizes = |v: &Value| -> Vec<f64> {
+                let all = v.as_array().into_iter().flatten();
+                all.filter_map(Value::as_f64).collect()
+            };
+            let unsure = json["decision"]["unsure"].as_array();
+            let parts: Vec<_> = unsure
+                .into_iter()
+                .flatten()
+                .map(|u| Unsure {
+                    mesh_file: text(&u["mesh_file"]),
+                    size_before: sizes(&u["size_before"]),
+                    size_after: sizes(&u["size_after"]),
+                    stayed: u["stayed"].as_f64(),
+                })
+                .collect();
             if parts.is_empty() {
                 let error = "the project tool asks something this version does not know".into();
                 return Outcome::Failed { error };
             }
-            Outcome::Moved { parts }
+            Outcome::Unsure { parts }
         }
         5 => Outcome::Open,
         _ if json["code"] == "project-changed" => Outcome::Changed,
@@ -235,5 +283,16 @@ mod tests {
         };
         assert_eq!((parts[0].cut, parts[0].follow.as_str()), (true, "f"));
         assert!(matches!(outcome(4, &json!({})), Outcome::Failed { .. }));
+        let unsure = json!({ "mesh_file": "lid.stl", "size_before": [30, 20, 5.5],
+            "size_after": [30, 20, 9], "stayed": 0.4, "reasons": ["x"] });
+        let asked = outcome(
+            4,
+            &json!({ "decision": { "about": "unsure", "unsure": [unsure] } }),
+        );
+        let Outcome::Unsure { parts } = asked else {
+            panic!("{asked:?}")
+        };
+        assert_eq!(parts[0].size_before, [30.0, 20.0, 5.5]);
+        assert_eq!(parts[0].stayed, Some(0.4));
     }
 }

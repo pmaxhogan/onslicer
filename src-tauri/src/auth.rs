@@ -57,8 +57,9 @@ const LOGIN_URL: &str = "https://cad.onshape.com/api/users/session";
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum AuthMode {
-    #[default]
     ApiKey,
+    /// Renews itself and does not use up the plan's yearly API calls.
+    #[default]
     Password,
     Session,
 }
@@ -581,12 +582,12 @@ mod tests {
     }
 
     #[test]
-    fn stored_auth_defaults_to_api_key_mode() {
+    fn signing_in_with_the_account_is_the_default() {
         let s: StoredAuth = serde_json::from_value(json!({})).unwrap();
-        assert_eq!(s.mode, AuthMode::ApiKey);
-        let s: StoredAuth =
-            serde_json::from_value(json!({ "mode": "password", "username": "a@b" })).unwrap();
         assert_eq!(s.mode, AuthMode::Password);
+        let s: StoredAuth =
+            serde_json::from_value(json!({ "mode": "apiKey", "username": "a@b" })).unwrap();
+        assert_eq!(s.mode, AuthMode::ApiKey);
         assert_eq!(s.username, "a@b");
     }
 }

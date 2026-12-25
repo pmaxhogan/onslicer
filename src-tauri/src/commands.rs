@@ -21,7 +21,7 @@ use crate::receiver::{self, Pick};
 use crate::settings;
 use crate::slicers::{self, Slicers};
 use crate::source;
-use crate::tool::{Cli, Outcome};
+use crate::tool::{Answers, Cli, Outcome};
 use crate::updates;
 
 #[tauri::command]
@@ -289,17 +289,17 @@ pub struct ProjectUpdate {
     problems: Vec<String>,
 }
 
-/// Puts the fetched meshes into a closed project. `when_moved`: "stay" or
-/// "follow", the answer to the outcome "moved".
+/// Puts the fetched meshes into a closed project. `answers`: to the
+/// outcomes "moved" and "unsure".
 #[tauri::command]
 pub async fn update_project(
     app: AppHandle,
     path: PathBuf,
-    when_moved: Option<String>,
+    answers: Answers,
 ) -> Result<ProjectUpdate, String> {
     let tool = Cli::find()?;
     let (path, changes, problems) = ready(&app, &path).await?;
-    let updated = project::update(&tool, &path, &changes, when_moved.as_deref()).await?;
+    let updated = project::update(&tool, &path, &changes, &answers).await?;
     Ok(ProjectUpdate { updated, problems })
 }
 

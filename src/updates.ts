@@ -1,7 +1,7 @@
 // The pure half of bringing projects up to date: what is new, what the open
 // project already has, and what is said about a result.
 import type { ApplyResult } from "./host";
-import type { LinkView, ProjectUpdate, ProjectView } from "./types";
+import type { Answers, LinkView, Outcome, ProjectUpdate, ProjectView } from "./types";
 import { problem } from "./send";
 import { plural } from "./ui";
 
@@ -49,10 +49,61 @@ export class Taken {
   }
 }
 
+export interface Question {
+  text: string;
+  parts: { name: string; lines: string[] }[];
+  choices: { label: string; answers: Answers }[];
+}
+
+const partName = (file: string) => file.replace(/\.stl$/i, "");
+const size = (mm: number[]) => `${mm.map((x) => Number(x.toFixed(2))).join(" x ")} mm`;
+
+// What the user has to decide before the update can go on, if anything. The
+// first choice is the careful one.
+export function question(outcome: Outcome): Question | null {
+  if (outcome.kind === "moved") {
+    return {
+      text: "The whole part was moved inside its Onshape tab. Should it move on the plate as well?",
+      parts: outcome.parts.map((p) => ({
+        name: partName(p.meshFile),
+        lines: [`Keep: ${p.stay}`, `Move: ${p.follow}`],
+      })),
+      choices: [
+        { label: "Keep its place", answers: { whenMoved: "stay" } },
+        { label: "Move it along", answers: { whenMoved: "follow" } },
+      ],
+    };
+  }
+  if (outcome.kind === "unsure") {
+    const many = outcome.parts.length > 1;
+    return {
+      text:
+        "You cut this in the slicer, and it changed a lot in Onshape since. " +
+        "The cuts may end up in the wrong place.",
+      parts: outcome.parts.map((p) => ({
+        name: partName(p.meshFile),
+        lines: [
+          `Before: ${size(p.sizeBefore)}`,
+          `After: ${size(p.sizeAfter)}`,
+          ...(p.stayed === null
+            ? []
+            : [`${Math.round(p.stayed * 100)}% of the old surface is still there`]),
+        ],
+      })),
+      choices: [
+        { label: many ? "Skip these parts" : "Skip this part", answers: { whenUnsure: "skip" } },
+        { label: "Update anyway", answers: { whenUnsure: "apply" } },
+      ],
+    };
+  }
+  return null;
+}
+
 // What came of an update of a closed project; not for a question.
 export function updatedText(done: ProjectUpdate, name: string): { text: string; bad: boolean } {
   const why = problem(done.outcome);
   const lines = why ? [why] : [`${plural(done.updated, "part")} updated in ${name}`];
+  if (!why && done.skipped) lines[0] += `, ${done.skipped} left as before`;
   if (done.outcome.kind === "done") lines.push(...done.outcome.warnings);
   lines.push(...done.problems);
   return { text: lines.join("\n"), bad: why !== null || done.problems.length > 0 };
