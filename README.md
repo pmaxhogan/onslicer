@@ -57,8 +57,9 @@ calls, the disk caches, exports and the slicer launch live in the Rust backend (
 
 End-to-end check against the real Onshape account (no window, no slicer): run the app with
 `ONSLICER_SELFTEST=1`. It prints one JSON line, writes `selftest-result.json` to the app data
-dir and exits 0 on success, 1 on failure. `ONSLICER_SELFTEST=waf` runs only the check of
-Onshape's firewall page, which needs no sign-in.
+dir and exits 0 on success, 1 on failure. `ONSLICER_SELFTEST=waf` needs no
+sign-in: it checks that the token cookie of Onshape's firewall page can be read, and the page
+itself if Onshape happens to challenge the request (otherwise that step says SKIPPED).
 
 Built with [Tauri v2](https://v2.tauri.app/). Every push to `main` builds a release;
 installed apps pick it up automatically.

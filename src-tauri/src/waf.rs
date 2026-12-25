@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use reqwest::header::{HeaderMap, SET_COOKIE};
 use reqwest::{Response, StatusCode, Url};
 use tauri::utils::config::BackgroundThrottlingPolicy;
+use tauri::webview::Cookie;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub const TOKEN_COOKIE: &str = "aws-waf-token";
@@ -92,8 +93,43 @@ fn domain_matches(domain: &str, host: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
 }
 
-/// The selftest's WAF check, which needs no account: a plain request must be
-/// challenged and the same request with a solved token must get through.
+/// Whether a token cookie set for all of .onshape.com is found in a webview.
+/// Uses a dummy in a private window, so no stored cookie is touched.
+pub async fn cookie_selfcheck(app: &AppHandle) -> Result<String, String> {
+    let blank = Url::parse("about:blank").map_err(|e| e.to_string())?;
+    let window = WebviewWindowBuilder::new(app, "waf-selftest", WebviewUrl::External(blank))
+        .incognito(true)
+        .visible(false)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let cookie = Cookie::build((TOKEN_COOKIE, "selftest"))
+        .domain(".onshape.com")
+        .path("/")
+        .secure(true)
+        .build();
+    let url = Url::parse(crate::onshape::BASE).map_err(|e| e.to_string())?;
+    let mut found = None;
+    if let Err(e) = window.set_cookie(cookie) {
+        let _ = window.destroy();
+        return Err(format!("cannot set a cookie: {e}"));
+    }
+    for _ in 0..10 {
+        found = webview_token(&window, &url);
+        if found.is_some() {
+            break;
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    let _ = window.destroy();
+    match found.as_deref() {
+        Some("selftest") => Ok("found the dummy token".into()),
+        other => Err(format!("expected the dummy token, found {other:?}")),
+    }
+}
+
+/// The selftest's WAF check, which needs no account: a request that is
+/// challenged must get through with a solved token. Onshape does not
+/// challenge every request, and then there is nothing to check.
 pub async fn selfcheck(app: &AppHandle, client: &reqwest::Client) -> Result<String, String> {
     let url = probe_url(&Url::parse(crate::onshape::BASE).map_err(|e| e.to_string())?)?;
     let get = |cookie: Option<String>| {
@@ -105,7 +141,10 @@ pub async fn selfcheck(app: &AppHandle, client: &reqwest::Client) -> Result<Stri
     };
     let first = get(None).await?;
     let Some(wants) = action(&first) else {
-        return Ok(format!("not challenged ({})", first.status()));
+        return Ok(format!(
+            "SKIPPED: not challenged ({}), so the check itself did not run",
+            first.status()
+        ));
     };
     let started = Instant::now();
     let token = solve(app, &url, wants == "captcha", None).await?;

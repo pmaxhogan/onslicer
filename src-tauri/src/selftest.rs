@@ -96,6 +96,8 @@ async fn steps(app: &AppHandle, out: &mut Vec<Step>) -> Result<(), String> {
     };
 
     if waf_only() {
+        let res = waf::cookie_selfcheck(app).await;
+        step("waf-cookie", res.is_ok(), res.unwrap_or_else(|e| e));
         let res = waf::selfcheck(app, app.state::<Onshape>().client()).await;
         step("waf", res.is_ok(), res.unwrap_or_else(|e| e));
         return Ok(());

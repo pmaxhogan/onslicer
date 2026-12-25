@@ -15,8 +15,9 @@ Tauri 2 desktop app (Windows NSIS, macOS arm64 app/dmg): browse Onshape document
 - `gh workflow run ci.yml --ref <branch>` - tests a pushed branch on Windows and macOS without
   releasing (clippy for Windows cannot run on a Mac: ring needs the Windows C headers)
 - Live end-to-end check: run the app with `ONSLICER_SELFTEST=1` (headless, prints one JSON
-  line, exits 0/1, writes `selftest-result.json` to the app data dir); `=waf` checks only the
-  firewall and needs no sign-in
+  line, exits 0/1, writes `selftest-result.json` to the app data dir); `=waf` needs no
+  sign-in: reads a dummy firewall cookie from a webview, and passes the real check only if Onshape
+  challenges the request (else that step says SKIPPED)
 - `cargo test credential_store -- --ignored` - round trip through the real credential store
 
 ## Layout
