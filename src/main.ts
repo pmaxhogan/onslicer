@@ -139,12 +139,15 @@ function tellUpdates(projects: ProjectView[]): void {
 // its page; our own window is for a host that cannot.
 function showWebCheck(check: Pending["webCheck"]): void {
   $("#check-banner").hidden = !check;
-  if (!check || !host) return;
+  if (!check) return;
   const status = $("#check-text");
   status.textContent = "Onshape wants to check your browser before it exports.";
   const here = $<HTMLButtonElement>("#check-here");
-  here.hidden = true;
+  // A plain browser cannot pass the answer on: only a window of our own can.
+  here.hidden = host !== null;
+  $("#check-start").hidden = host === null;
   $("#check-start").onclick = () => {
+    if (!host) return;
     status.textContent = "Waiting for Onshape's check...";
     host.send("host.webCheck", check).catch((e: unknown) => {
       status.textContent = `The check was not finished: ${errMsg(e)}`;

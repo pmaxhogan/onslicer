@@ -2,9 +2,17 @@
 
 Tauri 2 desktop app (Windows NSIS, macOS arm64 app/dmg): browse Onshape documents, export STL, open it in a slicer.
 
+Branch `v2`: the same code as a helper without a window ("engine") inside a slicer built from Bambu Studio, which
+shows its page in a tab. It keeps a library of `.3mf` projects linked to Onshape parts and updates them. **Never merge
+`v2` into `main` as it is**: installed copies are started without arguments and would update to a program that then
+only prints its usage.
+
 ## Commands
 
-- `npm run dev` - tauri dev (Vite dev server on :1420)
+- `npm run dev` - tauri dev (Vite dev server on :1420), with the argument `window`
+- The program needs an argument: `window` (the old desktop window) or `serve --port 0 [--data-dir <dir>]` (the engine:
+  reads a 64-digit hex token as the first line of stdin, prints `{"port": ...}`, ends when stdin ends; its page is
+  `http://127.0.0.1:<port>/?embedded=1#token=<token>`). `--help` and `--version` exit 0, anything else exits 2
 - `npm run build:web` - typecheck + Vite build into `dist/` (Rust builds need `dist/` to exist)
 - `npm test` / `npm run lint` / `npm run format:check` / `npm run check:ascii`
 - `cd src-tauri && cargo fmt|clippy|test` - on the Windows desktop use the rustup toolchain in
@@ -20,6 +28,12 @@ Tauri 2 desktop app (Windows NSIS, macOS arm64 app/dmg): browse Onshape document
   sign-in: reads a dummy firewall cookie from a webview, and passes the real check only if Onshape
   challenges the request (else that step says SKIPPED)
 - `cargo test credential_store -- --ignored` - round trip through the real credential store
+- `ONSLICER_CLI=<onslicer-cli> ONSLICER_TEMPLATE=<any .3mf the slicer saved> cargo test --lib -- --ignored
+the_real_tool` - projects made, extended and updated by the real tool
+- `ONSLICER_CAPTURES=<folder> cargo test --lib -- --ignored captures` - the parsers on saved real answers (private,
+  never in this public repo)
+- `node scripts/signed-in-check.mjs` - what only a real sign-in shows, step by step with a person (see its head)
+- `ci/build-helper.sh`, `ci/test.sh` - for the CI of the program around the engine
 
 ## Layout
 
@@ -32,6 +46,15 @@ Tauri 2 desktop app (Windows NSIS, macOS arm64 app/dmg): browse Onshape document
   `quota.rs` pace and budget of background calls per sign-in mode (all its numbers),
   `data.rs` disk caches and exports, `slicers.rs` detection/selection/launch,
   `commands.rs` Tauri commands, `selftest.rs`, `settings.rs`
+- For v2, in `src-tauri/src/`: `embedded.rs` arguments, start and state of the engine, `server.rs` its HTTP side (token,
+  own origin only), `bridge.rs` command name -> command (a test keeps it equal to `api.ts` and `lib.rs`),
+  `receiver.rs` Onshape's menu item (port 47631) and pasted links, `configs.rs` configuration inputs and their encoding,
+  `source.rs` / `pinned.rs` which part an export is of, and exports of one revision, `mesh.rs` STL fingerprint,
+  `link.rs` the link data in a project, `library.rs` the projects and their states, `project.rs` making and changing
+  them, `updates.rs` finding changed parts, `tool.rs` the program `onslicer-cli`, which alone writes `.3mf` files
+- For v2, in `src/`: `api.ts` is the only place that knows whether Tauri or HTTP is behind it, `engine.ts` HTTP,
+  `host.ts` messages to the program around the page, `config.ts` the configuration form, `send.ts` / `projects.ts` /
+  `updates.ts` / `pick.ts` the pure halves of sending, the list, updating and picks
 - `.github/workflows/` - `ci.yml` (js, rust on Windows and macOS, coverage jobs on PRs and main), `build.yml`
   (release after green ci on main, Windows first, then macOS into the same release), Dependabot auto-merge
 
@@ -71,6 +94,18 @@ Tauri 2 desktop app (Windows NSIS, macOS arm64 app/dmg): browse Onshape document
 - Tab folders (Onshape's tab-manager sidebar) come only from `GET /documents/d/{did}/w/{wid}/contents`
   (`folders` tree, fetched next to `/elements`); `/elements` has no folder info. BOM tabs are not in
   that tree.
+- An export without a configuration uses whatever the user's Onshape page showed last. Always name one, also the
+  defaults (`configs::configuration` with no picks).
+- Ids can contain "/" and "+". Read queries from Onshape with `receiver::parameter`: form decoding turns "+" into a
+  space. In an assembly, `occurrencePath` joins instance ids with ".", our lists with "/".
+- A tab's microversion changes with any edit in that tab, so a new one does not mean that a part changed: compare
+  fingerprints. Two exports of one revision are the same byte for byte.
+- `onslicer-cli` names parts by guid, and the slicer gives new guids to cut pieces: ask `inspect` right before every
+  update. One link can own several slicer parts. A mesh beside a project is replaced before the tool runs and put back
+  when it refuses, asks or skips (`project::Swap`).
+- What the host can do is what it lists in `methods`; never call `host.reloadLinked` or `host.addParts` without that.
+- The menu item's address can be opened by any web page: it only fills in the send screen. Never log its user or
+  company id.
 - No settings or cache migration code: change the stored shape and move existing data by hand.
 - Secrets: never in `settings.json`; keyring service `com.pmaxhogan.onslicer`, long values
   chunked (see `auth.rs`).
