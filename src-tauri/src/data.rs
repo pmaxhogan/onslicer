@@ -27,19 +27,30 @@ use tauri::{AppHandle, Manager};
 use crate::files;
 use crate::model::*;
 use crate::onshape::{api_url, error_chain, Onshape, ANY, JSON_ACCEPT};
+use crate::selftest;
 use crate::settings::now_iso;
 
 const MAX_DOCS: usize = 200;
 
 // ---------- paths and file helpers ----------
 
+/// Where the caches and exports live: the app data dir, or for the selftest a
+/// throwaway folder, so that it can never overwrite a real export.
 pub fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    if selftest::requested() {
+        return Ok(selftest::scratch_dir());
+    }
+    app_data_dir(app)
+}
+
+/// The real app data dir, also in a selftest.
+pub fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_data_dir()
         .map_err(|e| format!("no app data dir: {e}"))
 }
 
-/// `rel` ('/'-separated) under the app data dir.
+/// `rel` ('/'-separated) under `data_dir`.
 pub fn data_path(app: &AppHandle, rel: &str) -> Result<PathBuf, String> {
     let mut path = data_dir(app)?;
     path.extend(rel.split('/'));
