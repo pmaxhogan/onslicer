@@ -332,6 +332,14 @@
       #question-text {
         white-space: pre-line;
       }
+      /* The buttons stay in view; only the list scrolls. */
+      #question .dlg-body {
+        max-height: 76vh;
+      }
+      #question-parts {
+        min-height: 120px;
+        overflow-y: auto;
+      }
       #picked-what dt,
       #question-parts dt {
         margin-top: 8px;
