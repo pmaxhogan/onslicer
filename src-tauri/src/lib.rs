@@ -12,6 +12,7 @@ mod library;
 mod link;
 mod mesh;
 mod model;
+mod names;
 mod onshape;
 mod pinned;
 mod project;
@@ -120,6 +121,11 @@ pub fn run() {
             slicers::select_slicer,
         ])
         .setup(|app| {
+            // The email, names of documents and models are in it.
+            let dir = data::app_data_dir(app.handle())?;
+            if let Err(e) = files::private_dir(&dir) {
+                eprintln!("cannot close {} to others: {e}", dir.display());
+            }
             if selftest::requested() {
                 // Headless: no main window. A WAF check may still open
                 // its own window (see waf.rs).

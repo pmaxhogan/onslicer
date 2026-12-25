@@ -18,12 +18,14 @@ use tauri::{AppHandle, Manager};
 
 use crate::data::{self, data_path, read_json, write_json};
 use crate::model::{check_id, Doc, Element};
+use crate::names::{self, cleaned};
 use crate::onshape::{api_url, Onshape};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Input {
     pub id: String,
+    #[serde(deserialize_with = "names::clean")]
     pub name: String,
     #[serde(flatten)]
     pub kind: InputKind,
@@ -59,6 +61,7 @@ pub enum InputKind {
 pub struct ListOption {
     /// What Onshape's API calls `option`; the encoded string uses this.
     pub value: String,
+    #[serde(deserialize_with = "names::clean")]
     pub name: String,
 }
 
@@ -68,7 +71,7 @@ pub struct Inputs {
     pub items: Vec<Input>,
     /// Names of inputs of a type this app does not know. They are left out of
     /// the encoded string, so Onshape picks their value.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "names::list")]
     pub unknown: Vec<String>,
 }
 
@@ -83,7 +86,7 @@ pub struct Configuration {
     /// The encoded string; "" for a tab without inputs.
     pub value: String,
     /// The inputs that differ from their defaults ("wall 2 mm"), "" for none.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "names::clean")]
     pub label: String,
 }
 
@@ -103,6 +106,7 @@ pub struct RawConfiguration {
 struct RawParameter {
     bt_type: String,
     parameter_id: String,
+    #[serde(deserialize_with = "names::clean")]
     parameter_name: String,
     default_value: serde_json::Value,
     options: Vec<RawOption>,
@@ -114,6 +118,7 @@ struct RawParameter {
 #[serde(rename_all = "camelCase", default)]
 struct RawOption {
     option: String,
+    #[serde(deserialize_with = "names::clean")]
     option_name: String,
 }
 
@@ -333,7 +338,7 @@ fn resolve(inputs: &Inputs, picks: &Picks) -> Result<Resolved, String> {
     }
     Ok(Resolved {
         entries,
-        label: label.join(", "),
+        label: cleaned(&label.join(", ")),
     })
 }
 

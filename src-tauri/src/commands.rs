@@ -387,7 +387,13 @@ pub async fn send_to_project(
     let written = match (&to, &tool) {
         (SendTo::New { name, template }, Some(tool)) => {
             let library = library::library_dir(&app)?;
-            project::create(tool, &library, name, template, &parts, layout).await?
+            let written = project::create(tool, &library, name, template, &parts, layout).await?;
+            if let Some(path) = &written.path {
+                if let Err(e) = library::know(&app, path).await {
+                    eprintln!("a new project counts as somebody else's: {e}");
+                }
+            }
+            written
         }
         (SendTo::Existing { path }, Some(tool)) => project::add(tool, path, &parts, layout).await?,
         (SendTo::Open { path }, _) => {
@@ -604,6 +610,7 @@ pub async fn open_project(
     path: PathBuf,
 ) -> Result<(), String> {
     let path = library::known_project(&app, &path).await?;
+    library::know(&app, &path).await?;
     slicers::launch(&app, &slicers, &path)
 }
 

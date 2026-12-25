@@ -8,6 +8,7 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
 use crate::configs::Configuration;
+use crate::names::{self, cleaned};
 use crate::quota::{KeyUsage, RequestLog};
 
 /// How hard a fetch should try to bypass the disk cache.
@@ -28,7 +29,7 @@ pub enum Refresh {
 #[serde(rename_all = "camelCase")]
 pub struct Doc {
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "names::clean")]
     pub name: String,
     #[serde(default)]
     pub modified_at: Option<String>,
@@ -42,7 +43,7 @@ pub struct Doc {
 #[serde(rename_all = "camelCase")]
 pub struct Element {
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "names::clean")]
     pub name: String,
     #[serde(default)]
     pub element_type: String,
@@ -61,7 +62,7 @@ pub struct Element {
 #[serde(rename_all = "camelCase")]
 pub struct Part {
     pub part_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "names::clean")]
     pub name: String,
     #[serde(default)]
     pub body_type: String,
@@ -92,12 +93,12 @@ pub struct ItemSource {
     pub configuration: String,
     /// The configuration values that tell this instance apart from other
     /// instances of the same part in the assembly, for display; often empty.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "names::clean")]
     pub config_label: String,
     /// The instance's "Reference designator" property (set per instance in
     /// Onshape's Instance properties dialog), with those of the
     /// sub-assemblies it sits in: "M1 / smol". Often empty.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "names::clean")]
     pub designator: String,
 }
 
@@ -151,6 +152,7 @@ pub struct ElementsCache {
 pub enum TabNode {
     Folder {
         id: String,
+        #[serde(deserialize_with = "names::clean")]
         name: String,
         children: Vec<TabNode>,
     },
@@ -165,6 +167,7 @@ pub enum TabNode {
 #[derive(Deserialize, Debug, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RawTabGroup {
+    #[serde(deserialize_with = "names::maybe")]
     pub group_name: Option<String>,
     pub node_id: Option<String>,
     pub element_id: Option<String>,
@@ -456,30 +459,22 @@ pub fn text_hash(text: &str) -> u64 {
     })
 }
 
-/// Stable export path per (doc, element, part), relative to the app data dir
-/// and '/'-separated, named after the thing itself so the slicer shows a
-/// meaningful object name. Because the path never changes, a save can
+/// Stable export path of what `key` ([`export_key`]) names, relative to the app
+/// data dir and '/'-separated. The file has the name of the thing itself, which
+/// the slicer shows, and its folder has an id, as Onshape allows two documents,
+/// tabs or parts of one name. Because the path never changes, a save can
 /// overwrite it and the slicer's "Reload from disk" picks up new geometry:
-///   exports/<doc>/<tab>.stl            whole part studio or blob
-///   exports/<doc>/<tab>/<part>.stl     single part
-/// Returns (dir, file).
-pub fn export_rel(
-    doc_name: &str,
-    el_name: &str,
-    part_name: Option<&str>,
-    ext: &str,
-) -> (String, String) {
-    let dir = match part_name {
-        Some(_) => format!("exports/{}/{}", sanitize(doc_name), sanitize(el_name)),
-        None => format!("exports/{}", sanitize(doc_name)),
-    };
-    let mut base = sanitize(part_name.unwrap_or(el_name));
+///   exports/<doc>/<tab>-<id>/<part, or tab>.stl
+pub fn export_rel(doc_name: &str, el_name: &str, name: &str, key: &str, ext: &str) -> String {
+    let mut base = sanitize(name);
     if ends_with_ci(&base, ".stl") || ends_with_ci(&base, ".3mf") {
         // sanitize() output is ASCII, so the last 4 bytes are the extension.
         base.truncate(base.len() - 4);
     }
-    let file = format!("{dir}/{base}{ext}");
-    (dir, file)
+    let (doc, el) = (sanitize(doc_name), sanitize(el_name));
+    // 32 bits: the names before it have to be equal too.
+    let id = text_hash(key) as u32;
+    format!("exports/{doc}/{el}-{id:08x}/{base}{ext}")
 }
 
 fn ends_with_ci(s: &str, suffix: &str) -> bool {
@@ -682,12 +677,14 @@ pub struct SubAssembly {
 #[serde(rename_all = "camelCase", default)]
 pub struct AsmInstance {
     pub id: String,
+    #[serde(deserialize_with = "names::clean")]
     pub name: String,
     /// "Part" or "Assembly".
     #[serde(rename = "type")]
     pub kind: String,
     pub suppressed: bool,
     /// The "Reference designator" instance property; "" when unset.
+    #[serde(deserialize_with = "names::clean")]
     pub designator: String,
     pub document_id: String,
     pub element_id: String,
@@ -844,7 +841,7 @@ pub fn assembly_items(def: &AssemblyDef, doc_id: &str, workspace: &str) -> Vec<P
                     element_id: i.element_id.clone(),
                     part_id: i.part_id.clone(),
                     configuration: i.configuration.clone(),
-                    config_label: config_label(&i.full_configuration, &configs_of(i)),
+                    config_label: cleaned(&config_label(&i.full_configuration, &configs_of(i))),
                     designator: f.designator.clone(),
                 }),
             })
@@ -1221,25 +1218,17 @@ mod tests {
     }
 
     #[test]
-    fn export_rel_names_a_whole_tab_after_the_tab_without_a_doubled_extension() {
-        assert_eq!(
-            export_rel("My Doc", "Bracket.stl", None, ".stl"),
-            (
-                "exports/My Doc".to_string(),
-                "exports/My Doc/Bracket.stl".to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn export_rel_nests_a_single_part_under_the_tab() {
-        assert_eq!(
-            export_rel("My Doc", "Bracket.stl", Some("Arm: left"), ".stl"),
-            (
-                "exports/My Doc/Bracket.stl".to_string(),
-                "exports/My Doc/Bracket.stl/Arm_ left.stl".to_string()
-            )
-        );
+    fn an_export_has_a_plain_name_in_a_folder_of_its_own() {
+        let whole = export_rel("My Doc", "Bracket.stl", "Bracket.stl", "d1/e1/", ".stl");
+        let id = whole.strip_prefix("exports/My Doc/Bracket.stl-").unwrap();
+        assert_eq!(id.split_once('/').unwrap().1, "Bracket.stl");
+        let part = |key| export_rel("My Doc", "Tab", "Arm: left", key, ".stl");
+        assert!(part("d1/e1/a").ends_with("/Arm_ left.stl"));
+        assert_eq!(part("d1/e1/a"), part("d1/e1/a"));
+        // Another document, tab and part with the same names.
+        assert_ne!(part("d1/e1/a"), part("d2/e1/a"));
+        assert_ne!(part("d1/e1/a"), part("d1/e2/a"));
+        assert_ne!(part("d1/e1/a"), part("d1/e1/b"));
     }
 
     fn record(el: &str, mv: Option<&str>) -> ExportRecord {

@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use crate::configs::Configuration;
 use crate::mesh::sha256_hex;
 use crate::model::{check_id, Doc, Element, Part};
+use crate::names;
 use crate::onshape::api_url;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,15 +30,17 @@ pub enum Kind {
 pub struct Source {
     pub kind: Kind,
     pub document_id: String,
+    #[serde(deserialize_with = "names::clean")]
     pub document_name: String,
     /// "w" follows the workspace; "v" and "m" are frozen.
     pub wvm: String,
     pub wvm_id: String,
     pub element_id: String,
+    #[serde(deserialize_with = "names::clean")]
     pub element_name: String,
     pub element_type: String,
     pub part_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "names::clean")]
     pub part_name: String,
     /// The name is one Onshape made up ("Part 3").
     #[serde(default)]
@@ -49,7 +52,7 @@ pub struct Source {
     pub body_type: String,
     #[serde(default)]
     pub configuration: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "names::clean")]
     pub configuration_label: String,
     /// "picked" or "assembly".
     #[serde(default)]
@@ -65,6 +68,7 @@ pub struct InAssembly {
     pub wvm: String,
     pub wvm_id: String,
     pub element_id: String,
+    #[serde(deserialize_with = "names::clean")]
     pub element_name: String,
     /// Instance ids of this part as `assembly_items` lists them.
     pub instance_path: Vec<String>,

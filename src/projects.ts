@@ -95,6 +95,10 @@ function projectChips(p: ProjectView): string {
   if (updates) chips.push(chip("updateAvailable", `${plural(updates, "update")} available`));
   if (missing) chips.push(chip("sourceMissing", `${plural(missing, "source")} missing`));
   if (changed) chips.push(chip("tabChanged", `${plural(changed, "part")} may have changed`));
+  if (!p.known && p.links.length)
+    chips.push(
+      `<span class="chip notChecked" title="Not made or opened on this computer: until you open it, only Refresh checks its parts">not opened yet</span>`,
+    );
   return chips.join("");
 }
 

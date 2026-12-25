@@ -31,6 +31,7 @@ use crate::configs::Configuration;
 use crate::embedded;
 use crate::files;
 use crate::model::*;
+use crate::names::{self, cleaned};
 use crate::onshape::{api_url, error_chain, Onshape, ANY, JSON_ACCEPT};
 use crate::selftest;
 use crate::settings::now_iso;
@@ -178,6 +179,7 @@ struct RawDocsPage {
 #[serde(rename_all = "camelCase")]
 struct RawDoc {
     id: String,
+    #[serde(default, deserialize_with = "names::maybe")]
     name: Option<String>,
     modified_at: Option<String>,
     default_workspace: Option<RawId>,
@@ -384,6 +386,7 @@ pub async fn get_docs(app: &AppHandle, refresh: Refresh) -> Result<DocsResult, S
 #[serde(rename_all = "camelCase")]
 struct RawElement {
     id: String,
+    #[serde(default, deserialize_with = "names::maybe")]
     name: Option<String>,
     element_type: Option<String>,
     data_type: Option<String>,
@@ -537,6 +540,7 @@ pub async fn raw_elements(app: &AppHandle, doc_id: &str) -> Result<Option<Elemen
 #[serde(rename_all = "camelCase")]
 struct RawPart {
     part_id: String,
+    #[serde(default, deserialize_with = "names::maybe")]
     name: Option<String>,
     body_type: Option<String>,
     is_mesh: Option<bool>,
@@ -759,6 +763,10 @@ async fn cached_thumb(
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     }
+    // The page says where it is.
+    if !crate::onshape::is_onshape(&crate::onshape::api_url(href)?) {
+        return Err("that picture is not at Onshape".into());
+    }
     let res = fetch(app, href, "image/png").await?;
     if !res.status().is_success() {
         return Ok(None);
@@ -870,19 +878,16 @@ async fn save_as_listed(app: &AppHandle, target: &ExportTarget) -> Result<SaveRe
     });
     // The configuration goes into the name of the file, not of its folder.
     let stem = |name: &str| configured_stem(name, configuration.as_ref());
-    let (_, rel) = match &part_name {
-        Some(p) => export_rel(&doc.name, &el.name, Some(&stem(p)), ext),
-        None => export_rel(&doc.name, &stem(&el.name), None, ext),
-    };
-    let path = data_path(app, &rel)?;
-    let size = bytes.len();
-    files::write(&path, bytes).await?;
     let key = export_key(
         &doc.id,
         &el.id,
         part.as_ref().map(|p| p.part_id.as_str()),
         chosen,
     );
+    let name = stem(part_name.as_deref().unwrap_or(&el.name));
+    let path = data_path(app, &export_rel(&doc.name, &el.name, &name, &key, ext))?;
+    let size = bytes.len();
+    files::write(&path, bytes).await?;
     if let (Some(c), Some(_)) = (configuration, chosen) {
         remember_label(app, &key, &c.label).await?;
     }
@@ -934,7 +939,7 @@ async fn key_target_configuration(
     let label = labels(app).await?.remove(key);
     Ok(Some(Configuration {
         value: value.into(),
-        label: label.unwrap_or_else(|| config_label(value, &[value, ""])),
+        label: cleaned(&label.unwrap_or_else(|| config_label(value, &[value, ""]))),
     }))
 }
 

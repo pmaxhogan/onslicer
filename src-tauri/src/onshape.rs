@@ -130,12 +130,16 @@ fn add_cookie(headers: &mut HeaderMap, name: &str, value: &str) -> Result<(), St
     Ok(())
 }
 
-/// Auth is only ever sent to Onshape itself over https.
-fn is_onshape(url: &Url) -> bool {
+/// Auth is only ever sent to Onshape itself over https: to `BASE`, and to the
+/// servers it sends exports to, such as `cad-usw2`.
+pub fn is_onshape(url: &Url) -> bool {
     if let Some(base) = stand_in() {
         return url.as_str().starts_with(base);
     }
-    url.scheme() == "https" && url.host_str().is_some_and(|h| h.ends_with(".onshape.com"))
+    let name = url.host_str().and_then(|h| h.strip_suffix(".onshape.com"));
+    url.scheme() == "https"
+        && url.port().is_none()
+        && name.is_some_and(|n| n == "cad" || n.starts_with("cad-") && !n.contains('.'))
 }
 
 /// An error with its source chain, which is where reqwest keeps the cause.
@@ -273,9 +277,9 @@ impl Onshape {
     }
 
     /// GET `start`. Onshape redirects some endpoints (e.g. STL export) to a
-    /// sibling *.onshape.com host; an automatic redirect would drop the auth
+    /// sibling cad-*.onshape.com host; an automatic redirect would drop the auth
     /// headers on that cross-origin hop, so redirects are followed here (at
-    /// most 5) and auth is re-attached while the URL stays on onshape.com.
+    /// most 5) and auth is re-attached while the URL stays on those.
     /// On a 401/403 from Onshape, auth gets one chance to refresh its
     /// credentials, after which the request starts over once.
     pub async fn get(&self, app: &AppHandle, start: Url, accept: &str) -> Result<Response, String> {
@@ -543,8 +547,16 @@ mod tests {
     fn auth_only_goes_to_onshape_over_https() {
         assert!(is_onshape(&api_url("/api/v6/documents").unwrap()));
         assert!(is_onshape(
-            &Url::parse("https://us-east-1.onshape.com/x").unwrap()
+            &Url::parse("https://cad-usw2.onshape.com:443/x").unwrap()
         ));
+        for other in [
+            "https://cad.onshape.com:8443/x",
+            "https://forum.onshape.com/x",
+            "https://cad-usw2.evil.onshape.com/x",
+            "https://cad-usw2.onshape.com.evil.io/x",
+        ] {
+            assert!(!is_onshape(&Url::parse(other).unwrap()), "{other}");
+        }
         assert!(!is_onshape(
             &Url::parse("http://cad.onshape.com/x").unwrap()
         ));

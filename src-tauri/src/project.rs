@@ -15,6 +15,7 @@ use crate::files;
 use crate::library::ObjectLayout;
 use crate::link;
 use crate::model::sanitize;
+use crate::names::clean_source;
 use crate::pinned::{self, Pinned, Snapshots};
 use crate::settings::now_iso;
 use crate::source::{sig16, Kind, Source};
@@ -293,8 +294,14 @@ pub struct Swap {
 impl Swap {
     async fn undo(&self) {
         let undone = match &self.old {
-            Some(old) => tokio::fs::copy(old, &self.file).await.map(|_| ()),
-            None => tokio::fs::remove_file(&self.file).await,
+            Some(old) => match files::read_real(old).await {
+                Ok(Some(bytes)) => files::write(&self.file, bytes).await,
+                Ok(None) => Err(format!("{} is gone", old.display())),
+                Err(e) => Err(e),
+            },
+            None => tokio::fs::remove_file(&self.file)
+                .await
+                .map_err(|e| e.to_string()),
         };
         if let Err(e) = undone {
             eprintln!("cannot put {} back: {e}", self.file.display());
@@ -308,6 +315,11 @@ pub async fn undo(swaps: &[Swap]) {
     }
 }
 
+/// Where our own files beside a project go.
+fn own_dir(folder: &Path) -> Result<PathBuf, String> {
+    files::real_dir(folder, ".onslicer")
+}
+
 /// Puts the new mesh beside the project, under the name the old one had.
 async fn swap(folder: &Path, entry: &Value, change: &Change) -> Result<Swap, String> {
     let name = plain_name(entry["mesh_file"].as_str().unwrap_or_default())?;
@@ -319,15 +331,13 @@ async fn swap(folder: &Path, entry: &Value, change: &Change) -> Result<Swap, Str
         .await
         .map_err(|e| format!("cannot read {}: {e}", from.display()))?;
     let mut old = None;
-    if let Ok(bytes) = tokio::fs::read(&file).await {
+    if let Some(bytes) = files::read_real(&file).await? {
         let sig = entry["applied"]["sig"].as_str().map(sig16);
         let name = sig.as_deref().unwrap_or("unknown");
-        let kept = folder
-            .join(".onslicer/prev")
-            .join(format!("{id}.{name}.stl"));
+        let kept = files::real_dir(&own_dir(folder)?, "prev")?.join(format!("{id}.{name}.stl"));
         // One that is there is the right one: the file beside the project is
         // already newer if the slicer took it and was closed without saving.
-        if sig.is_none() || !kept.is_file() {
+        if sig.is_none() || !kept.is_file() || kept.is_symlink() {
             files::write(&kept, bytes).await?;
         }
         drop_oldest(&kept, id).await;
@@ -585,13 +595,11 @@ async fn update_once(
         });
     }
     let (mut data, _) = read_links(project).await?;
+    let link_data = own_dir(folder)?.join(format!("{}.json", new_id("link-", 6)?));
     let swaps = swap_all(project, &here, &mut data).await?;
     if swaps.is_empty() {
         return Err("nothing to update".into());
     }
-    let link_data = folder
-        .join(".onslicer")
-        .join(format!("{}.json", new_id("link-", 6)?));
     let run = async {
         json_file(&link_data, &data).await?;
         let mut args: Vec<OsString> = vec![
@@ -789,7 +797,7 @@ async fn make(
     });
     let mut files = vec![];
     place(folder, parts, &mut HashSet::new(), &mut data, &mut files).await?;
-    let link_data = folder.join(".onslicer").join("link.json");
+    let link_data = own_dir(folder)?.join("link.json");
     json_file(&link_data, &data).await?;
     let mut args: Vec<OsString> = vec![
         "create".into(),
@@ -824,11 +832,15 @@ pub async fn add(
 /// The link data of a project, and the mesh names it uses, in lower case.
 pub async fn read_links(project: &Path) -> Result<(Value, HashSet<String>), String> {
     let file = project.to_path_buf();
-    let data = tauri::async_runtime::spawn_blocking(move || link::read_data(&file))
+    let mut data = tauri::async_runtime::spawn_blocking(move || link::read_data(&file))
         .await
         .map_err(|e| format!("reading the project failed: {e}"))??
         .ok_or("this project has no Onshape links")?;
     link::parse(&data)?;
+    let links = data["links"].as_array_mut().into_iter().flatten();
+    for source in links.filter_map(|l| l.get_mut("source")) {
+        clean_source(source);
+    }
     let names = data["links"].as_array().into_iter().flatten();
     let used = names
         .filter_map(|l| l["mesh_file"].as_str())
@@ -856,9 +868,7 @@ async fn add_once(
     }
     used.extend(names_in(folder));
     let mut files = vec![];
-    let link_data = folder
-        .join(".onslicer")
-        .join(format!("{}.json", new_id("link-", 6)?));
+    let link_data = own_dir(folder)?.join(format!("{}.json", new_id("link-", 6)?));
     let run = async {
         place(folder, &parts, &mut used, &mut data, &mut files).await?;
         json_file(&link_data, &data).await?;

@@ -226,6 +226,8 @@ export interface ProjectView {
   // Links this version cannot read.
   unreadable: number;
   error: string | null;
+  // Made or opened on this computer; the others wait for that (library.rs).
+  known: boolean;
 }
 
 // invoke("list_projects")

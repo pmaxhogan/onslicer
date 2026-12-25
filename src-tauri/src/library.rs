@@ -3,7 +3,7 @@
 //! only saves reading unchanged files again and can be deleted at any time.
 //! Looking at the library never calls Onshape.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::UNIX_EPOCH;
@@ -15,6 +15,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use crate::checks::{Checks, Taken};
 use crate::data;
 use crate::link::{self, Link, LinkedProject};
+use crate::names::cleaned;
 use crate::pinned::{self, Snapshots};
 use crate::settings;
 use crate::source::{is_gone, sig16};
@@ -181,6 +182,30 @@ fn scan(root: &Path, old: &Index) -> Result<Index, String> {
     Ok(index)
 }
 
+/// The projects that were made or opened on this computer, by full path. A
+/// project from somebody else names the documents that are asked for in the
+/// user's name, so it waits until the user has opened it once.
+const KNOWN_FILE: &str = "known-projects.json";
+static KNOWN_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
+
+async fn known(file: &Path) -> BTreeSet<PathBuf> {
+    data::read_json(file).await.unwrap_or_default()
+}
+
+async fn add_known(file: &Path, project: &Path) -> Result<(), String> {
+    let _guard = KNOWN_LOCK.lock().await;
+    let mut all = known(file).await;
+    if all.insert(project.to_path_buf()) {
+        data::write_json(file, &all).await?;
+    }
+    Ok(())
+}
+
+/// From now on `project` is looked after in the background.
+pub async fn know(app: &AppHandle, project: &Path) -> Result<(), String> {
+    add_known(&data::data_path(app, KNOWN_FILE)?, project).await
+}
+
 static INDEX_LOCK: LazyLock<AsyncMutex<()>> = LazyLock::new(|| AsyncMutex::new(()));
 
 async fn current_index(app: &AppHandle) -> Result<Index, String> {
@@ -282,6 +307,8 @@ pub struct ProjectView {
     updates: Vec<Taken>,
     unreadable: usize,
     error: Option<String>,
+    /// Made or opened on this computer, see [`know`].
+    known: bool,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -322,9 +349,12 @@ impl LibraryView {
         })
     }
 
-    /// The projects that have updates, with their names.
+    /// The known projects that have updates, with their names.
     pub fn updates(&self) -> impl Iterator<Item = (&PathBuf, &str, &[Taken])> {
-        let waiting = self.projects.iter().filter(|p| !p.updates.is_empty());
+        let waiting = self
+            .projects
+            .iter()
+            .filter(|p| p.known && !p.updates.is_empty());
         waiting.map(|p| (&p.path, p.name.as_str(), p.updates.as_slice()))
     }
 
@@ -369,7 +399,13 @@ fn may_have_changed(link: &Link, snapshots: &Snapshots, listed: &Modified) -> bo
 /// By document id.
 pub type Modified = BTreeMap<String, String>;
 
-async fn view(root: &Path, cache: &Path, index: Index, listed: &Modified) -> LibraryView {
+async fn view(
+    root: &Path,
+    cache: &Path,
+    index: Index,
+    listed: &Modified,
+    ours: &BTreeSet<PathBuf>,
+) -> LibraryView {
     let snapshots = cached_snapshots(cache, &index).await;
     let found = updates::found_parts(cache).await;
     let mut projects = vec![];
@@ -399,7 +435,7 @@ async fn view(root: &Path, cache: &Path, index: Index, listed: &Modified) -> Lib
         projects.push(ProjectView {
             name: path
                 .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
+                .map(|s| cleaned(&s.to_string_lossy()))
                 .unwrap_or_default(),
             folder: folder
                 .map(|f| f.to_string_lossy().into_owned())
@@ -409,6 +445,7 @@ async fn view(root: &Path, cache: &Path, index: Index, listed: &Modified) -> Lib
             updates: vec![],
             unreadable,
             error: row.error,
+            known: ours.contains(&path),
             path,
         });
     }
@@ -427,11 +464,20 @@ pub async fn list(app: &AppHandle) -> Result<LibraryView, String> {
         .into_iter()
         .filter_map(|d| Some((d.id, d.modified_at?)));
     let (root, cache) = (library_dir(app)?, pinned::cache_dir(app)?);
-    let mut view = view(&root, &cache, index, &listed.collect()).await;
+    let ours = known(&data::data_path(app, KNOWN_FILE)?).await;
+    let mut view = view(&root, &cache, index, &listed.collect(), &ours).await;
     let checks = app.state::<Checks>();
     view.settle(|t| checks.is_taken(t));
     checks.count(&view);
     Ok(view)
+}
+
+/// The links of the projects that were made or opened on this computer.
+pub async fn known_links(app: &AppHandle) -> Result<Vec<(PathBuf, Link)>, String> {
+    let ours = known(&data::data_path(app, KNOWN_FILE)?).await;
+    let mut links = links(app, None).await?;
+    links.retain(|(path, _)| ours.contains(path));
+    Ok(links)
 }
 
 /// What the library knows of one project, or of all.
@@ -538,7 +584,14 @@ mod tests {
             &dir.0.join("box/box.3mf"),
             &[link_json("l_1", &part(), "e:t1", "abc")],
         );
-        let v = view(&dir.0, &cache.0, rescan(&dir.0), &Modified::new()).await;
+        let v = view(
+            &dir.0,
+            &cache.0,
+            rescan(&dir.0),
+            &Modified::new(),
+            &BTreeSet::new(),
+        )
+        .await;
         let mut names: Vec<_> = v.projects.iter().map(|p| p.name.as_str()).collect();
         names.sort();
         assert_eq!(names, ["box", "damaged"]);
@@ -552,6 +605,7 @@ mod tests {
         let (dir, cache, fake) = (TempDir::new(), TempDir::new(), Fake::new());
         let source = part();
         let file = dir.0.join("box/box.3mf");
+        let ours = [file.clone()].into();
         let now = state(&fake, &cache.0, "1").await;
         let first = pinned::export(&fake, &cache.0, &source, &now)
             .await
@@ -559,7 +613,7 @@ mod tests {
         let used = link_json("l_1", &source, "e:t1", &first.export.fp.cad);
         write_project(&file, &[used]);
         let shown = async || {
-            let v = view(&dir.0, &cache.0, rescan(&dir.0), &Modified::new()).await;
+            let v = view(&dir.0, &cache.0, rescan(&dir.0), &Modified::new(), &ours).await;
             v.projects[0].links[0].state
         };
         assert_eq!(shown().await, LinkState::Current);
@@ -567,7 +621,7 @@ mod tests {
         // The list of documents alone tells that it may have changed.
         for (modified, state) in [("1", LinkState::Current), ("2", LinkState::TabChanged)] {
             let listed = [("doc1".to_string(), modified.to_string())].into();
-            let v = view(&dir.0, &cache.0, rescan(&dir.0), &listed).await;
+            let v = view(&dir.0, &cache.0, rescan(&dir.0), &listed, &ours).await;
             assert_eq!(v.projects[0].links[0].state, state);
         }
 
@@ -588,7 +642,7 @@ mod tests {
         let calls = fake.calls();
         assert_eq!(shown().await, LinkState::UpdateAvailable);
 
-        let mut v = view(&dir.0, &cache.0, rescan(&dir.0), &Modified::new()).await;
+        let mut v = view(&dir.0, &cache.0, rescan(&dir.0), &Modified::new(), &ours).await;
         let all = v.states_of(&file, &["l_1".into(), "l_9".into()]);
         assert_eq!(all.len(), 1);
         let mut taken = v.clone();
@@ -598,11 +652,25 @@ mod tests {
         v.settle(|_| false);
         assert_eq!(v.updates().next().unwrap().2, all);
         assert_eq!(v.counts().next(), Some((file.as_path(), 1, 0)));
+        // Never by itself in a project from somebody else.
+        v.projects[0].known = false;
+        assert_eq!(v.updates().count(), 0);
 
         fake.change("mid4", &[("e2", "t1")], 6.0);
         state(&fake, &cache.0, "4").await;
         assert_eq!(shown().await, LinkState::SourceMissing);
         assert_eq!(fake.calls(), calls + 2, "looking costs nothing");
+    }
+
+    #[tokio::test]
+    async fn a_project_stays_known() {
+        let dir = TempDir::new();
+        let file = dir.0.join(KNOWN_FILE);
+        assert!(known(&file).await.is_empty());
+        for path in ["/a.3mf", "/b.3mf", "/a.3mf"] {
+            add_known(&file, Path::new(path)).await.unwrap();
+        }
+        assert_eq!(known(&file).await.len(), 2);
     }
 
     #[test]

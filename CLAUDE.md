@@ -56,7 +56,7 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
 - For v2, in `src-tauri/src/`: `embedded.rs` arguments, start and state of the engine, `server.rs` its HTTP side (token,
   own origin only), `bridge.rs` command name -> command (a test keeps it equal to `api.ts` and `lib.rs`),
   `receiver.rs` Onshape's menu item (port 47631) and pasted links, `configs.rs` configuration inputs and their encoding,
-  `source.rs` / `pinned.rs` which part an export is of, and exports of one revision, `mesh.rs` STL fingerprint,
+  `names.rs` cleaning of every name from Onshape (a new field that holds one is read with it), `source.rs` / `pinned.rs` which part an export is of, and exports of one revision, `mesh.rs` STL fingerprint,
   `link.rs` the link data in a project, `library.rs` the projects and their states, `project.rs` making and changing
   them, `checks.rs` when to look for changes and what the page and the host are told of it, auto-save and "automatic"
   updates, `updates.rs` finding changed parts, `tool.rs` the program `onslicer-cli`, which alone writes `.3mf` files
@@ -117,6 +117,11 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
 - The menu item's address can be opened by any web page: it only fills in the send screen, one at a time (the page ends
   it with `pick_closed`), and with API keys nothing is read from Onshape before a click. Never log its user or company
   id.
+- A project that was not made or opened on this computer (`known-projects.json`, by path) is listed, but not checked in
+  the background nor updated by itself: a file from somebody else names the documents that are asked for.
+- The engine's token is taken out of the page's address at once and kept in `sessionStorage` for a reload.
+- `exports/<doc>/<tab>-<id>/`: before v2 there was no id. Exports from then stay where they are and are not written any more.
+- A library can be a shared folder: write there with `files::write`, read what gets copied with `files::read_real`.
 - No settings or cache migration code: change the stored shape and move existing data by hand.
 - Secrets: never in `settings.json`; keyring service `com.pmaxhogan.onslicer`, long values
   chunked (see `auth.rs`).

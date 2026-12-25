@@ -67,6 +67,11 @@ dir and exits 0 on success, 1 on failure. `ONSLICER_SELFTEST=waf` needs no
 sign-in: it checks that the token cookie of Onshape's firewall page can be read, and the page
 itself if Onshape happens to challenge the request (otherwise that step says SKIPPED).
 
+The engine (`onslicer serve`, see `CLAUDE.md`) also reads these from its environment, in release
+builds too: `ONSLICER_CLI` (the program that writes project files, which it runs),
+`ONSLICER_TEMPLATE` (a project to take settings from) and `ONSLICER_MADE_UP=1` (never asks
+Onshape). Whoever can set them can already run programs as you.
+
 Built with [Tauri v2](https://v2.tauri.app/). Every push to `main` builds a release;
 installed apps pick it up automatically.
 

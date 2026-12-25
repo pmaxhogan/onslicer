@@ -351,7 +351,11 @@ impl Checks {
 /// `from_host`: not by way of the page, which is then not listened to any more.
 pub async fn opened(app: &AppHandle, open: Open, from_host: bool) -> Result<(), String> {
     let checks = app.state::<Checks>();
+    let project = open.path.clone();
     if checks.set_open(open, from_host) {
+        if let Some(path) = project {
+            library::know(app, &path).await?;
+        }
         checks.reconsider();
         library::list(app).await?;
     }
@@ -359,12 +363,15 @@ pub async fn opened(app: &AppHandle, open: Open, from_host: bool) -> Result<(), 
 }
 
 /// The links whose parts are followed. In the background as far as the user
-/// wants that.
+/// wants that, and only in projects that they made or opened.
 async fn followed(app: &AppHandle, background: bool) -> Result<Vec<(PathBuf, Link)>, String> {
     if background && library::project_settings(app)?.updates == UpdatePolicy::Manual {
         return Ok(vec![]);
     }
-    let mut links = library::links(app, None).await?;
+    let mut links = match background {
+        true => library::known_links(app).await?,
+        false => library::links(app, None).await?,
+    };
     links.retain(|(_, l)| !l.detached);
     Ok(links)
 }
@@ -379,12 +386,19 @@ async fn idle(app: &AppHandle) -> Result<Option<&'static str>, String> {
         let manual = library::project_settings(app)?.updates == UpdatePolicy::Manual;
         return Ok(Some(if manual {
             "Only Refresh looks for changes, as set below."
+        } else if !followed(app, false).await?.is_empty() {
+            "Open a project once, then its parts are looked after."
         } else {
             "Nothing here comes from Onshape yet."
         }));
     }
     if !data::made_up() && !app.state::<Auth>().is_set(app)? {
         return Ok(Some("Not signed in to Onshape."));
+    }
+    if app.state::<Auth>().refused() {
+        return Ok(Some(
+            "Onshape refused the sign-in. Save it again in Settings.",
+        ));
     }
     let stopped = app.state::<Checks>().state().schedule.stopped;
     Ok(stopped.then_some("Stopped. Refresh tries again."))

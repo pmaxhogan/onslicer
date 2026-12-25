@@ -39,6 +39,7 @@ function project(name: string, links: LinkView[], extra: Partial<ProjectView> = 
     modifiedMs: Date.UTC(2026, 11, 1),
     links,
     unreadable: 0,
+    known: true,
     error: null,
     ...extra,
   };
@@ -104,6 +105,8 @@ describe("projectHtml", () => {
 
   it("says what it cannot read", () => {
     expect(projectHtml(project("x", [], { error: "bad file" }), "x")).toContain("bad file");
+    expect(projectHtml(project("x", [link({})], { known: false }), "x")).toContain("not opened");
+    expect(projectHtml(project("x", [link({})]), "x")).not.toContain("not opened");
     const newer = projectHtml(project("x", [link({}, "tabChanged")], { unreadable: 1 }), "x");
     expect(newer).toContain("1 link made by a newer version");
     expect(newer).toContain("1 part may have changed");
