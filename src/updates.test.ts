@@ -175,6 +175,15 @@ describe("appliedText", () => {
       bad: false,
     });
   });
+  it("does not advise to import a file that Onshape is not linked to", () => {
+    const refused = (code: string) => {
+      const error = "Import the new file.";
+      const r = { linkId: "l_1", ok: false, status: "refused", error, code } as const;
+      return appliedText([r], names, "updated").text;
+    };
+    expect(refused("split-equal-bodies")).toMatch(/^lid: .*add the part again here/);
+    expect(refused("split-not-recorded")).toBe("lid: Import the new file.");
+  });
   it("gives the reason of the app, or at least the kind of failure", () => {
     const failed = (error?: string) =>
       appliedText([{ linkId: "x", ok: false, status: "failed", error }], names, "added");

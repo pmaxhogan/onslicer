@@ -140,6 +140,16 @@ const NOT_TAKEN: Partial<Record<ApplyResult["status"], string>> = {
   notFound: "not found in the open project",
 };
 
+// The host advises to import the new file, but that has no link to Onshape.
+const EQUAL_BODIES =
+  "it is one of several equal bodies of its mesh, and nothing says which one. " +
+  "Delete it, save, and add the part again here.";
+
+function notTaken(r: ApplyResult): string {
+  if (r.code === "split-equal-bodies") return EQUAL_BODIES;
+  return r.error || (NOT_TAKEN[r.status] ?? r.status);
+}
+
 // The same for the project that is open around this page.
 export function appliedText(
   results: ApplyResult[],
@@ -150,9 +160,7 @@ export function appliedText(
   const lines = ok ? [`${plural(ok, "part")} ${verb}. Save the project to keep it.`] : [];
   let bad = false;
   for (const r of results.filter((r) => !r.ok)) {
-    lines.push(
-      `${names.get(r.linkId) ?? "A part"}: ${r.error || (NOT_TAKEN[r.status] ?? r.status)}`,
-    );
+    lines.push(`${names.get(r.linkId) ?? "A part"}: ${notTaken(r)}`);
     // The user's own answer is not an error.
     bad ||= r.status !== "declined";
   }

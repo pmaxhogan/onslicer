@@ -8,6 +8,8 @@ export interface ApplyResult {
   ok: boolean;
   status: "updated" | "unchanged" | "declined" | "refused" | "notFound" | "failed";
   error?: string;
+  // Of a refusal, for a program.
+  code?: string;
   // Also of a change that was made.
   warnings?: string[];
 }
