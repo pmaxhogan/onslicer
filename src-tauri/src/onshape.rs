@@ -92,7 +92,7 @@ pub fn api_url(path: &str) -> Result<Url, String> {
 
 /// The seconds a Retry-After header asks for. Its date form is not used by
 /// Onshape and counts as absent.
-pub fn retry_after(headers: &HeaderMap) -> Option<Duration> {
+fn retry_after(headers: &HeaderMap) -> Option<Duration> {
     let secs = headers.get(RETRY_AFTER)?.to_str().ok()?.trim().parse();
     secs.ok().map(Duration::from_secs)
 }

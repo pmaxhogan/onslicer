@@ -23,7 +23,7 @@
 //! retry. Session mode sends a cookie string pasted from the browser as is.
 
 use base64::Engine;
-use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE, COOKIE};
+use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, COOKIE};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -104,8 +104,6 @@ struct StoredAuth {
 
 /// How often the program may sign in by itself, whatever asks for it.
 const LOGIN_EVERY: Duration = Duration::from_secs(5 * 60);
-/// The same after an answer that may count as a failed sign-in at Onshape.
-const LOGIN_RARELY: Duration = Duration::from_secs(60 * 60);
 /// How often one request is sent again because the session changed meanwhile.
 const NEWER_TRIES: u8 = 3;
 
@@ -138,6 +136,16 @@ impl LoginGate {
     fn wait(&mut self, time: Duration, why: &str) {
         self.wait = Some((Instant::now() + time, why.into()));
     }
+}
+
+/// Whether an answer to a sign-in is about the email or password, and not
+/// about the moment, the account's calls (402) or a firewall, which sends a web
+/// page. What Onshape answers to a wrong password is not documented, so any
+/// other 4xx counts.
+fn is_refusal(status: StatusCode, body: &str) -> bool {
+    status.is_client_error()
+        && !matches!(status.as_u16(), 402 | 408 | 425 | 429)
+        && (status == StatusCode::UNAUTHORIZED || !body.trim_start().starts_with('<'))
 }
 
 /// The session that a request was sent with. Two are the same sign-in if their
@@ -348,11 +356,12 @@ impl Auth {
     }
 
     /// The user saved the sign-in: whatever happened before does not count any
-    /// more. `test` signs in at once, so that a typo shows in the dialog.
+    /// more. `test` signs in at once, so that a typo shows in the dialog; so
+    /// does saving again what was refused.
     async fn saved(&self, gate: &mut LoginGate, host: &Host<'_>, test: bool) -> Result<(), String> {
-        *gate = LoginGate::default();
+        let refused = std::mem::take(gate).refused;
         self.refused.store(false, Ordering::Relaxed);
-        if test {
+        if test || refused && (host.stored)()?.mode == AuthMode::Password {
             self.set_secret(SESSION, None)?;
             self.sign_in(gate, host).await?;
         }
@@ -389,19 +398,13 @@ impl Auth {
             })?;
         (host.count)();
         let status = res.status();
-        let headers = res.headers();
-        // Only Onshape itself answers in JSON, a firewall sends a web page.
-        let json = headers
-            .get(CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.contains("json"));
-        let firewall = headers.contains_key(waf::ACTION);
-        let retry_after = crate::onshape::retry_after(headers).unwrap_or_default();
-        let cookies = session_cookies(headers);
+        let firewall = res.headers().contains_key(waf::ACTION);
+        let cookies = session_cookies(res.headers());
         let why = if firewall {
             "Onshape's firewall wants a browser check for the sign-in".to_string()
         } else if !status.is_success() {
             let body = res.text().await.unwrap_or_default();
+            gate.refused = is_refusal(status, &body);
             crate::model::error_text("Onshape sign-in failed:", status.as_u16(), &body)
         } else if cookies.is_empty() {
             "Onshape sign-in returned no session cookies".into()
@@ -410,17 +413,8 @@ impl Auth {
             self.refused.store(false, Ordering::Relaxed);
             return self.set_secret(SESSION, Some(&cookies));
         };
-        gate.refused = !firewall
-            && (status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN && json);
         self.refused.store(gate.refused, Ordering::Relaxed);
-        let wait = if status == StatusCode::TOO_MANY_REQUESTS {
-            retry_after.clamp(LOGIN_EVERY, LOGIN_RARELY)
-        } else if status.is_client_error() && json && !firewall {
-            LOGIN_RARELY
-        } else {
-            LOGIN_EVERY
-        };
-        gate.wait(wait, &why);
+        gate.wait(LOGIN_EVERY, &why);
         Err(why)
     }
 
@@ -447,7 +441,13 @@ impl Auth {
     /// Returns it as the session it is, if it is one.
     fn set_secret(&self, account: &'static str, value: Option<&str>) -> Result<Sent, String> {
         let mut secrets = self.secrets.lock().map_err(|e| e.to_string())?;
-        (self.write)(account, value)?;
+        match (self.write)(account, value) {
+            // Signed in all the same, until the program ends.
+            Err(e) if account == SESSION && value.is_some() => {
+                eprintln!("the Onshape session is kept in memory only: {e}");
+            }
+            result => result?,
+        }
         secrets.known.insert(account, value.map(str::to_owned));
         if account == SESSION {
             secrets.sign_in += 1;
@@ -809,7 +809,6 @@ mod tests {
     }
 
     const EXPIRED: &str = "on=expired";
-    const JSON: &str = "Content-Type: application/json\r\n";
 
     /// An `Auth` with an email and a password, and a server that answers its
     /// sign-ins. Nothing of it touches the credential store.
@@ -818,7 +817,7 @@ mod tests {
         url: reqwest::Url,
         /// The passwords it was asked to sign in with.
         asked: Arc<Mutex<Vec<String>>>,
-        /// Status line and headers of the next answers; the last one stays.
+        /// The next answers, with or without a body; the last one stays.
         /// "" does not answer at all.
         answers: Arc<Mutex<Vec<String>>>,
     }
@@ -949,11 +948,14 @@ mod tests {
             return;
         }
         let answer = answer.replace('#', &number.to_string());
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap_or((&answer, ""));
         // A little late, so that others wait for the lock meanwhile.
         std::thread::sleep(Duration::from_millis(50));
         let _ = write!(
             stream,
-            "HTTP/1.1 {answer}Content-Length: 0\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            head.trim_end(),
+            body.len()
         );
     }
 
@@ -962,13 +964,13 @@ mod tests {
     }
 
     fn refusal() -> String {
-        format!("401 Unauthorized\r\n{JSON}")
+        "401 Unauthorized\r\n\r\n{}".into()
     }
 
     #[tokio::test]
     async fn a_refused_password_is_sent_once() {
-        for refusal in [refusal(), format!("403 Forbidden\r\n{JSON}")] {
-            let f = Fake::new(Some(EXPIRED), &[&refusal]);
+        for status in ["401 Unauthorized", "403 Forbidden", "400 Bad Request"] {
+            let f = Fake::new(Some(EXPIRED), &[&format!("{status}\r\n\r\n{{}}")]);
             let many = futures_util::future::join_all((0..10).map(|_| f.request())).await;
             assert!(many.iter().all(|r| r.is_err()));
             for _ in 0..5 {
@@ -984,36 +986,44 @@ mod tests {
 
     #[tokio::test]
     async fn only_a_refusal_blocks_for_good() {
-        let html = "Content-Type: text/html\r\n";
-        for (answer, minutes) in [
-            ("503 Unavailable\r\n".to_string(), 5),
-            (format!("429 Too Many\r\n{JSON}Retry-After: 900\r\n"), 15),
-            (format!("429 Too Many\r\n{JSON}"), 5),
-            (String::new(), 5),
-            (format!("405 Not Allowed\r\n{html}"), 5),
-            (format!("403 Forbidden\r\n{html}"), 5),
-            (
-                format!(
-                    "202 Accepted\r\n{}: challenge\r\nSet-Cookie: x=y\r\n",
-                    waf::ACTION
-                ),
-                5,
-            ),
-            ("200 OK\r\nSet-Cookie: aws-waf-token=t\r\n".into(), 5),
-            (format!("400 Bad Request\r\n{JSON}"), 60),
+        let challenge = format!(
+            "202 Accepted\r\n{}: challenge\r\nSet-Cookie: x=y",
+            waf::ACTION
+        );
+        let captcha = format!("405 Not Allowed\r\n{}: captcha\r\n\r\nno", waf::ACTION);
+        for answer in [
+            "503 Unavailable",
+            "429 Too Many\r\n\r\n{}",
+            "408 Timeout",
+            "402 Payment Required\r\n\r\n{}",
+            "403 Forbidden\r\n\r\n <html>firewall</html>",
+            "200 OK\r\nSet-Cookie: aws-waf-token=t",
+            &challenge,
+            &captcha,
+            "",
         ] {
-            let f = Fake::new(None, &[&answer]);
+            let f = Fake::new(None, &[answer]);
             f.request().await.unwrap_err();
             assert_eq!(f.auth.session().unwrap(), None, "{answer}");
             assert!(!f.auth.refused(), "{answer}");
             let e = f.request().await.unwrap_err();
-            assert!(e.contains(&format!("in {minutes} min")), "{answer}: {e}");
+            assert!(e.contains("in 5 min"), "{answer}: {e}");
             assert_eq!(f.asked(), 1, "{answer}");
             f.will_answer(&signed_in());
-            assert_eq!(f.time_passes().await, minutes, "{answer}");
+            assert_eq!(f.time_passes().await, 5, "{answer}");
             f.request().await.unwrap();
             assert_eq!(f.asked(), 2, "{answer}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_session_that_cannot_be_stored_still_works() {
+        let mut f = Fake::new(None, &[&signed_in()]);
+        f.auth.write = |_, value| value.map_or(Ok(()), |_| Err("locked".into()));
+        f.request().await.unwrap();
+        f.request().await.unwrap();
+        assert_eq!(f.asked(), 1);
+        assert!(f.auth.set_secret(PASSWORD, Some("two")).is_err());
     }
 
     #[tokio::test]
@@ -1093,11 +1103,20 @@ mod tests {
         f.save("three").await.unwrap();
         assert!(!f.auth.refused());
         f.request().await.unwrap();
+        // Refused, and saved again as it is.
+        f.auth.login.lock().await.refused = true;
+        let mut gate = f.auth.login.lock().await;
+        f.auth.saved(&mut gate, &f.host(), false).await.unwrap();
+        f.auth.saved(&mut gate, &f.host(), false).await.unwrap();
+        drop(gate);
         // Also right after another sign-in, and although there is a session.
         f.will_answer(&refusal());
         f.save("four").await.unwrap_err();
         f.request().await.unwrap_err();
-        assert_eq!(*f.asked.lock().unwrap(), ["one", "two", "three", "four"]);
+        assert_eq!(
+            *f.asked.lock().unwrap(),
+            ["one", "two", "three", "three", "four"]
+        );
     }
 
     #[tokio::test]

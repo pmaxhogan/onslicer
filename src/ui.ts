@@ -107,7 +107,8 @@ export interface AuthForm {
 
 // A save from the settings dialog sends only what the user filled in, so empty
 // secret fields keep the stored values. The username is not secret and is
-// prefilled, so it is sent only when it changed.
+// prefilled, so it is always sent: a save that failed may have stored another
+// one than `current` says. Blank without a known one means it was not loaded.
 export function buildAuthInput(form: AuthForm, current: AuthSettings | null): AuthInput {
   const input: AuthInput = { mode: form.mode };
   const put = (key: "accessKey" | "secretKey" | "password" | "session", value: string) => {
@@ -119,7 +120,7 @@ export function buildAuthInput(form: AuthForm, current: AuthSettings | null): Au
     put("secretKey", form.secretKey);
   } else if (form.mode === "password") {
     const username = form.username.trim();
-    if (username !== (current?.username ?? "")) input.username = username;
+    if (username || current?.username) input.username = username;
     put("password", form.password);
   } else {
     put("session", form.session);

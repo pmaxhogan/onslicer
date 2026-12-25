@@ -146,11 +146,18 @@ describe("buildAuthInput", () => {
     ).toEqual({ mode: "apiKey", accessKey: "on_a", secretKey: "s" });
   });
 
-  it("sends the username only when it changed", () => {
+  it("sends the username also when it looks unchanged", () => {
     const current = auth({ mode: "password", username: "a@b.c", hasPassword: true });
+    // The save before this one, with a typo, failed but was stored.
     expect(buildAuthInput(form({ mode: "password", username: "a@b.c" }), current)).toEqual({
       mode: "password",
+      username: "a@b.c",
     });
+    expect(buildAuthInput(form({ mode: "password" }), current)).toEqual({
+      mode: "password",
+      username: "",
+    });
+    expect(buildAuthInput(form({ mode: "password" }), null)).toEqual({ mode: "password" });
     expect(
       buildAuthInput(form({ mode: "password", username: "x@y.z", password: "pw" }), current),
     ).toEqual({ mode: "password", username: "x@y.z", password: "pw" });
