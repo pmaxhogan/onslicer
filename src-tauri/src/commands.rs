@@ -212,7 +212,7 @@ pub async fn finish_staged(
     taken: Vec<String>,
     refused: Vec<String>,
 ) -> Result<(), String> {
-    let (mut back, mut has) = (vec![], vec![]);
+    let (mut back, mut has, mut added) = (vec![], vec![], vec![]);
     staged().retain(|(project, swap)| {
         if *project != path {
             return true;
@@ -222,6 +222,7 @@ pub async fn finish_staged(
         if no {
             back.push(swap.clone());
         } else if yes {
+            added.extend(swap.added.clone().map(|key| (path.clone(), key)));
             has.push((
                 path.clone(),
                 swap.link.clone(),
@@ -232,7 +233,9 @@ pub async fn finish_staged(
     });
     project::undo(&back).await;
     // Its file does not say so before it is saved.
-    app.state::<Checks>().take(has);
+    let checks = app.state::<Checks>();
+    checks.take(has);
+    checks.add(added);
     library::list(&app).await.map(|_| ())
 }
 
@@ -404,7 +407,8 @@ pub async fn send_to_project(
         }
         (SendTo::Existing { path }, Some(tool)) => project::add(tool, path, &parts, layout).await?,
         (SendTo::Open { path }, _) => {
-            let new = project::stage_add(&Cli::find()?, path, &parts, layout).await?;
+            let unsaved = app.state::<Checks>().added(path);
+            let new = project::stage_add(&Cli::find()?, path, &parts, layout, unsaved).await?;
             remember_staged(path, &new.staged.swaps);
             let added = new.staged.swaps.len();
             let swaps = new.staged.swaps.into_iter();

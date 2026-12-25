@@ -8,7 +8,7 @@
 //! exports, for all others every `ALL`, at the start and when the user looks
 //! at the projects.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
@@ -185,6 +185,8 @@ struct State {
     /// Whether anybody said what is open.
     open_known: bool,
     taken: BTreeSet<Taken>,
+    /// The request keys of parts that the open project got since it was saved.
+    added: BTreeSet<(PathBuf, String)>,
     /// Updates the "automatic" setting tried: a refusal is not tried again
     /// until the part changes once more.
     tried: BTreeSet<Taken>,
@@ -271,6 +273,16 @@ impl Checks {
         }
     }
 
+    pub fn add(&self, added: impl IntoIterator<Item = (PathBuf, String)>) {
+        self.state().added.extend(added);
+    }
+
+    pub fn added(&self, project: &Path) -> HashSet<String> {
+        let state = self.state();
+        let here = state.added.iter().filter(|a| a.0 == project);
+        here.map(|(_, key)| key.clone()).collect()
+    }
+
     /// What the open project has and its file does not yet, by link.
     pub fn unsaved(&self, project: &Path) -> BTreeMap<String, String> {
         let state = self.state();
@@ -335,9 +347,9 @@ impl Checks {
             return false;
         }
         // Saved, so its file says it; or closed, so it is lost.
-        state
-            .taken
-            .retain(|(path, ..)| open.dirty && open.path.as_ref() == Some(path));
+        let unsaved = |path: &PathBuf| open.dirty && open.path.as_ref() == Some(path);
+        state.taken.retain(|(path, ..)| unsaved(path));
+        state.added.retain(|(path, _)| unsaved(path));
         let away = open.active == Some(false);
         let since = state.schedule.away_since;
         state.schedule.away_since = away.then(|| since.unwrap_or_else(Instant::now));
@@ -759,10 +771,13 @@ mod tests {
         let unsaved = c.unsaved(Path::new("/a"));
         assert_eq!(unsaved, [("l_1".into(), "s2".into())].into());
         assert!(c.unsaved(Path::new("/b")).is_empty());
+        c.add([("/a".into(), "rk_1".into())]);
+        assert_eq!(c.added(Path::new("/a")).len(), 1);
         assert!(!c.set_open(open("/a", true), false), "not news");
         assert!(c.is_taken(&taken));
         c.set_open(open("/a", false), false);
         assert!(!c.is_taken(&taken));
+        assert!(c.added(Path::new("/a")).is_empty());
         c.set_open(open("/a", true), false);
         c.take([taken.clone()]);
         c.set_open(open("/b", true), false);

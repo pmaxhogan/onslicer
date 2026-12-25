@@ -487,6 +487,9 @@ async function applyToOpen(
   }
 }
 
+// Only its file says which parts were deleted.
+const SAVE_IF_DELETED = "If you deleted it, save the project and send it again.";
+
 async function addToOpen(sent: Sent, staged: AddParts): Promise<void> {
   const names = new Map(
     staged.parts.map((p) => [String(p.link.id), fileName(p.file).replace(/\.stl$/i, "")]),
@@ -496,7 +499,7 @@ async function addToOpen(sent: Sent, staged: AddParts): Promise<void> {
   keepWarnings(to, linkWarnings(results, names));
   const { text, bad } = appliedText(results, names, "added");
   const rest = [
-    ...sent.present.map((p) => `${p}: already there`),
+    ...sent.present.map((p) => `${p}: already there. ${SAVE_IF_DELETED}`),
     ...sent.failed.map((f) => `Not exported: ${f}`),
   ];
   toast([text, ...rest].join("\n"), bad || sent.failed.length > 0, 8000);
@@ -535,7 +538,14 @@ async function send(thenOpen: boolean): Promise<void> {
     if (sending === s) $<HTMLDialogElement>("#send").close();
     if (to.kind === "open") {
       if (sent.staged) await addToOpen(sent, sent.staged);
-      else toast(sentText(sent, "the open project"), sent.failed.length > 0, 6000);
+      else {
+        const text = sentText(sent, "the open project");
+        toast(
+          `${text}\n${sent.present.length ? SAVE_IF_DELETED : ""}`.trim(),
+          sent.failed.length > 0,
+          8000,
+        );
+      }
       return;
     }
     const name = fileName(sent.path).replace(/\.3mf$/i, "");

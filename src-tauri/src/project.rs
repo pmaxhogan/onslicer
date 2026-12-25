@@ -306,6 +306,8 @@ pub struct Swap {
     pub old: Option<PathBuf>,
     /// The revision of the new one.
     pub sig: String,
+    /// The request key of a part that was not in the project before.
+    pub added: Option<String>,
 }
 
 /// By link: the revision (as `sig16`) that an open project has and its file does not yet.
@@ -376,6 +378,7 @@ async fn swap(
         file,
         old,
         sig: change.part.sig.clone(),
+        added: None,
     })
 }
 
@@ -802,17 +805,20 @@ pub struct StagedParts {
     pub present: Vec<String>,
 }
 
+/// `unsaved`: request keys that the open project has and its file does not yet.
 pub async fn stage_add(
     tool: &impl Tool,
     project: &Path,
     parts: &[NewPart],
     layout: ObjectLayout,
+    unsaved: HashSet<String>,
 ) -> Result<StagedParts, String> {
     let _guard = WRITING.lock().await;
     let folder = project.parent().ok_or("not a project file")?;
     let (mut data, mut used) = read_links(project).await?;
     drop_deleted(tool, project, &mut data, parts).await?;
-    let (parts, present) = distinct(parts, request_keys(&data));
+    let have = &request_keys(&data) | &unsaved;
+    let (parts, present) = distinct(parts, have);
     used.extend(names_in(folder));
     let before = data["links"].as_array().map_or(0, Vec::len);
     let mut files = vec![];
@@ -829,6 +835,7 @@ pub async fn stage_add(
         file: file.clone(),
         old: None,
         sig: link["applied"]["sig"].as_str().unwrap_or_default().into(),
+        added: link["request_key"].as_str().map(String::from),
     });
     let one = in_one_object(layout, &parts);
     Ok(StagedParts {
@@ -1817,13 +1824,23 @@ pub mod tests {
         let made = create(&tool, &lib, "box", &dir.0, &new[..1], PER_PART).await;
         let project = made.unwrap().path.unwrap();
         let before = std::fs::read(&project).unwrap();
-        let added = stage_add(&tool, &project, &new, PER_PART).await.unwrap();
+        let none = HashSet::new();
+        let added = stage_add(&tool, &project, &new, PER_PART, none)
+            .await
+            .unwrap();
         assert_eq!(added.present, ["JHD"]);
         assert_eq!((added.copies, added.one_object), (vec![1], None));
         assert_eq!(added.staged.links[0]["mesh_file"], "JFD.stl");
         assert!(std::fs::read(&project).unwrap() == before);
         let mesh = project.with_file_name("JFD.stl");
         assert!(mesh.is_file());
+        // The project that is open has it, although its file does not say so.
+        let has = added.staged.swaps[0].added.clone().into_iter().collect();
+        let again = stage_add(&tool, &project, &new, PER_PART, has)
+            .await
+            .unwrap();
+        assert_eq!(again.present, ["JHD", "JFD"]);
+        assert!(again.staged.swaps.is_empty());
         undo(&added.staged.swaps).await;
         assert!(!mesh.exists());
     }
@@ -1840,7 +1857,10 @@ pub mod tests {
         let before = ids();
         tool.deleted = vec!["JHD.stl".into()];
         std::fs::remove_file(project.with_file_name("JHD.stl")).unwrap();
-        let staged = stage_add(&tool, &project, &new, PER_PART).await.unwrap();
+        let none = HashSet::new();
+        let staged = stage_add(&tool, &project, &new, PER_PART, none)
+            .await
+            .unwrap();
         assert_eq!(staged.present, ["JFD"]);
         assert_eq!(staged.staged.links.len(), 1);
         // The slicer refuses a name that any of its links has, also without
