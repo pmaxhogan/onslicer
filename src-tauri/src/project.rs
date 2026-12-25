@@ -475,8 +475,9 @@ async fn project_state(project: &Path) -> Option<String> {
 #[derive(Default, Debug, PartialEq)]
 struct Target {
     guids: Vec<String>,
-    /// The project has no copy of the old mesh, so the tool needs it.
-    needs_old: bool,
+    /// Those for which the tool needs the old mesh, as the project has no copy
+    /// of it. Given without need, a wrong one can stop the update.
+    need_old: Vec<String>,
 }
 
 fn target(seen: &Value, link: &str) -> Target {
@@ -499,12 +500,15 @@ fn target(seen: &Value, link: &str) -> Target {
         // Split off: the tool says what it cannot do with them.
         parts = pieces.iter().collect();
     }
+    let guids = |of: &dyn Fn(&Value) -> bool| {
+        let guid = |p: &&Value| p["guid"].as_str().map(String::from);
+        parts.iter().filter(|p| of(p)).filter_map(guid).collect()
+    };
+    let unverified = entry["state"] == "unverified";
     Target {
-        guids: parts
-            .iter()
-            .filter_map(|p| Some(p["guid"].as_str()?.to_string()))
-            .collect(),
-        needs_old: entry["state"] == "unverified",
+        guids: guids(&|_| true),
+        // Only its name says which body of the mesh the part is.
+        need_old: guids(&|p| unverified || p["source"]["split_from"]["by"] == "name"),
     }
 }
 
@@ -649,7 +653,7 @@ async fn update_once(
             let to = target(&seen, &swap.link);
             for guid in &to.guids {
                 args.extend(["--part".into(), part_arg(guid, &swap.file)]);
-                if let Some(old) = swap.old.as_ref().filter(|_| to.needs_old) {
+                if let Some(old) = swap.old.as_ref().filter(|_| to.need_old.contains(guid)) {
                     args.extend(["--old-part".into(), part_arg(guid, old)]);
                 }
             }
@@ -1450,31 +1454,39 @@ pub mod tests {
 
     #[test]
     fn parts_are_named_by_what_the_project_has_now() {
-        let part = |i: u32, guid: &str, cut: Value| json!({ "index": i, "guid": guid, "source": { "cut_from": cut } });
+        let part = |i: u32, guid: &str, cut: Value, split: &str| {
+            json!({ "index": i, "guid": guid,
+            "source": { "cut_from": cut, "split_from": { "by": split } } })
+        };
         let link = |state: &str, parts: Value, pieces: Value| json!({ "id": "l_1", "state": state, "parts": parts, "pieces": pieces });
         let at = |i: u32| json!({ "object_id": 7, "part": i });
         let of = |link: Value| {
-            let parts = [part(0, "a", json!(null)), part(1, "b", json!("lid.stl"))];
+            let parts = [
+                part(0, "a", json!(null), ""),
+                part(1, "b", json!("lid.stl"), ""),
+                part(2, "c", json!(null), "name"),
+                part(3, "d", json!(null), "mesh"),
+            ];
             let seen = json!({ "links": [link], "objects": [{ "id": 7, "parts": parts }] });
             let t = target(&seen, "l_1");
-            (t.guids.join(","), t.needs_old)
+            (t.guids.join(","), t.need_old.join(","))
         };
         assert_eq!(
             of(link("applied", json!([at(0)]), json!([at(1)]))),
-            ("a,b".into(), false)
+            ("a,b".into(), String::new())
         );
         assert_eq!(
             of(link("unverified", json!([at(0)]), json!([]))),
-            ("a".into(), true)
+            ("a".into(), "a".into())
         );
-        // Nothing but a split-off body: the tool is asked, and says no.
+        // Nothing but split-off bodies: the old mesh tells which they are.
         assert_eq!(
-            of(link("only-pieces", json!([]), json!([at(0)]))),
-            ("a".into(), false)
+            of(link("only-pieces", json!([]), json!([at(2), at(3)]))),
+            ("c,d".into(), "c".into())
         );
         assert_eq!(
             of(link("no-part", json!([]), json!([]))),
-            (String::new(), false)
+            (String::new(), String::new())
         );
         assert_eq!(target(&json!({}), "l_1"), Target::default());
     }
@@ -1780,6 +1792,50 @@ pub mod tests {
                 assert_eq!(next.updated, 1);
             }
             assert!(results[0] != results[1], "they are different cuts");
+        }
+    }
+
+    /// On `split*.3mf` of `ONSLICER_SAMPLE`: a part that was split into its
+    /// bodies, and gets one more.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_updates_split_parts() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap());
+        let made = |dir: &Path| dir.join("cache");
+        for (name, beside, works) in [
+            ("split", true, true),
+            ("split-not-recorded", true, true),
+            // Its own copy is enough.
+            ("split-not-recorded", false, true),
+            ("split-no-source", true, true),
+            ("split-no-source", false, false),
+        ] {
+            let dir = TempDir::new();
+            let (project, mesh) = (dir.0.join("split.3mf"), dir.0.join("part.stl"));
+            std::fs::copy(sample.join(format!("{name}.3mf")), &project).unwrap();
+            if beside {
+                std::fs::copy(sample.join("split/part.stl"), &mesh).unwrap();
+            }
+            let mut part = parts(&made(&dir.0), &sources("e1", &["JHD"])).await[0].clone();
+            part.pinned.file = sample.join("split/added/part.stl");
+            let new = std::fs::read(&part.pinned.file).unwrap();
+            part.pinned.export.fp = crate::mesh::fingerprint(&new).unwrap();
+            let before = std::fs::read(&project).unwrap();
+            let change = [change("l_0", &part)];
+            let done = update(&tool, &project, &change, &Answers::default()).await;
+            let done = done.unwrap();
+            let changed = std::fs::read(&project).unwrap() != before;
+            assert_eq!(changed, works, "{name} {beside}: {done:?}");
+            match done.outcome {
+                Outcome::Done { warnings } if works => {
+                    assert!(warnings.iter().any(|w| w.contains("added")), "{warnings:?}");
+                }
+                Outcome::Refused { reasons } if !works => {
+                    assert!(reasons[0].contains("is missing"), "{reasons:?}");
+                }
+                other => panic!("{name} {beside}: {other:?}"),
+            }
         }
     }
 }

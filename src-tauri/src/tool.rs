@@ -238,8 +238,18 @@ fn text(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_string()
 }
 
-/// Refusals of what the slicer itself can do, in an open project.
-const ONLY_OPEN: [&str; 2] = ["cut-body-added", "split-part"];
+/// Refusals where the text of the tool asks for what no user of the page can do.
+fn refusal(code: &str, said: String) -> String {
+    match code {
+        // The slicer itself can do it.
+        "cut-body-added" => said + " (This part was split. Open the project and update it there.)",
+        // We gave the old mesh if there was one.
+        "split-part" | "old-mesh-differs" => {
+            "The mesh that this part was made from is missing, so it cannot be updated.".into()
+        }
+        _ => said,
+    }
+}
 
 /// The findings of one of `levels`, with the part each is about.
 fn findings(json: &Value, levels: &[&str]) -> Vec<String> {
@@ -250,8 +260,8 @@ fn findings(json: &Value, levels: &[&str]) -> Vec<String> {
         .map(|f| {
             let mut said = text(&f["text"]);
             let code = f["code"].as_str().unwrap_or_default();
-            if f["level"] == "refuse" && ONLY_OPEN.contains(&code) {
-                said += " (This part was split. Open the project and update it there.)";
+            if f["level"] == "refuse" {
+                said = refusal(code, said);
             }
             match f["name"].as_str() {
                 Some(part) => format!("{part}: {said}"),
@@ -378,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn a_split_part_is_sent_to_the_open_project() {
+    fn a_refused_split_part_says_what_can_be_done() {
         let why = |code: &str| {
             let finding = json!({ "level": "refuse", "code": code, "text": "no", "name": "a.stl" });
             match outcome(3, &json!({ "findings": [finding] })) {
@@ -386,9 +396,11 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         };
-        for code in ["cut-body-added", "split-part"] {
-            assert!(why(code).starts_with("a.stl: no"));
-            assert!(why(code).contains("Open the project"));
+        assert!(why("cut-body-added").starts_with("a.stl: no"));
+        assert!(why("cut-body-added").contains("Open the project"));
+        for code in ["split-part", "old-mesh-differs"] {
+            assert!(why(code).starts_with("a.stl: The mesh"));
+            assert!(!why(code).contains("Open the project"));
         }
         assert_eq!(why("cut-bodies-merged"), "a.stl: no");
         // Later tools only warn of it: they have done it themselves.
