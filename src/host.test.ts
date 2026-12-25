@@ -54,11 +54,21 @@ describe("Host", () => {
     h.receive({ type: "host.applyResult", payload: { projectPath: "/b.3mf", results: [] } });
     const results = [{ linkId: "l_1", ok: true, status: "updated" }];
     h.receive({ type: "host.applyResult", payload: { projectPath: "/a.3mf", results } });
-    await expect(change).resolves.toEqual(results);
+    await expect(change).resolves.toEqual({ results });
 
     const add = h.apply("host.addParts", { projectPath: "/a.3mf", parts: [], oneObject: null });
     h.receive({ type: "host.result", id: "2", ok: false, error: "not open" });
     await expect(add).rejects.toBe("not open");
+  });
+
+  it("hands on what the user has to decide first", async () => {
+    const { h } = host();
+    const change = h.apply("host.reloadLinked", { projectPath: "/a.3mf", updates: [] });
+    h.receive({ type: "host.result", id: "1", ok: true });
+    const question = { kind: "moved", parts: [] };
+    const payload = { projectPath: "/a.3mf", results: [], question };
+    h.receive({ type: "host.applyResult", payload });
+    await expect(change).resolves.toEqual({ results: [], question });
   });
 
   it("hands events on and ignores what it does not know", () => {

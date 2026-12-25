@@ -275,9 +275,8 @@ export type SendTo =
   | { kind: "open"; path: string };
 
 // What came of a write to a project; only "done" has written anything.
-export type Outcome =
-  | { kind: "done"; warnings: string[] }
-  | { kind: "refused"; reasons: string[] }
+// The user has to decide before anything changes.
+export type Undecided =
   | { kind: "moved"; parts: { meshFile: string; cut: boolean; stay: string; follow: string }[] }
   | {
       // Cut parts that changed a lot. Sizes in mm; `stayed` 0 to 1.
@@ -288,7 +287,12 @@ export type Outcome =
         sizeAfter: number[];
         stayed: number | null;
       }[];
-    }
+    };
+
+export type Outcome =
+  | Undecided
+  | { kind: "done"; warnings: string[] }
+  | { kind: "refused"; reasons: string[] }
   | { kind: "open" }
   | { kind: "changed" }
   | { kind: "failed"; error: string };
@@ -320,6 +324,8 @@ export interface ReloadLinked {
     newFile: string;
     link: Record<string, unknown>;
   }[];
+  // To the questions so far, for all of them.
+  answers?: Answers;
 }
 
 // invoke("get_check_status"): the program looks for changes by itself.

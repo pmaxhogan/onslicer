@@ -29,7 +29,8 @@ only prints its usage.
   challenges the request (else that step says SKIPPED)
 - `cargo test credential_store -- --ignored` - round trip through the real credential store
 - `ONSLICER_CLI=<onslicer-cli> ONSLICER_TEMPLATE=<any .3mf the slicer saved> cargo test --lib -- --ignored
-the_real_tool` - projects made, extended and updated by the real tool
+the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER_SAMPLE`: `tests/onslicer/project/sample`
+  of the slicer's repo)
 - `ONSLICER_CAPTURES=<folder> cargo test --lib -- --ignored captures` - the parsers on saved real answers (private,
   never in this public repo)
 - `node scripts/signed-in-check.mjs` - what only a real sign-in shows, step by step with a person (see its head)

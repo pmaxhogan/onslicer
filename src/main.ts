@@ -397,16 +397,32 @@ async function chosenTemplate(): Promise<string> {
 }
 
 // The host answered for some links, or for none at all: files of the ones it
-// did not take go away again.
+// did not take go away again. Null: a question was left open, and nothing
+// changed.
 async function applyToOpen(
   type: "host.addParts" | "host.reloadLinked",
   payload: AddParts | ReloadLinked,
   ids: string[],
-): Promise<ApplyResult[]> {
+  name: string,
+): Promise<ApplyResult[] | null> {
   if (!host) throw new Error("no host");
   const path = payload.projectPath;
   try {
-    const results = await host.apply(type, payload as AddParts & ReloadLinked);
+    let answers: Answers | undefined;
+    let results: ApplyResult[];
+    for (;;) {
+      const message = answers ? { ...payload, answers } : payload;
+      const applied = await host.apply(type, message as AddParts & ReloadLinked);
+      results = applied.results;
+      const asked = applied.question && question(applied.question);
+      if (!asked) break;
+      const answer = await askQuestion(name, asked);
+      if (!answer) {
+        await api.finishStaged(path, [], ids);
+        return null;
+      }
+      answers = { ...answers, ...answer };
+    }
     const of = (ok: boolean) => results.filter((r) => r.ok === ok).map((r) => r.linkId);
     await api.finishStaged(path, of(true), of(false));
     return results;
@@ -420,7 +436,8 @@ async function addToOpen(sent: Sent, staged: AddParts): Promise<void> {
   const names = new Map(
     staged.parts.map((p) => [String(p.link.id), fileName(p.file).replace(/\.stl$/i, "")]),
   );
-  const results = await applyToOpen("host.addParts", staged, [...names.keys()]);
+  const to = fileName(staged.projectPath).replace(/\.3mf$/i, "");
+  const results = (await applyToOpen("host.addParts", staged, [...names.keys()], to)) ?? [];
   const { text, bad } = appliedText(results, names, "added");
   const rest = [
     ...sent.present.map((p) => `${p}: already there`),
@@ -695,17 +712,20 @@ function tellNews(): void {
   else toast(text, false, 6000);
 }
 
-async function updateProject(p: ProjectView, answers: Answers = {}): Promise<void> {
+async function updateProject(p: ProjectView): Promise<void> {
   if (updating.has(p.path)) return;
   updating.add(p.path);
   renderView();
   try {
     if (openInHost(p.path)) return await updateOpen(p);
-    const done = await api.updateProject(p.path, answers);
-    const asked = question(done.outcome);
-    if (asked) {
-      askQuestion(p, asked, answers);
-      return;
+    let answers: Answers = {};
+    let done = await api.updateProject(p.path, answers);
+    // There can be a second question; the tool wants all answers together.
+    for (let asked; (asked = question(done.outcome));) {
+      const answer = await askQuestion(p.name, asked);
+      if (!answer) return;
+      answers = { ...answers, ...answer };
+      done = await api.updateProject(p.path, answers);
     }
     const { text, bad } = updatedText(done, p.name);
     toast(text, bad, text.includes("\n") ? 12000 : 5000);
@@ -715,39 +735,43 @@ async function updateProject(p: ProjectView, answers: Answers = {}): Promise<voi
   }
 }
 
-// The host reloads the parts itself, and asks its own questions.
+// The host reloads the parts itself.
 async function updateOpen(p: ProjectView): Promise<void> {
   if (!host?.can("host.reloadLinked")) throw new Error(SAVE_AND_CLOSE);
   const staged = await api.stageUpdate(p.path);
   const ids = staged.updates.map((u) => u.linkId);
-  const results = await applyToOpen("host.reloadLinked", staged, ids);
+  const results = await applyToOpen("host.reloadLinked", staged, ids, p.name);
+  if (!results) return;
   const names = new Map(p.links.map((l) => [l.id, l.source.part_name]));
   const { text, bad } = appliedText(results, names, "updated");
   toast(text, bad, 8000);
 }
 
-function askQuestion(p: ProjectView, asked: Question, answers: Answers): void {
+// Null when the user closes it without an answer.
+async function askQuestion(name: string, asked: Question): Promise<Answers | null> {
   const dlg = $<HTMLDialogElement>("#question");
-  $("#question-title").textContent = `Update ${p.name}`;
+  $("#question-title").textContent = `Update ${name}`;
   $("#question-text").textContent = asked.text;
   $("#question-parts").innerHTML = `<dl>${asked.parts
     .map(
       (part) => `<dt>${esc(part.name)}</dt>${part.lines.map((l) => `<dd>${esc(l)}</dd>`).join("")}`,
     )
     .join("")}</dl>`;
+  let answer: Answers | null = null;
   $("#question-1").hidden = asked.choices.length < 2;
   asked.choices.forEach((choice, i) => {
     const button = $(`#question-${i}`);
     button.textContent = choice.label;
     button.onclick = () => {
+      answer = choice.answers;
       dlg.close();
-      // There can be a second question; the tool wants all answers together.
-      updateProject(p, { ...answers, ...choice.answers }).catch((e) =>
-        toast(errMsg(e), true, 8000),
-      );
     };
   });
+  // Something else may have been opened during a slow update.
+  await closed($<HTMLDialogElement>("#settings"));
   dlg.showModal();
+  await closed(dlg);
+  return answer;
 }
 
 function renderProjects(): void {

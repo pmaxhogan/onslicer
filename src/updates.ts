@@ -101,5 +101,7 @@ export function appliedText(
     // The user's own answer is not an error.
     bad ||= r.status !== "declined";
   }
+  for (const r of results)
+    for (const w of r.warnings ?? []) lines.push(`${names.get(r.linkId) ?? "A part"}: ${w}`);
   return { text: lines.join("\n") || "Nothing changed", bad };
 }

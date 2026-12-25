@@ -95,6 +95,14 @@ describe("appliedText", () => {
       bad: false,
     });
   });
+  it("shows warnings of what was done", () => {
+    const warnings = ["2 connectors were removed"];
+    const done = { linkId: "l_1", ok: true, status: "updated", warnings } as const;
+    expect(appliedText([{ ...done, warnings: [...warnings] }], names, "updated")).toEqual({
+      text: "1 part updated. Save the project to keep it.\nlid: 2 connectors were removed",
+      bad: false,
+    });
+  });
   it("gives the reason of the app, or at least the kind of failure", () => {
     const failed = (error?: string) =>
       appliedText([{ linkId: "x", ok: false, status: "failed", error }], names, "added");

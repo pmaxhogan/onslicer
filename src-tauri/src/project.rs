@@ -1534,4 +1534,62 @@ pub mod tests {
         assert_eq!(sigs[3].as_deref(), Some("e:t2"));
         assert_eq!(sigs[2], links[2].sig);
     }
+
+    /// On a cut project: `ONSLICER_SAMPLE`, the folder
+    /// `tests/onslicer/project/sample` of the slicer's repo.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_asks_about_a_cut_part() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap());
+        let dir = TempDir::new();
+        let (project, mesh) = (dir.0.join("cut.3mf"), dir.0.join("part.stl"));
+        let fresh = || {
+            std::fs::copy(sample.join("cut.3mf"), &project).unwrap();
+            std::fs::copy(sample.join("part.stl"), &mesh).unwrap();
+        };
+        // The mesh of the sample in place of an exported one.
+        let made = parts(&dir.0.join("cache"), &sources("e1", &["JHD"])).await;
+        let to = |which: &str| {
+            let mut part = made[0].clone();
+            part.pinned.file = sample.join(which).join("part.stl");
+            let bytes = std::fs::read(&part.pinned.file).unwrap();
+            part.pinned.export.fp = crate::mesh::fingerprint(&bytes).unwrap();
+            change("l_0", &part)
+        };
+        let large = to("large");
+        // The one beside the project says in its header whose it is.
+        let same_mesh = |as_in: &Path| {
+            let of = |file: &Path| crate::mesh::fingerprint(&std::fs::read(file).unwrap());
+            of(&mesh) == of(&as_in.join("part.stl"))
+        };
+        let run = |change: &Change, when_unsure: Option<&str>| {
+            let answers = serde_json::from_value(json!({ "whenUnsure": when_unsure })).unwrap();
+            let (tool, project, change) = (&tool, &project, change.clone());
+            async move { update(tool, project, &[change], &answers).await.unwrap() }
+        };
+
+        fresh();
+        let asked = run(&large, None).await;
+        let Outcome::Unsure { parts } = &asked.outcome else {
+            panic!("{asked:?}");
+        };
+        assert_eq!(parts[0].mesh_file, "part.stl");
+        assert!(same_mesh(&sample), "nothing changed yet");
+
+        let skipped = run(&large, Some("skip")).await;
+        assert_eq!((skipped.updated, skipped.skipped), (0, 1), "{skipped:?}");
+        assert!(matches!(skipped.outcome, Outcome::Done { .. }));
+        assert!(same_mesh(&sample), "left as it was");
+
+        let applied = run(&large, Some("apply")).await;
+        assert_eq!((applied.updated, applied.skipped), (1, 0), "{applied:?}");
+        assert!(matches!(applied.outcome, Outcome::Done { .. }));
+        assert!(same_mesh(&sample.join("large")));
+
+        fresh();
+        let moved = run(&to("moved"), None).await;
+        assert!(matches!(moved.outcome, Outcome::Moved { .. }), "{moved:?}");
+        assert!(same_mesh(&sample));
+    }
 }

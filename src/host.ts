@@ -1,6 +1,6 @@
 // Talking to the program around the page. The messages are those of
 // onslicer/bridge/protocol.json in that program's repo.
-import type { AddParts, ReloadLinked } from "./types";
+import type { AddParts, ReloadLinked, Undecided } from "./types";
 
 // What became of one link of host.reloadLinked or host.addParts.
 export interface ApplyResult {
@@ -8,6 +8,14 @@ export interface ApplyResult {
   ok: boolean;
   status: "updated" | "unchanged" | "declined" | "refused" | "notFound" | "failed";
   error?: string;
+  // Also of a change that was made.
+  warnings?: string[];
+}
+
+export interface Applied {
+  results: ApplyResult[];
+  // Then nothing changed yet: the same message goes again with the answer.
+  question?: Undecided;
 }
 
 export interface HostMessages {
@@ -26,7 +34,7 @@ export interface HostMessages {
 export interface HostEvents {
   // What is open; null when that has no file yet.
   "host.projectChanged": { path: string | null; dirty: boolean; projectId?: string | null };
-  "host.applyResult": { projectPath: string; results: ApplyResult[] };
+  "host.applyResult": Applied & { projectPath: string };
 }
 
 type Handlers = {
@@ -36,7 +44,7 @@ type Handlers = {
 export class Host {
   private next = 1;
   private readonly waiting = new Map<string, (error: string | null) => void>();
-  private readonly applying = new Map<string, (results: ApplyResult[]) => void>();
+  private readonly applying = new Map<string, (applied: Applied) => void>();
   private methods = new Set<string>();
 
   constructor(
@@ -72,16 +80,16 @@ export class Host {
   async apply<K extends "host.reloadLinked" | "host.addParts">(
     type: K,
     payload: HostMessages[K],
-  ): Promise<ApplyResult[]> {
+  ): Promise<Applied> {
     const path = payload.projectPath;
-    const results = new Promise<ApplyResult[]>((resolve) => this.applying.set(path, resolve));
+    const applied = new Promise<Applied>((resolve) => this.applying.set(path, resolve));
     try {
       await this.send(type, payload);
     } catch (e) {
       this.applying.delete(path);
       throw e;
     }
-    return results;
+    return applied;
   }
 
   receive(message: unknown): void {
@@ -100,8 +108,8 @@ export class Host {
     } else if (m.type === "host.projectChanged") {
       this.handlers[m.type]?.(m.payload as HostEvents["host.projectChanged"]);
     } else if (m.type === "host.applyResult") {
-      const { projectPath, results } = m.payload as HostEvents["host.applyResult"];
-      this.applying.get(projectPath)?.(results ?? []);
+      const { projectPath, results, question } = m.payload as HostEvents["host.applyResult"];
+      this.applying.get(projectPath)?.({ results: results ?? [], question });
       this.applying.delete(projectPath);
     }
   }
