@@ -192,6 +192,8 @@ struct State {
     problems: Vec<String>,
     unsaved: BTreeMap<String, String>,
     not_updated: BTreeMap<PathBuf, String>,
+    /// To look at in a project that was updated, until it is opened.
+    to_look_at: BTreeMap<PathBuf, String>,
 }
 
 /// Managed state.
@@ -244,7 +246,8 @@ impl Checks {
         let all = state.problems.iter();
         let all = all
             .chain(state.unsaved.values())
-            .chain(state.not_updated.values());
+            .chain(state.not_updated.values())
+            .chain(state.to_look_at.values());
         let text = all.map(String::as_str).collect::<Vec<_>>().join("\n");
         drop(state);
         self.show(|s| s.error = Some(text).filter(|t| !t.is_empty()));
@@ -326,6 +329,9 @@ impl Checks {
         let away = open.active == Some(false);
         let since = state.schedule.away_since;
         state.schedule.away_since = away.then(|| since.unwrap_or_else(Instant::now));
+        if let Some(path) = &open.path {
+            state.to_look_at.remove(path);
+        }
         state.open = open;
         true
     }
@@ -341,6 +347,14 @@ impl Checks {
         let before = state.tried.len();
         state.tried.extend(updates.iter().cloned());
         state.tried.len() > before
+    }
+
+    /// Nobody saw this update happen.
+    fn look_at(&self, path: &Path, name: &str, what: &[String]) {
+        if !what.is_empty() {
+            let text = format!("{name} was updated. Look at it: {}", what.join("; "));
+            self.state().to_look_at.insert(path.into(), text);
+        }
     }
 
     fn is_open(&self, path: &Path) -> bool {
@@ -359,6 +373,7 @@ pub async fn opened(app: &AppHandle, open: Open, from_host: bool) -> Result<(), 
                 library::know(app, &path).await?;
             }
         }
+        checks.show_error();
         checks.reconsider();
         library::list(app).await?;
     }
@@ -537,6 +552,7 @@ async fn act(app: AppHandle, view: LibraryView, due: Vec<String>) {
                         let s = if n == 1 { "" } else { "s" };
                         done.push(format!("{n} part{s} updated in {name}"));
                     }
+                    checks.look_at(path, name, &u.updated.notable);
                     match not_done(&u.updated) {
                         None => continue,
                         Some(why) => why,
@@ -785,10 +801,33 @@ mod tests {
                 skipped,
                 outcome: Updated::Done { warnings: vec![] },
                 project_state: None,
+                notable: vec![],
             })
         };
         assert_eq!(of(0), None);
         assert!(of(1).unwrap().contains("decision"));
+    }
+
+    #[test]
+    fn what_an_automatic_update_left_out_is_told_until_the_project_is_opened() {
+        let checks = Checks::new();
+        checks.look_at(Path::new("/a.3mf"), "a", &[]);
+        checks.look_at(Path::new("/b.3mf"), "b", &["a new body".into()]);
+        checks.count(&LibraryView::default());
+        let error = || checks.status.borrow().error.clone();
+        assert_eq!(error().unwrap(), "b was updated. Look at it: a new body");
+        for (path, told) in [("/a.3mf", true), ("/b.3mf", false)] {
+            let path = Some(path.into());
+            checks.set_open(
+                Open {
+                    path,
+                    ..Open::default()
+                },
+                false,
+            );
+            checks.show_error();
+            assert_eq!(error().is_some(), told);
+        }
     }
 
     #[test]

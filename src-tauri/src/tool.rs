@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 const TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -273,6 +273,20 @@ fn findings(json: &Value, levels: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// What an update did that the user has to look at: bodies of a split part
+/// that came, went, or stayed as they were. The tool says it only once.
+pub fn notable(json: &Value) -> Vec<String> {
+    let codes = [
+        "cut-body-added",
+        "cut-body-gone",
+        "cut-body-left-out",
+        "split-part-left",
+    ];
+    let all = json["findings"].as_array().into_iter().flatten();
+    let some = all.filter(|f| codes.contains(&f["code"].as_str().unwrap_or_default()));
+    findings(&json!({ "findings": some.collect::<Vec<_>>() }), &["warn"])
+}
+
 /// The links whose parts were left as they were because the user said so.
 pub fn skipped(json: &Value) -> Vec<String> {
     let all = json["skipped"].as_array().into_iter().flatten();
@@ -363,7 +377,6 @@ pub fn outcome(code: i32, json: &Value) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
 
     use super::*;
 
@@ -408,6 +421,8 @@ mod tests {
         // Later tools only warn of it: they have done it themselves.
         let added = json!({ "level": "warn", "code": "cut-body-added", "text": "new" });
         let warnings = vec!["new".to_string()];
+        let other = json!({ "level": "warn", "code": "overlap", "text": "x" });
+        assert_eq!(notable(&json!({ "findings": [other, added] })), warnings);
         assert_eq!(
             outcome(0, &json!({ "contract": 4, "findings": [added] })),
             Outcome::Done { warnings }
