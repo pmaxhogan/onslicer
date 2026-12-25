@@ -28,6 +28,7 @@ Tauri 2 desktop app (Windows NSIS, macOS arm64 app/dmg): browse Onshape document
 - `src-tauri/src/` - Rust backend: `onshape.rs` HTTP client (manual redirects, auth only to
   https `*.onshape.com`, call counter, timeouts, 429/402 pause), `auth.rs` sign-in modes +
   credential store, `files.rs` atomic writes, `model.rs` pure logic with tests,
+  `quota.rs` pace and budget of background calls per sign-in mode (all its numbers),
   `data.rs` disk caches and exports, `slicers.rs` detection/selection/launch,
   `commands.rs` Tauri commands, `selftest.rs`, `settings.rs`
 - `.github/workflows/` - `ci.yml` (js, rust on Windows and macOS, coverage jobs on PRs and main), `build.yml`
@@ -40,6 +41,9 @@ Tauri 2 desktop app (Windows NSIS, macOS arm64 app/dmg): browse Onshape document
 - Every check for changes costs one call, and a tab that changed a refetch. Anything done per
   tracked export per check adds up to thousands of calls a day (it was once 18 a minute): keep
   failures from being retried (`SaveFailures`) and use the cached lists.
+- Only API key calls (and those of a private OAuth app) count toward Onshape's yearly limit, on 2xx
+  and 3xx answers; signed-in sessions do not. `quota.rs` slows and caps background work for keys
+  only; a new background call must go through `background_allowed`.
 - Onshape gives a part a new id after some edits. Its tracked export is then "gone": it stops
   updating and shows in Settings > Tracked exports.
 - `cache/exported.json` cannot be fetched again, unlike the other files in `cache/`. An unreadable

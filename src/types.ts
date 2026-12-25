@@ -1,7 +1,14 @@
 // JSON shapes of the document-browser Tauri commands, matching
 // src-tauri/src/model.rs. The auth and slicer shapes live in contract-types.ts.
 
-export type { AuthInput, AuthMode, AuthSettings, Slicer, SlicerState } from "./contract-types";
+export type {
+  AuthInput,
+  AuthMode,
+  AuthSettings,
+  CheckPace,
+  Slicer,
+  SlicerState,
+} from "./contract-types";
 
 // "none": use the cache when usable; "normal": refetch, keeping what provably
 // did not change; "full": refetch everything and drop dependent caches.
@@ -125,4 +132,15 @@ export interface CallStats {
   session: number;
   total: number;
   since: string | null;
+  keys: KeyUsage;
+}
+
+// Calls made with API keys, which count toward the plan's yearly limit.
+export interface KeyUsage {
+  today: number;
+  // The last 365 days.
+  year: number;
+  limit: number;
+  // Change checks and auto-save stop for the day at this many calls.
+  dayBudget: number;
 }

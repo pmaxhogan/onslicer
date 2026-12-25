@@ -31,6 +31,8 @@ use tauri::async_runtime::Mutex as AsyncMutex;
 use tauri::{AppHandle, State};
 use tauri_plugin_store::StoreExt;
 
+use crate::quota::{self, CheckPace};
+
 /// Keyring service name shared by every secret.
 pub const KEYRING_SERVICE: &str = "com.pmaxhogan.onslicer";
 
@@ -61,6 +63,8 @@ pub struct AuthSettings {
     pub username: String,
     pub has_password: bool,
     pub has_session: bool,
+    /// How often to check for changes in this mode.
+    pub check_pace: CheckPace,
 }
 
 /// A save from the settings dialog. For each field `None` keeps the stored
@@ -248,6 +252,7 @@ impl Auth {
             username: stored.username,
             has_password: self.secret(PASSWORD)?.is_some(),
             has_session: self.secret(SESSION)?.is_some(),
+            check_pace: quota::pace(stored.mode),
         })
     }
 }
@@ -307,6 +312,10 @@ pub async fn save_auth_settings(
 }
 
 // ---------- store ----------
+
+pub fn mode(app: &AppHandle) -> Result<AuthMode, String> {
+    Ok(load_stored(app)?.mode)
+}
 
 fn load_stored(app: &AppHandle) -> Result<StoredAuth, String> {
     let store = app.store(STORE_FILE).map_err(|e| e.to_string())?;

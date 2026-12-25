@@ -41,6 +41,11 @@ automatically) - no export -> save -> import dance.
    have saved or printed whose tab changed, overwriting it in place. Turning it on catches up on
    everything already out of date.
 
+   With **API keys** every call counts toward your Onshape plan's yearly limit (5,000 per user on
+   Professional), so onslicer then checks far less often, only while its window is focused, and
+   stops background work for the day once its share is used. Saving and printing always work.
+   Settings shows the count and the limit. Signed-in sessions are not limited this way.
+
 ## Development
 
 ```sh

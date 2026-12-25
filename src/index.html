@@ -580,7 +580,7 @@
       <h1>on<span>slicer</span></h1>
       <label
         id="autosave"
-        title="While onslicer is open, check Onshape every minute or so (also in the background) and re-export every saved or printed file whose tab changed, overwriting it in place"
+        title="While onslicer is open, check Onshape every minute or so (also in the background; far less often, and only while focused, with API keys) and re-export every saved or printed file whose tab changed, overwriting it in place"
       >
         <input id="autosave-toggle" type="checkbox" role="switch" />
         Auto-save
@@ -685,6 +685,20 @@
             >Secret key
             <input id="set-secret" type="password" autocomplete="off" placeholder="secret" />
           </label>
+          <label
+            >API calls a year your Onshape plan allows
+            <input id="set-limit" type="number" min="1" step="1" />
+          </label>
+          <div id="key-usage" class="hint"></div>
+          <div class="hint">
+            Only calls made with API keys use this up (Professional plan: 5,000 per user). To leave
+            them for your exports, onslicer checks for changes far less often with API keys, and
+            only while its window is focused. The count is this computer's own: if you use keys on
+            more than one, enter each one's share of the limit. Onshape's count:
+            <a href="https://cad.onshape.com/user/developer" target="_blank" rel="noreferrer"
+              >cad.onshape.com/user/developer</a
+            >.
+          </div>
         </div>
         <div class="mode-fields" data-mode="password">
           <label

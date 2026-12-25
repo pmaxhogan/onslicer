@@ -33,7 +33,7 @@ export class FocusPoller {
 
   constructor(
     private readonly check: () => Promise<boolean>,
-    private readonly intervalMs: number,
+    private intervalMs: number,
     private focused: boolean,
     private readonly clock: PollClock = systemClock,
   ) {}
@@ -54,6 +54,13 @@ export class FocusPoller {
       return;
     }
     this.resume();
+  }
+
+  // A new pace (the sign-in mode changed) counts from the last check.
+  setInterval(ms: number): void {
+    if (ms === this.intervalMs) return;
+    this.intervalMs = ms;
+    if (this.started && this.focused) this.resume();
   }
 
   // The user is back: forget the quiet run, and check now if one interval

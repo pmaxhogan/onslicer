@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
+use crate::quota::KeyUsage;
+
 /// How hard a fetch should try to bypass the disk cache.
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -295,6 +297,7 @@ pub struct CallStats {
     pub session: u64,
     pub total: u64,
     pub since: Option<String>,
+    pub keys: KeyUsage,
 }
 
 // ---------- pure helpers ----------

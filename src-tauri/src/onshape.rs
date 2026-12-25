@@ -4,15 +4,19 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, COOKIE, LOCATION, RETRY_AFTER};
+use reqwest::header::{
+    HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, COOKIE, LOCATION, RETRY_AFTER,
+};
 use reqwest::{redirect, Method, Response, StatusCode, Url};
 use tauri::async_runtime::Mutex as AsyncMutex;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Wry};
+use tauri_plugin_store::Store;
 
-use crate::auth::Auth;
+use crate::auth::{self, Auth, AuthMode};
 use crate::model::CallStats;
+use crate::quota::{self, CallLog, KeyUsage};
 use crate::settings;
 use crate::waf;
 
@@ -108,6 +112,13 @@ pub fn error_chain(e: &dyn std::error::Error) -> String {
         source = s.source();
     }
     out
+}
+
+fn call_log(store: &Store<Wry>) -> CallLog {
+    store
+        .get(settings::API_KEY_CALLS)
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
 }
 
 /// Managed state.
@@ -231,9 +242,12 @@ impl Onshape {
             if accept != ANY {
                 req = req.timeout(SMALL_TIMEOUT);
             }
+            // Whether this request counts toward the plan's yearly limit.
+            let mut metered = false;
             let waf_token = if onshape { self.waf_token() } else { None };
             if onshape {
                 let mut headers = auth.headers_for(app, &url).await?;
+                metered = headers.contains_key(AUTHORIZATION);
                 if let Some(t) = &waf_token {
                     add_cookie(&mut headers, waf::TOKEN_COOKIE, t)?;
                 }
@@ -284,7 +298,7 @@ impl Onshape {
                 );
             }
             if onshape && status.as_u16() < 400 {
-                self.count_call(app);
+                self.count_call(app, metered);
                 auth.note_response_cookies(res.headers());
                 if let Some(t) = waf::token_from_response(res.headers()) {
                     self.set_waf_token(t);
@@ -318,10 +332,10 @@ impl Onshape {
         Err(format!("too many redirects: {start}"))
     }
 
-    /// Our own estimate, to show roughly where the yearly allocation stands.
-    /// Onshape's count at https://cad.onshape.com/user/developer is
-    /// authoritative.
-    fn count_call(&self, app: &AppHandle) {
+    /// Our own count of the answers Onshape counts (2xx and 3xx), to show
+    /// roughly where the yearly limit stands. Onshape's count at
+    /// https://cad.onshape.com/user/developer is authoritative.
+    fn count_call(&self, app: &AppHandle, metered: bool) {
         self.session_calls.fetch_add(1, Ordering::Relaxed);
         let _guard = self.count_lock.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(store) = settings::store(app) else {
@@ -338,6 +352,37 @@ impl Onshape {
         if !has_since {
             store.set(settings::API_CALLS_SINCE, settings::now_iso());
         }
+        if metered {
+            let mut log = call_log(&store);
+            log.add(SystemTime::now());
+            if let Ok(v) = serde_json::to_value(&log) {
+                store.set(settings::API_KEY_CALLS, v);
+            }
+        }
+    }
+
+    fn key_usage(&self, app: &AppHandle) -> KeyUsage {
+        let store = settings::store(app).ok();
+        let log = store.as_deref().map(call_log).unwrap_or_default();
+        let limit = store
+            .and_then(|s| s.get(settings::API_CALL_LIMIT))
+            .and_then(|v| v.as_u64())
+            .filter(|n| *n > 0)
+            .unwrap_or(quota::DEFAULT_LIMIT);
+        log.usage(limit, SystemTime::now())
+    }
+
+    /// Fails when background work (change checks, auto-save) has to leave the
+    /// remaining API calls to what the user asks for. Never with a signed-in
+    /// session, whose calls Onshape does not count.
+    pub fn background_allowed(&self, app: &AppHandle) -> Result<(), String> {
+        if auth::mode(app)? != AuthMode::ApiKey {
+            return Ok(());
+        }
+        let _guard = self.count_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.key_usage(app)
+            .background_block(SystemTime::now())
+            .map_or(Ok(()), Err)
     }
 
     pub fn call_stats(&self, app: &AppHandle) -> CallStats {
@@ -350,6 +395,7 @@ impl Onshape {
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0),
             since: get(settings::API_CALLS_SINCE).and_then(|v| v.as_str().map(String::from)),
+            keys: self.key_usage(app),
         }
     }
 

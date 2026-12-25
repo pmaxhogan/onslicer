@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import type { AuthSettings, Doc, Element, SlicerState } from "./types";
 import {
   listWord,
+  parseCallLimit,
   autoSavedSummary,
   autoSaveFailedSummary,
   authConfigured,
   buildAuthInput,
+  checksRun,
   countTabs,
   elementTypeLabel,
   esc,
@@ -14,6 +16,7 @@ import {
   filterDocs,
   fmtDate,
   fmtWhen,
+  keyUsageSummary,
   plural,
   refreshSummary,
   secretPlaceholder,
@@ -38,6 +41,7 @@ const auth = (over: Partial<AuthSettings> = {}): AuthSettings => ({
   username: "",
   hasPassword: false,
   hasSession: false,
+  checkPace: { intervalSecs: 1800, unfocused: false },
   ...over,
 });
 
@@ -278,5 +282,31 @@ describe("tabLayout", () => {
       { kind: "tab", el: b },
       { kind: "tab", el: a },
     ]);
+  });
+});
+
+describe("metered API calls", () => {
+  it("sums up the calls against the plan's limit", () => {
+    expect(keyUsageSummary({ today: 12, year: 1340, limit: 5000, dayBudget: 13 })).toBe(
+      "1,340 of 5,000 API calls used in the last 365 days, 12 today. " +
+        "Change checks and auto-save stop for the day at 13.",
+    );
+  });
+
+  it("reads a typed limit, and only a usable one", () => {
+    expect(parseCallLimit(" 2500 ")).toBe(2500);
+    for (const bad of ["", "0", "-5", "1.5", "1e3", "5,000", "99999999999"]) {
+      expect(parseCallLimit(bad)).toBeNull();
+    }
+  });
+
+  it("checks unfocused only for auto-save, and never with API keys", () => {
+    const signedIn = { intervalSecs: 60, unfocused: true };
+    const keys = { intervalSecs: 1800, unfocused: false };
+    expect(checksRun(false, true, signedIn)).toBe(true);
+    expect(checksRun(false, false, signedIn)).toBe(false);
+    expect(checksRun(false, true, keys)).toBe(false);
+    expect(checksRun(false, true, null)).toBe(false);
+    expect(checksRun(true, false, keys)).toBe(true);
   });
 });

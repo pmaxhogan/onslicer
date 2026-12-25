@@ -8,6 +8,7 @@ import { KeyedPool } from "./pool";
 import type {
   AuthMode,
   AuthSettings,
+  CheckPace,
   Doc,
   DocsResult,
   Element,
@@ -21,6 +22,7 @@ import {
   autoSavedSummary,
   autoSaveFailedSummary,
   buildAuthInput,
+  checksRun,
   countTabs,
   elementTypeLabel,
   esc,
@@ -29,7 +31,9 @@ import {
   filterDocs,
   fmtDate,
   fmtWhen,
+  keyUsageSummary,
   listWord,
+  parseCallLimit,
   plural,
   refreshSummary,
   secretPlaceholder,
@@ -162,8 +166,9 @@ function saveTitle(stale = false): string {
 // ---------- change checks ----------
 
 // Save buttons (keyed by exportKey) whose tab changed in Onshape since their
-// last save or print. Filled by the once-a-minute check, which runs while the
-// window is focused, or all the time while auto-save is on.
+// last save or print. Filled by the change check, which runs while the window
+// is focused. While auto-save is on it runs all the time, except with API
+// keys, whose calls are metered.
 let staleKeys = new Set<string>();
 
 function applyStale(): void {
@@ -178,7 +183,8 @@ function markSaved(key: string): void {
   if (staleKeys.delete(key)) applyStale();
 }
 
-// Failures (offline, signed out, quota) toast once per streak, not every minute.
+// Failures (offline, signed out, calls to be saved) toast once per streak, not
+// on every check.
 let checkFailing = false;
 
 // Resolves to whether Onshape had news. Auto-saves are started but not waited
@@ -193,7 +199,7 @@ async function checkExports(): Promise<boolean> {
     if (autoSave) void autoSaveStale(res.due);
     return Boolean(res.docs?.changed);
   } catch (e) {
-    if (!checkFailing) toast("Checking for changes failed: " + errMsg(e), true, 6000);
+    if (!checkFailing) toast("Not checking for changes: " + errMsg(e), true, 6000);
     checkFailing = true;
     return false;
   } finally {
@@ -210,15 +216,24 @@ function checkNow(): Promise<boolean> {
 }
 
 let windowFocused = document.hasFocus();
-const poller = new FocusPoller(checkNow, 60_000, windowFocused);
+// How often to check comes with the sign-in settings, always before start().
+const poller = new FocusPoller(checkNow, 3_600_000, windowFocused);
+let pace: CheckPace | null = null;
+
+function applyPace(p: CheckPace): void {
+  pace = p;
+  poller.setInterval(p.intervalSecs * 1000);
+  syncPoller();
+}
 
 // ---------- auto-save ----------
 
-// While on, the poller runs unfocused too and stale targets are re-exported.
+// While on, stale targets are re-exported, and the poller runs unfocused too
+// where the pace allows it.
 let autoSave = false;
 
 function syncPoller(): void {
-  poller.setFocused(windowFocused || autoSave);
+  poller.setFocused(checksRun(windowFocused, autoSave, pace));
 }
 
 function onFocusChange(focused: boolean): void {
@@ -790,6 +805,7 @@ function showModeFields(): void {
 
 function fillAuthForm(s: AuthSettings): void {
   authSettings = s;
+  applyPace(s.checkPace);
   $<HTMLSelectElement>("#set-mode").value = s.mode;
   $<HTMLInputElement>("#set-username").value = s.username;
   const secrets: [string, boolean, string][] = [
@@ -816,7 +832,33 @@ async function openSettings(): Promise<void> {
     $("#set-error").hidden = false;
   }
   if (!dlg.open) dlg.showModal();
-  await Promise.all([refreshSlicers(), renderTracked()]);
+  await Promise.all([refreshSlicers(), renderTracked(), renderKeyUsage()]);
+}
+
+// What the API keys used up, next to the plan's limit.
+let callLimit = 0;
+
+async function renderKeyUsage(): Promise<void> {
+  const box = $("#key-usage");
+  try {
+    const { keys } = await api.getCallStats();
+    callLimit = keys.limit;
+    $<HTMLInputElement>("#set-limit").value = String(keys.limit);
+    box.textContent = keyUsageSummary(keys);
+  } catch (e) {
+    box.textContent = errMsg(e);
+  }
+}
+
+// Stores the yearly call limit if it was changed; blank keeps it.
+async function saveCallLimit(): Promise<void> {
+  const text = $<HTMLInputElement>("#set-limit").value;
+  if (!text.trim()) return;
+  const limit = parseCallLimit(text);
+  if (limit === null) throw new Error("The API call limit must be a whole number above 0");
+  if (limit === callLimit) return;
+  await api.setCallLimit(limit);
+  callLimit = limit;
 }
 
 // The exports being watched, those that vanished from Onshape first.
@@ -888,6 +930,7 @@ async function saveSettings(): Promise<void> {
   btn.disabled = true;
   errBox.hidden = true;
   try {
+    if (input.mode === "apiKey") await saveCallLimit();
     fillAuthForm(await api.saveAuthSettings(input));
   } catch (e) {
     errBox.textContent = errMsg(e);
@@ -967,6 +1010,7 @@ void (async () => {
     toast("Cannot read the sign-in settings: " + errMsg(e), true, 6000);
     return;
   }
+  applyPace(auth.checkPace);
   if (!authConfigured(auth)) {
     await openSettings();
     return;

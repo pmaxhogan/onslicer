@@ -94,16 +94,26 @@ pub async fn print_export(
     Ok(res)
 }
 
-/// Export targets whose tab changed in Onshape since their last save.
+/// Export targets whose tab changed in Onshape since their last save. Fails
+/// without a call when API calls have to be saved (quota.rs).
 #[tauri::command]
-pub async fn check_exports(app: AppHandle) -> Result<ExportCheck, String> {
+pub async fn check_exports(
+    app: AppHandle,
+    onshape: State<'_, Onshape>,
+) -> Result<ExportCheck, String> {
+    onshape.background_allowed(&app)?;
     data::check_exports(&app).await
 }
 
 /// Re-export a target from its export record (auto-save); `key` as in
 /// `ExportCheck::stale`.
 #[tauri::command]
-pub async fn resave_export(app: AppHandle, key: String) -> Result<SaveResult, String> {
+pub async fn resave_export(
+    app: AppHandle,
+    onshape: State<'_, Onshape>,
+    key: String,
+) -> Result<SaveResult, String> {
+    onshape.background_allowed(&app)?;
     data::resave(&app, &key).await
 }
 
@@ -147,4 +157,14 @@ pub fn set_auto_save(app: AppHandle, on: bool) -> Result<(), String> {
 #[tauri::command]
 pub fn get_call_stats(app: AppHandle, onshape: State<'_, Onshape>) -> CallStats {
     onshape.call_stats(&app)
+}
+
+/// Calls a year the plan allows with API keys.
+#[tauri::command]
+pub fn set_call_limit(app: AppHandle, limit: u32) -> Result<(), String> {
+    if limit == 0 {
+        return Err("the API call limit must be above 0".into());
+    }
+    settings::store(&app)?.set(settings::API_CALL_LIMIT, limit);
+    settings::flush(&app)
 }

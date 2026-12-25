@@ -136,6 +136,27 @@ describe("FocusPoller", () => {
     expect(calls.length).toBe(n);
   });
 
+  it("counts a new interval from the last check", async () => {
+    const p = new FocusPoller(check, MIN, true);
+    p.start();
+    await vi.advanceTimersByTimeAsync(MIN);
+    p.setInterval(30 * MIN);
+    await vi.advanceTimersByTimeAsync(35 * MIN);
+    expect(calls).toEqual([0, MIN, 31 * MIN]);
+    p.setInterval(MIN); // already overdue at the new pace
+    expect(calls).toEqual([0, MIN, 31 * MIN, 36 * MIN]);
+  });
+
+  it("takes a new interval before the start without checking", async () => {
+    const p = new FocusPoller(check, 60 * MIN, true);
+    p.setInterval(MIN);
+    await vi.advanceTimersByTimeAsync(5 * MIN);
+    expect(calls).toEqual([]);
+    p.start();
+    await vi.advanceTimersByTimeAsync(MIN);
+    expect(calls).toEqual([5 * MIN, 6 * MIN]);
+  });
+
   it("stretches the interval by the length of the quiet run", () => {
     expect([0, 14, 15, 29, 30, 1000].map(quietFactor)).toEqual([1, 1, 2, 2, 3, 3]);
   });

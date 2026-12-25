@@ -4,6 +4,7 @@ mod data;
 mod files;
 mod model;
 mod onshape;
+mod quota;
 mod selftest;
 mod settings;
 mod slicers;
@@ -33,6 +34,7 @@ pub fn run() {
             commands::save_export,
             commands::print_export,
             commands::get_call_stats,
+            commands::set_call_limit,
             commands::check_exports,
             commands::resave_export,
             commands::list_tracked,

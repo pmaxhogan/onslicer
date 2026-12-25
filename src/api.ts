@@ -42,6 +42,9 @@ export const printExport = (target: ExportTarget) => invoke<SaveResult>("print_e
 
 export const getCallStats = () => invoke<CallStats>("get_call_stats");
 
+// Calls a year the Onshape plan allows with API keys.
+export const setCallLimit = (limit: number) => invoke<void>("set_call_limit", { limit });
+
 export const checkExports = () => invoke<ExportCheck>("check_exports");
 
 // Re-export a tracked target by its exportKey (auto-save).

@@ -3,8 +3,10 @@ import type {
   AuthInput,
   AuthMode,
   AuthSettings,
+  CheckPace,
   Doc,
   Element,
+  KeyUsage,
   Slicer,
   SlicerState,
   TabNode,
@@ -128,6 +130,29 @@ export function buildAuthInput(form: AuthForm, current: AuthSettings | null): Au
     put("session", form.session);
   }
   return input;
+}
+
+// Where the metered calls stand, for the settings dialog.
+export function keyUsageSummary(u: KeyUsage): string {
+  const n = (x: number) => x.toLocaleString("en-US");
+  return (
+    `${n(u.year)} of ${n(u.limit)} API calls used in the last 365 days, ${n(u.today)} today. ` +
+    `Change checks and auto-save stop for the day at ${n(u.dayBudget)}.`
+  );
+}
+
+// The yearly call limit as typed; null unless it is a whole number the
+// backend takes (u32, above 0).
+export function parseCallLimit(text: string): number | null {
+  const t = text.trim();
+  if (!/^\d{1,9}$/.test(t)) return null;
+  return Number(t) || null;
+}
+
+// Whether the change checks may run now: always while focused; unfocused only
+// for auto-save, and only where calls are not metered.
+export function checksRun(focused: boolean, autoSave: boolean, pace: CheckPace | null): boolean {
+  return focused || (autoSave && Boolean(pace?.unfocused));
 }
 
 // Placeholder of a secret input: blank when nothing is stored.

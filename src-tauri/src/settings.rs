@@ -11,6 +11,10 @@ use tauri_plugin_store::{Store, StoreExt};
 pub const SETTINGS_FILE: &str = "settings.json";
 pub const API_CALLS_TOTAL: &str = "apiCallsTotal";
 pub const API_CALLS_SINCE: &str = "apiCallsSince";
+/// Calls made with API keys, per day (`quota::CallLog`).
+pub const API_KEY_CALLS: &str = "apiKeyCalls";
+/// Calls a year the Onshape plan allows with API keys.
+pub const API_CALL_LIMIT: &str = "apiCallLimit";
 /// Re-export changed tracked files on their own while the app is open.
 pub const AUTO_SAVE: &str = "autoSave";
 
