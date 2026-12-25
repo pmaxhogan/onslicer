@@ -302,6 +302,10 @@ export interface UnsurePart {
   sizeBefore: number[];
   sizeAfter: number[];
   stayed: number | null;
+  // Only from the program around the page: what is unsure, and why the answer
+  // "apply" cannot work, if so.
+  message?: string;
+  code?: string;
 }
 
 export type Outcome =

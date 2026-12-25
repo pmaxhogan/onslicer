@@ -112,6 +112,21 @@ describe("question", () => {
     const lost = question({ kind: "unsure", parts: [{ ...part, sizeAfter: [], stayed: null }] });
     expect(lost?.parts[0].lines[1]).toBe("After: not known");
     expect(lost?.choices).toHaveLength(1);
+    // A body that may be another part now: "apply" cannot work for it.
+    const other = { ...part, code: "cut-body-replaced", message: "Another body." };
+    const gone = question({ kind: "unsure", parts: [other] });
+    expect(gone?.text).toContain("delete it in the slicer");
+    expect(gone?.parts[0].lines).toEqual(["Another body."]);
+    expect(gone?.choices.map((c) => c.answers)).toEqual([{ whenUnsure: "skip" }]);
+    const where = question({
+      kind: "unsure",
+      parts: [{ ...other, code: "cut-reading-undecided" }],
+    });
+    expect(where?.text).toContain("close the project");
+    expect(where?.choices).toHaveLength(1);
+    const mixed = question({ kind: "unsure", parts: [{ ...part, code: "" }, other] });
+    expect(mixed?.text).toContain("wrong place");
+    expect(mixed?.choices).toHaveLength(2);
     const two = question({ kind: "unsure", parts: [...parts, { ...part, stayed: null }] });
     expect(two?.parts[1].lines).toHaveLength(2);
     expect(two?.choices[0]).toEqual({

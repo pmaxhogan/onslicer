@@ -95,24 +95,36 @@ export function question(outcome: Outcome): Question | null {
   }
   if (outcome.kind === "unsure") {
     const many = outcome.parts.length > 1;
+    // Then the answer "apply" would change nothing.
+    const stuck = (p: UnsurePart) => Boolean(p.code);
+    const all = (code: string) => outcome.parts.every((p) => p.code === code);
     return {
-      text:
-        "You cut this in the slicer, and it changed a lot in Onshape since. " +
-        "The cuts may end up in the wrong place.",
+      text: all("cut-body-replaced")
+        ? // Not "Reload from disk": the old mesh is put back beside the project.
+          "This changed so much in Onshape that it may be another part now, so it is left as it " +
+          "is. To get the new shape, delete it in the slicer and update again."
+        : all("cut-reading-undecided")
+          ? "It is not clear where this was cut, so it is left as it is. To choose the place, save " +
+            "and close the project in the slicer, then update it here."
+          : "You cut this in the slicer, and it changed a lot in Onshape since. " +
+            "The cuts may end up in the wrong place.",
       parts: outcome.parts.map((p) => ({
         name: partName(p.meshFile),
-        lines: [
-          `Before: ${size(p.sizeBefore)}`,
-          `After: ${size(p.sizeAfter)}`,
-          ...(p.stayed === null
-            ? []
-            : [`${Math.round(p.stayed * 100)}% of the old surface is still there`]),
-        ],
+        lines:
+          stuck(p) && p.message
+            ? [p.message]
+            : [
+                `Before: ${size(p.sizeBefore)}`,
+                `After: ${size(p.sizeAfter)}`,
+                ...(p.stayed === null
+                  ? []
+                  : [`${Math.round(p.stayed * 100)}% of the old surface is still there`]),
+              ],
       })),
       choices: [
         { label: many ? "Skip these parts" : "Skip this part", answers: { whenUnsure: "skip" } },
         // Without a size the tool did not find the part in the new mesh at all.
-        ...(outcome.parts.some((p) => p.sizeAfter.length)
+        ...(outcome.parts.some((p) => p.sizeAfter.length && !stuck(p))
           ? [{ label: "Update anyway", answers: { whenUnsure: "apply" as const } }]
           : []),
       ],
