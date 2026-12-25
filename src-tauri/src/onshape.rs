@@ -4,8 +4,9 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, COOKIE, LOCATION};
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, COOKIE, LOCATION, RETRY_AFTER};
 use reqwest::{redirect, Method, Response, StatusCode, Url};
 use tauri::async_runtime::Mutex as AsyncMutex;
 use tauri::{AppHandle, Manager};
@@ -17,7 +18,25 @@ use crate::waf;
 
 pub const BASE: &str = "https://cad.onshape.com";
 pub const JSON_ACCEPT: &str = "application/json;charset=UTF-8;qs=0.09";
+/// Accept header of the downloads that can be big (STL, blobs).
+pub const ANY: &str = "*/*";
 const MAX_HOPS: usize = 5;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// The longest silence, whether before the answer starts or in the middle of
+/// it. Generous, because Onshape builds an STL before it sends the first
+/// byte. A total limit would cut off big downloads.
+const READ_TIMEOUT: Duration = Duration::from_secs(180);
+/// Total time of a request that only moves a little data (JSON, thumbnails,
+/// signing in).
+pub const SMALL_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A 429 that asks for at most this is waited out once, in the request.
+const SHORT_WAIT: Duration = Duration::from_secs(10);
+/// How long background work pauses after a 429 without a Retry-After.
+const DEFAULT_PAUSE: Duration = Duration::from_secs(60);
+/// The longest such pause, and the one after a 402 (allocation used up).
+const MAX_PAUSE: Duration = Duration::from_secs(3600);
 
 /// The shared HTTP client. Redirects are followed by hand in [`Onshape::get`].
 pub fn http_client() -> reqwest::Client {
@@ -26,6 +45,8 @@ pub fn http_client() -> reqwest::Client {
     let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::builder()
         .redirect(redirect::Policy::none())
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(READ_TIMEOUT)
         .user_agent(concat!("onslicer/", env!("CARGO_PKG_VERSION")))
         .build()
         .expect("failed to build the HTTP client")
@@ -36,6 +57,23 @@ pub fn api_url(path: &str) -> Result<Url, String> {
     Url::parse(BASE)
         .and_then(|base| base.join(path))
         .map_err(|e| format!("bad Onshape URL {path}: {e}"))
+}
+
+/// The seconds a Retry-After header asks for. Its date form is not used by
+/// Onshape and counts as absent.
+fn retry_after(headers: &HeaderMap) -> Option<Duration> {
+    let secs = headers.get(RETRY_AFTER)?.to_str().ok()?.trim().parse();
+    secs.ok().map(Duration::from_secs)
+}
+
+/// "45 s", "12 min", rounded up.
+fn human(d: Duration) -> String {
+    let secs = d.as_secs_f64().ceil() as u64;
+    if secs < 120 {
+        format!("{secs} s")
+    } else {
+        format!("{} min", secs.div_ceil(60))
+    }
 }
 
 /// How many times one request may go through the WAF check. Two, because
@@ -84,6 +122,8 @@ pub struct Onshape {
     /// One WAF check at a time: parallel requests that all get challenged
     /// share the first one's answer.
     waf_lock: AsyncMutex<()>,
+    /// Set by a 429 or 402: background work leaves Onshape alone until then.
+    paused_until: Mutex<Option<Instant>>,
 }
 
 impl Onshape {
@@ -94,7 +134,23 @@ impl Onshape {
             count_lock: Mutex::new(()),
             waf_token: Mutex::new(None),
             waf_lock: AsyncMutex::new(()),
+            paused_until: Mutex::new(None),
         }
+    }
+
+    fn pause(&self, wait: Duration) {
+        let until = Instant::now() + wait.min(MAX_PAUSE);
+        *self.paused_until.lock().unwrap_or_else(|e| e.into_inner()) = Some(until);
+    }
+
+    /// What is left of the pause Onshape asked for. Only background work
+    /// (change checks, auto-save) has to respect it: something the user asked
+    /// for is worth a try, and gets Onshape's own answer.
+    pub fn paused(&self) -> Option<Duration> {
+        let until = *self.paused_until.lock().unwrap_or_else(|e| e.into_inner());
+        until?
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
     }
 
     fn waf_token(&self) -> Option<String> {
@@ -162,6 +218,7 @@ impl Onshape {
         let mut hops = 0;
         let mut retried = false;
         let mut waf_tries = 0;
+        let mut waited = false;
         while hops < MAX_HOPS {
             let onshape = is_onshape(&url);
             let mut req = self
@@ -170,6 +227,9 @@ impl Onshape {
                 .header(ACCEPT, accept);
             if let Some(body) = body {
                 req = req.json(body);
+            }
+            if accept != ANY {
+                req = req.timeout(SMALL_TIMEOUT);
             }
             let waf_token = if onshape { self.waf_token() } else { None };
             if onshape {
@@ -200,6 +260,28 @@ impl Onshape {
                 url = start.clone();
                 hops = 0;
                 continue;
+            }
+            if onshape && status == StatusCode::TOO_MANY_REQUESTS {
+                let wait = retry_after(res.headers());
+                if let Some(wait) = wait.filter(|w| !waited && *w <= SHORT_WAIT) {
+                    waited = true;
+                    tokio::time::sleep(wait.max(Duration::from_secs(1))).await;
+                    url = start.clone();
+                    hops = 0;
+                    continue;
+                }
+                let wait = wait.unwrap_or(DEFAULT_PAUSE);
+                self.pause(wait);
+                return Err(format!(
+                    "Onshape is getting too many requests (429) - try again in {}",
+                    human(wait)
+                ));
+            }
+            if onshape && status == StatusCode::PAYMENT_REQUIRED {
+                self.pause(MAX_PAUSE);
+                return Err(
+                    "this Onshape account has used up its API call allocation (402)".into(),
+                );
             }
             if onshape && status.as_u16() < 400 {
                 self.count_call(app);
@@ -295,6 +377,36 @@ mod tests {
         assert!(!is_onshape(
             &Url::parse("https://evilonshape.com/x").unwrap()
         ));
+    }
+
+    #[test]
+    fn retry_after_reads_seconds_only() {
+        let with = |v: &'static str| {
+            let mut h = HeaderMap::new();
+            h.insert(RETRY_AFTER, HeaderValue::from_static(v));
+            retry_after(&h)
+        };
+        assert_eq!(with("7"), Some(Duration::from_secs(7)));
+        assert_eq!(with("Wed, 21 Oct 2026 07:28:00 GMT"), None);
+        assert_eq!(retry_after(&HeaderMap::new()), None);
+    }
+
+    #[test]
+    fn a_pause_ends_by_itself_and_is_capped() {
+        let o = Onshape::new(http_client());
+        assert_eq!(o.paused(), None);
+        o.pause(Duration::from_secs(1_000_000));
+        let left = o.paused().unwrap();
+        assert!(left <= MAX_PAUSE && left > MAX_PAUSE - Duration::from_secs(5));
+        o.pause(Duration::ZERO);
+        assert_eq!(o.paused(), None);
+    }
+
+    #[test]
+    fn waits_read_like_people_say_them() {
+        assert_eq!(human(Duration::from_millis(1500)), "2 s");
+        assert_eq!(human(Duration::from_secs(119)), "119 s");
+        assert_eq!(human(Duration::from_secs(3541)), "60 min");
     }
 
     #[test]

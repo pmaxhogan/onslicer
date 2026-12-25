@@ -8,12 +8,13 @@
 //!   cache/thumbs/elements/<docId>-<elementId>-<stamp>.png        tab thumbnails
 //!   cache/thumbs/parts/<docId>-<elementId>-<partId>-<stamp>.png  part thumbnails
 //!   cache/exported.json                   tab microversion at each last export
+//!   cache/exported.json.bak               copy of it, read when it is damaged
 //!   exports/...                           exported models, see export_rel
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use reqwest::{Response, Url};
@@ -23,8 +24,9 @@ use serde_json::json;
 use tauri::async_runtime::Mutex as AsyncMutex;
 use tauri::{AppHandle, Manager};
 
+use crate::files;
 use crate::model::*;
-use crate::onshape::{api_url, error_chain, Onshape, JSON_ACCEPT};
+use crate::onshape::{api_url, error_chain, Onshape, ANY, JSON_ACCEPT};
 use crate::settings::now_iso;
 
 const MAX_DOCS: usize = 200;
@@ -52,18 +54,7 @@ pub async fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
 
 async fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
-    write_file(path, &bytes).await
-}
-
-async fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent)
-            .await
-            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-    }
-    tokio::fs::write(path, bytes)
-        .await
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))
+    files::write(path, bytes).await
 }
 
 /// Deletes the files in `dir` whose name matches. A missing `dir` has nothing
@@ -100,11 +91,11 @@ async fn fetch(app: &AppHandle, path: &str, accept: &str) -> Result<Response, St
     onshape(app).get(app, api_url(path)?, accept).await
 }
 
-/// "<what> <status>: <first 200 chars of the body>"
+/// See `error_text`.
 async fn http_error(what: &str, res: Response) -> String {
     let status = res.status().as_u16();
     let body = res.text().await.unwrap_or_default();
-    format!("{what} {status}: {}", snippet(&body, 200))
+    error_text(what, status, &body)
 }
 
 async fn body_bytes(res: Response) -> Result<Vec<u8>, String> {
@@ -568,31 +559,44 @@ async fn cached_thumb(
     let bytes = body_bytes(res).await?;
     let old = format!("{prefix}-");
     remove_matching(&data_path(app, dir)?, |name| name.starts_with(&old)).await?;
-    write_file(&path, &bytes).await?;
+    files::write(&path, bytes.clone()).await?;
     Ok(Some(bytes))
 }
 
 // ---------- export ----------
 
 /// Exports from Onshape and writes to the stable path. Launches nothing.
-/// Records the tab's `tab_signature` for `check_exports`, read from a fresh
-/// element list (1 call) taken *before* the export: an edit made during the
-/// export then shows as a change instead of being hidden.
+/// Records the tab's `tab_signature` for `check_exports`, read from an element
+/// list fetched *before* the export (2 calls): an edit made during the export
+/// then shows as a change instead of being hidden. When that fetch fails, the
+/// cached list serves: it can only be older, so the target may show as
+/// changed once too often, but never as current when it is not.
 pub async fn save(app: &AppHandle, target: &ExportTarget) -> Result<SaveResult, String> {
+    check_id("document", &target.doc.id)?;
+    let _ = get_elements(app, &target.doc, Refresh::Normal).await;
+    save_as_listed(app, target).await
+}
+
+/// The microversion of each tab in the cached element list of a document.
+async fn cached_microversions(
+    app: &AppHandle,
+    doc_id: &str,
+) -> Result<HashMap<(String, String), Option<String>>, String> {
+    let items = raw_elements(app, doc_id).await?.map(|c| c.items);
+    Ok(items
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| ((doc_id.to_string(), e.id), e.microversion_id))
+        .collect())
+}
+
+/// `save` against the cached element list, whatever its age.
+async fn save_as_listed(app: &AppHandle, target: &ExportTarget) -> Result<SaveResult, String> {
     let ExportTarget { doc, el, part } = target;
     check_id("document", &doc.id)?;
     check_id("element", &el.id)?;
     let ws = workspace(doc)?;
-    let mut current: HashMap<(String, String), Option<String>> =
-        match get_elements(app, doc, Refresh::Normal).await {
-            Ok(r) => r
-                .data
-                .items
-                .into_iter()
-                .map(|e| ((doc.id.clone(), e.id), e.microversion_id))
-                .collect(),
-            Err(_) => HashMap::new(),
-        };
+    let mut current = cached_microversions(app, &doc.id).await?;
     current
         .entry((doc.id.clone(), el.id.clone()))
         .or_insert_with(|| el.microversion_id.clone());
@@ -612,11 +616,11 @@ pub async fn save(app: &AppHandle, target: &ExportTarget) -> Result<SaveResult, 
             let res = fetch(
                 app,
                 &format!("/api/v6/blobelements/d/{}/w/{ws}/e/{}", doc.id, el.id),
-                "*/*",
+                ANY,
             )
             .await?;
             if !res.status().is_success() {
-                return Err(format!("blob download failed ({})", res.status().as_u16()));
+                return Err(http_error("file download", res).await);
             }
             (
                 body_bytes(res).await?,
@@ -652,7 +656,8 @@ pub async fn save(app: &AppHandle, target: &ExportTarget) -> Result<SaveResult, 
     });
     let (_, rel) = export_rel(&doc.name, &el.name, part_name.as_deref(), ext);
     let path = data_path(app, &rel)?;
-    write_file(&path, &bytes).await?;
+    let size = bytes.len();
+    files::write(&path, bytes).await?;
     let key = export_key(&doc.id, &el.id, part.as_ref().map(|p| p.part_id.as_str()));
     let record = ExportRecord {
         doc_id: doc.id.clone(),
@@ -667,20 +672,15 @@ pub async fn save(app: &AppHandle, target: &ExportTarget) -> Result<SaveResult, 
     .await?;
     Ok(SaveResult {
         file: path.to_string_lossy().into_owned(),
-        bytes: bytes.len(),
+        bytes: size,
     })
 }
 
 /// The body of an STL export request.
 async fn get_stl(app: &AppHandle, url: Url) -> Result<Vec<u8>, String> {
-    let res = onshape(app).get(app, url, "*/*").await?;
+    let res = onshape(app).get(app, url, ANY).await?;
     if !res.status().is_success() {
-        let status = res.status().as_u16();
-        let body = res.text().await.unwrap_or_default();
-        return Err(format!(
-            "STL export failed ({status}): {}",
-            snippet(&body, 200)
-        ));
+        return Err(http_error("STL export", res).await);
     }
     body_bytes(res).await
 }
@@ -860,7 +860,7 @@ async fn export_assembly(
     let res = fetch(
         app,
         &format!("/api/v6/documents/d/{}/externaldata/{fid}", doc.id),
-        "*/*",
+        ANY,
     )
     .await?;
     if !res.status().is_success() {
@@ -880,23 +880,114 @@ fn records_path(app: &AppHandle) -> Result<PathBuf, String> {
     data_path(app, "cache/exported.json")
 }
 
+fn backup_path(path: &Path) -> PathBuf {
+    path.with_extension("json.bak")
+}
+
+/// One records file; None when it does not exist.
+async fn read_records_file(path: &Path) -> Result<Option<ExportRecords>, String> {
+    let fail = |e: String| format!("cannot read {}: {e}", path.display());
+    match tokio::fs::read(path).await {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| fail(e.to_string())),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(fail(e.to_string())),
+    }
+}
+
+/// The export records; none yet is an empty list. Unlike the caches this file
+/// cannot be fetched again, so an unreadable one is an error (after trying its
+/// backup), never an empty list that the next save would write over it.
+async fn read_records(path: &Path) -> Result<ExportRecords, String> {
+    match read_records_file(path).await {
+        Ok(records) => Ok(records.unwrap_or_default()),
+        Err(e) => match read_records_file(&backup_path(path)).await {
+            Ok(Some(records)) => Ok(records),
+            _ => Err(format!(
+                "{e}. It lists the exports to keep up to date and was left as it is; \
+                 rename it to start a new list."
+            )),
+        },
+    }
+}
+
+async fn write_records(path: &Path, records: &ExportRecords) -> Result<(), String> {
+    write_json(path, records).await?;
+    // Second, so there is a good copy at any moment. Its failure costs only
+    // the safety net.
+    let _ = write_json(&backup_path(path), records).await;
+    Ok(())
+}
+
 async fn update_records(app: &AppHandle, f: impl FnOnce(&mut ExportRecords)) -> Result<(), String> {
     let _guard = RECORDS_LOCK.lock().await;
     let path = records_path(app)?;
-    let mut records: ExportRecords = read_json(&path).await.unwrap_or_default();
+    let mut records = read_records(&path).await?;
     f(&mut records);
-    write_json(&path, &records).await
+    write_records(&path, &records).await
 }
 
-/// Saves the export recorded under `key` again (auto-save). The target is
-/// rebuilt from the cached document, tab and part lists, which the change
-/// check that found it stale has just brought up to date.
+static SAVE_FAILURES: LazyLock<Mutex<SaveFailures>> = LazyLock::new(Mutex::default);
+
+fn save_failures() -> std::sync::MutexGuard<'static, SaveFailures> {
+    SAVE_FAILURES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Why a `resave` did not work out.
+struct ResaveError {
+    message: String,
+    /// The target is no longer in its tab, so trying again is pointless
+    /// until the tab changes.
+    gone: bool,
+}
+
+impl From<String> for ResaveError {
+    fn from(message: String) -> Self {
+        let gone = false;
+        Self { message, gone }
+    }
+}
+
+/// Saves the export recorded under `key` again (auto-save) and remembers a
+/// failure for `check_exports`. Costs only the export itself, plus one part
+/// list per changed tab: the change check that found the target stale has
+/// just brought the document and tab lists up to date.
 pub async fn resave(app: &AppHandle, key: &str) -> Result<SaveResult, String> {
-    let records: ExportRecords = read_json(&records_path(app)?).await.unwrap_or_default();
+    let records = read_records(&records_path(app)?).await?;
     let rec = records
         .items
         .get(key)
         .ok_or_else(|| format!("{key} was never exported"))?;
+    let signature = tab_signature(
+        &rec.doc_id,
+        &rec.element_id,
+        &rec.deps,
+        &cached_microversions(app, &rec.doc_id).await?,
+    );
+    match resave_record(app, key, rec).await {
+        Ok(res) => {
+            save_failures().succeeded(key);
+            Ok(res)
+        }
+        Err(e) => {
+            save_failures().failed(key, signature, e.gone, Instant::now());
+            Err(e.message)
+        }
+    }
+}
+
+/// Lets re-saves of several parts of one tab share a single part list fetch.
+static PART_LIST_LOCK: LazyLock<AsyncMutex<()>> = LazyLock::new(|| AsyncMutex::new(()));
+
+async fn resave_record(
+    app: &AppHandle,
+    key: &str,
+    rec: &ExportRecord,
+) -> Result<SaveResult, ResaveError> {
+    if let Some(left) = onshape(app).paused() {
+        return Err(format!("Onshape asked for a pause ({} s left)", left.as_secs()).into());
+    }
     let part_id = key
         .strip_prefix(&format!("{}/{}/", rec.doc_id, rec.element_id))
         .filter(|p| !p.is_empty());
@@ -906,7 +997,7 @@ pub async fn resave(app: &AppHandle, key: &str) -> Result<SaveResult, String> {
         .items
         .into_iter()
         .find(|d| d.id == rec.doc_id)
-        .ok_or("its document is no longer in Onshape")?;
+        .ok_or_else(|| "its document is no longer in Onshape".to_string())?;
     let el = get_elements(app, &doc, Refresh::None)
         .await?
         .data
@@ -914,42 +1005,53 @@ pub async fn resave(app: &AppHandle, key: &str) -> Result<SaveResult, String> {
         .into_iter()
         .find(|e| e.id == rec.element_id)
         .ok_or_else(|| format!("its tab is no longer in {}", doc.name))?;
-    let part =
-        match part_id {
-            None => None,
-            Some(id) => {
-                // A cached list can predate the part; then look in a fresh one.
-                let mut found = None;
-                for refresh in [false, true] {
-                    let list = if el.element_type == "ASSEMBLY" {
-                        get_asm_items(app, &doc, &el.id, refresh).await?
-                    } else {
-                        get_parts(app, &doc, &el.id, refresh).await?
-                    };
-                    found = list.data.items.into_iter().find(|p| p.part_id == id);
-                    if found.is_some() {
-                        break;
-                    }
+    let part = match part_id {
+        None => None,
+        Some(id) => {
+            // A cached list can predate the part; then look in a fresh one.
+            let _guard = PART_LIST_LOCK.lock().await;
+            let mut found = None;
+            for refresh in [false, true] {
+                let list = if el.element_type == "ASSEMBLY" {
+                    get_asm_items(app, &doc, &el.id, refresh).await?
+                } else {
+                    get_parts(app, &doc, &el.id, refresh).await?
+                };
+                found = list.data.items.into_iter().find(|p| p.part_id == id);
+                if found.is_some() || !list.from_cache {
+                    break;
                 }
-                Some(found.ok_or_else(|| {
-                    format!("its part is no longer in {} / {}", doc.name, el.name)
-                })?)
             }
-        };
-    save(app, &ExportTarget { doc, el, part }).await
+            Some(found.ok_or_else(|| ResaveError {
+                message: format!("its part is no longer in {} / {}", doc.name, el.name),
+                gone: true,
+            })?)
+        }
+    };
+    Ok(save_as_listed(app, &ExportTarget { doc, el, part }).await?)
 }
 
 /// Which exported targets changed in Onshape since their last save. Nothing
 /// exported: no API call. Otherwise the incremental document list (usually 1
 /// call), then each exported-from document's element list only when that
 /// document changed (`get_elements` refetches on a new modifiedAt).
+///
+/// While a pause Onshape asked for lasts, this fails without a call.
 pub async fn check_exports(app: &AppHandle) -> Result<ExportCheck, String> {
-    let records: ExportRecords = read_json(&records_path(app)?).await.unwrap_or_default();
+    let path = records_path(app)?;
+    let records = read_records(&path).await?;
     if records.items.is_empty() {
         return Ok(ExportCheck {
             stale: vec![],
+            due: vec![],
             docs: None,
         });
+    }
+    if let Some(left) = onshape(app).paused() {
+        return Err(format!(
+            "Onshape asked for a pause ({} s left)",
+            left.as_secs()
+        ));
     }
     let docs = get_docs(app, Refresh::Normal).await?;
     let doc_ids: BTreeSet<&str> = records.items.values().map(|r| r.doc_id.as_str()).collect();
@@ -969,8 +1071,76 @@ pub async fn check_exports(app: &AppHandle) -> Result<ExportCheck, String> {
             current.insert((doc.id.clone(), e.id), e.microversion_id);
         }
     }
+    // Read again: a save can have finished during the fetches.
+    let records = read_records(&path).await?;
+    let stale = stale_keys(&records, &current);
+    let now = Instant::now();
+    let failures = save_failures();
+    let due = stale
+        .iter()
+        .filter(|key| {
+            let r = &records.items[*key];
+            let sig = tab_signature(&r.doc_id, &r.element_id, &r.deps, &current);
+            failures.due(key, sig.as_deref(), now)
+        })
+        .cloned()
+        .collect();
     Ok(ExportCheck {
-        stale: stale_keys(&records, &current),
+        stale,
+        due,
         docs: Some(docs),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::tests::TempDir;
+
+    fn records(keys: &[&str]) -> ExportRecords {
+        let record = |k: &str| ExportRecord {
+            doc_id: "d".into(),
+            element_id: k.into(),
+            element_microversion: Some("m".into()),
+            deps: vec![],
+            exported_at: "t".into(),
+        };
+        ExportRecords {
+            items: keys.iter().map(|k| (k.to_string(), record(k))).collect(),
+        }
+    }
+
+    fn keys(r: &ExportRecords) -> Vec<&str> {
+        r.items.keys().map(String::as_str).collect()
+    }
+
+    #[tokio::test]
+    async fn records_survive_a_damaged_file() {
+        let t = TempDir::new();
+        let path = t.0.join("exported.json");
+        assert!(read_records(&path).await.unwrap().items.is_empty());
+        write_records(&path, &records(&["a", "b"])).await.unwrap();
+        assert_eq!(keys(&read_records(&path).await.unwrap()), ["a", "b"]);
+        std::fs::write(&path, b"{\"items\": {\"a\"").unwrap();
+        assert_eq!(keys(&read_records(&path).await.unwrap()), ["a", "b"]);
+    }
+
+    #[tokio::test]
+    async fn damaged_records_without_a_backup_are_an_error_not_an_empty_list() {
+        let t = TempDir::new();
+        let path = t.0.join("exported.json");
+        std::fs::write(&path, b"").unwrap();
+        let e = read_records(&path).await.unwrap_err();
+        assert!(e.contains("exported.json"), "{e}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+    }
+
+    #[tokio::test]
+    async fn a_deleted_list_starts_empty_even_with_a_backup() {
+        let t = TempDir::new();
+        let path = t.0.join("exported.json");
+        write_records(&path, &records(&["a"])).await.unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(read_records(&path).await.unwrap().items.is_empty());
+    }
 }

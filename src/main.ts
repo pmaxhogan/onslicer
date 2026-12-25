@@ -4,6 +4,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { check } from "@tauri-apps/plugin-updater";
 import * as api from "./api";
 import { FocusPoller } from "./poll";
+import { KeyedPool } from "./pool";
 import type {
   AuthMode,
   AuthSettings,
@@ -18,6 +19,7 @@ import type {
 import {
   authConfigured,
   autoSavedSummary,
+  autoSaveFailedSummary,
   buildAuthInput,
   countTabs,
   elementTypeLabel,
@@ -178,25 +180,30 @@ function markSaved(key: string): void {
 // Failures (offline, signed out, quota) toast once per streak, not every minute.
 let checkFailing = false;
 
-async function checkExports(): Promise<void> {
+// Resolves to whether Onshape had news. Auto-saves are started but not waited
+// for: a slow export must not hold up the next check.
+async function checkExports(): Promise<boolean> {
   try {
     const res = await api.checkExports();
     checkFailing = false;
     staleKeys = new Set(res.stale);
     applyStale();
     if (res.docs?.changed) showDocs(res.docs);
-    if (autoSave && res.stale.length) await autoSaveStale(res.stale);
+    if (autoSave) void autoSaveStale(res.due);
+    return Boolean(res.docs?.changed);
   } catch (e) {
     if (!checkFailing) toast("Checking for changes failed: " + errMsg(e), true, 6000);
     checkFailing = true;
+    return false;
   } finally {
     updateMeta().catch(() => {});
   }
 }
 
-// One check at a time, whether from the poller or the auto-save toggle.
-let checking: Promise<void> | null = null;
-function checkNow(): Promise<void> {
+// One check at a time, whether from the poller or the auto-save toggle. The
+// backend bounds every request, so a check always ends.
+let checking: Promise<boolean> | null = null;
+function checkNow(): Promise<boolean> {
   checking ??= checkExports().finally(() => (checking = null));
   return checking;
 }
@@ -216,15 +223,20 @@ function syncPoller(): void {
 function onFocusChange(focused: boolean): void {
   windowFocused = focused;
   syncPoller();
+  if (focused) poller.wake();
 }
 
 // Keys whose auto-save failed; each failure streak toasts once.
 const autoSaveFailed = new Set<string>();
 
+// Side by side, so one slow assembly does not hold up the rest.
+const autoSaves = new KeyedPool(3);
+
 async function autoSaveStale(keys: string[]): Promise<void> {
   const saved: string[] = [];
-  for (const key of keys) {
-    if (!autoSave) break;
+  const failed: string[] = [];
+  await autoSaves.run(keys, async (key) => {
+    if (!autoSave) return;
     const btns = document.querySelectorAll<HTMLButtonElement>(
       `button.save[data-key="${CSS.escape(key)}"]`,
     );
@@ -235,13 +247,15 @@ async function autoSaveStale(keys: string[]): Promise<void> {
       autoSaveFailed.delete(key);
       saved.push(fileName(r.file));
     } catch (e) {
-      if (!autoSaveFailed.has(key)) toast(`Auto-save failed: ${errMsg(e)}`, true, 6000);
+      if (!autoSaveFailed.has(key)) failed.push(errMsg(e));
       autoSaveFailed.add(key);
     } finally {
       for (const b of btns) if (!b.dataset.busy) b.disabled = false;
     }
-  }
-  if (saved.length) toast(autoSavedSummary(saved));
+  });
+  if (failed.length) toast(autoSaveFailedSummary(failed), true, 6000);
+  else if (saved.length) toast(autoSavedSummary(saved));
+  if (saved.length || failed.length) updateMeta().catch(() => {});
 }
 
 async function setAutoSave(on: boolean): Promise<void> {

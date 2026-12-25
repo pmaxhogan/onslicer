@@ -3,6 +3,7 @@ import type { AuthSettings, Doc, Element, SlicerState } from "./types";
 import {
   listWord,
   autoSavedSummary,
+  autoSaveFailedSummary,
   authConfigured,
   buildAuthInput,
   countTabs,
@@ -89,8 +90,15 @@ describe("listWord", () => {
 
 describe("autoSavedSummary", () => {
   it("names a single file and counts several", () => {
-    expect(autoSavedSummary(["a.stl"])).toBe("Auto-saved a.stl 2713");
-    expect(autoSavedSummary(["a.stl", "b.stl"])).toBe("Auto-saved 2 files 2713");
+    expect(autoSavedSummary(["a.stl"])).toBe("Auto-saved a.stl \u2713");
+    expect(autoSavedSummary(["a.stl", "b.stl"])).toBe("Auto-saved 2 files \u2713");
+  });
+
+  it("shows one reason for several failures", () => {
+    expect(autoSaveFailedSummary(["no"])).toBe("Auto-save failed: no");
+    expect(autoSaveFailedSummary(["no", "nope"])).toBe(
+      "Auto-save failed for 2 files, the first: no",
+    );
   });
 });
 

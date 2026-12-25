@@ -1,6 +1,7 @@
 mod auth;
 mod commands;
 mod data;
+mod files;
 mod model;
 mod onshape;
 mod selftest;

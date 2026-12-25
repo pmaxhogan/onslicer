@@ -35,8 +35,14 @@ export function listWord(elementType: string): string | null {
 
 // Toast after an auto-save pass, from the saved files' names.
 export function autoSavedSummary(files: string[]): string {
-  if (files.length === 1) return `Auto-saved ${files[0]} 2713`;
-  return `Auto-saved ${files.length} files 2713`;
+  if (files.length === 1) return `Auto-saved ${files[0]} \u2713`;
+  return `Auto-saved ${files.length} files \u2713`;
+}
+
+// Toast for the exports that newly failed in an auto-save pass, from their errors.
+export function autoSaveFailedSummary(errors: string[]): string {
+  if (errors.length === 1) return `Auto-save failed: ${errors[0]}`;
+  return `Auto-save failed for ${errors.length} files, the first: ${errors[0]}`;
 }
 
 // "1 doc", "2 docs"

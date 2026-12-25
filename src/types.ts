@@ -106,6 +106,8 @@ export interface SaveResult {
 // list fetched to find out, absent when nothing has been exported.
 export interface ExportCheck {
   stale: string[];
+  // The stale ones auto-save should try now; the rest failed lately.
+  due: string[];
   docs?: DocsResult;
 }
 

@@ -2,6 +2,7 @@
 //! (src/types.ts), plus the pure helpers that decide paths and staleness.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::time::{Duration, Instant};
 
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -250,7 +251,7 @@ pub struct ExportRecord {
     pub doc_id: String,
     pub element_id: String,
     /// The tab's `tab_signature` at the export. None when it could not be
-    /// determined; such a record is never stale.
+    /// determined; such a record is stale as soon as the current one is known.
     #[serde(default)]
     pub element_microversion: Option<String>,
     /// Same-document tabs an assembly references; empty for other tabs.
@@ -266,6 +267,9 @@ pub struct ExportRecord {
 #[serde(rename_all = "camelCase")]
 pub struct ExportCheck {
     pub stale: Vec<String>,
+    /// The stale targets auto-save should try now: all but those whose last
+    /// attempt failed and is not worth repeating yet (`SaveFailures`).
+    pub due: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub docs: Option<DocsResult>,
 }
@@ -484,9 +488,10 @@ pub fn tab_signature(
 }
 
 /// Keys of the records whose tab (or, for an assembly, a tab it references)
-/// now has a different microversion. A tab that is gone, or whose current or
-/// recorded microversion is unknown, is not stale: there is nothing reliable
-/// to compare.
+/// now has a different microversion. A tab that is gone, or whose current
+/// microversion is unknown, is not stale: there is nothing reliable to
+/// compare. A record without a microversion is stale, or changes to that tab
+/// would go unnoticed for good; saving it again records one.
 pub fn stale_keys(
     records: &ExportRecords,
     current: &HashMap<(String, String), Option<String>>,
@@ -496,10 +501,60 @@ pub fn stale_keys(
         .iter()
         .filter(|(_, r)| {
             let now = tab_signature(&r.doc_id, &r.element_id, &r.deps, current);
-            matches!((now, r.element_microversion.as_deref()), (Some(a), Some(b)) if a != b)
+            now.is_some() && now != r.element_microversion
         })
         .map(|(k, _)| k.clone())
         .collect()
+}
+
+/// First pause after a failed auto-save; doubles with each further failure.
+const RETRY_FIRST: Duration = Duration::from_secs(120);
+const RETRY_MAX: Duration = Duration::from_secs(3600);
+
+/// Auto-saves that failed, so a target that cannot be exported (its part was
+/// deleted, its geometry is broken) is not tried again on every change check.
+/// In memory only: a restart tries each once more.
+#[derive(Default, Debug)]
+pub struct SaveFailures(HashMap<String, SaveFailure>);
+
+#[derive(Debug)]
+struct SaveFailure {
+    /// The target's `tab_signature` when it failed.
+    signature: Option<String>,
+    failures: u32,
+    /// None: pointless until the tab changes.
+    retry_at: Option<Instant>,
+}
+
+impl SaveFailures {
+    /// Whether `key`, whose tab is now at `signature`, should be tried.
+    pub fn due(&self, key: &str, signature: Option<&str>, now: Instant) -> bool {
+        match self.0.get(key) {
+            None => true,
+            Some(f) if f.signature.as_deref() != signature => true,
+            Some(f) => f.retry_at.is_some_and(|t| now >= t),
+        }
+    }
+
+    /// `gone`: the target itself no longer exists in that version of the tab.
+    pub fn failed(&mut self, key: &str, signature: Option<String>, gone: bool, now: Instant) {
+        let before = self.0.get(key).filter(|f| f.signature == signature);
+        let failures = before.map_or(0, |f| f.failures) + 1;
+        let wait = RETRY_FIRST * 2u32.pow((failures - 1).min(10));
+        let retry_at = (!gone).then(|| now + wait.min(RETRY_MAX));
+        self.0.insert(
+            key.to_string(),
+            SaveFailure {
+                signature,
+                failures,
+                retry_at,
+            },
+        );
+    }
+
+    pub fn succeeded(&mut self, key: &str) {
+        self.0.remove(key);
+    }
 }
 
 /// The parts of an assembly definition (`GET /assemblies/...` with
@@ -828,9 +883,26 @@ pub struct Translation {
     pub result_external_data_ids: Option<Vec<String>>,
 }
 
-/// First `n` characters of a response body, for error messages.
-pub fn snippet(body: &str, n: usize) -> String {
-    body.chars().take(n).collect()
+/// "<what> <status>: <reason>" for a failed response: the `message` of
+/// Onshape's JSON errors, a short plain-text body as is, and nothing for an
+/// HTML page or other markup nobody wants to read in a toast.
+pub fn error_text(what: &str, status: u16, body: &str) -> String {
+    #[derive(Deserialize)]
+    struct Body {
+        message: Option<String>,
+    }
+    let body = body.trim();
+    let reason = match serde_json::from_str::<Body>(body) {
+        Ok(b) => b.message.unwrap_or_default(),
+        Err(_) if body.starts_with(['<', '{', '[']) => String::new(),
+        Err(_) => body.to_string(),
+    };
+    let reason: String = reason.trim().chars().take(200).collect();
+    if reason.is_empty() {
+        format!("{what} {status}")
+    } else {
+        format!("{what} {status}: {reason}")
+    }
 }
 
 #[cfg(test)]
@@ -1346,7 +1418,60 @@ mod tests {
         .into_iter()
         .map(|(e, mv)| (("d".to_string(), e.to_string()), mv.map(String::from)))
         .collect();
-        assert_eq!(stale_keys(&records, &current), vec!["d/e1/", "d/e1/P"]);
+        // e3 was saved without a microversion, so it is due for a new save.
+        assert_eq!(
+            stale_keys(&records, &current),
+            vec!["d/e1/", "d/e1/P", "d/e3/"]
+        );
+    }
+
+    #[test]
+    fn failed_auto_saves_back_off_until_the_tab_changes() {
+        let t0 = Instant::now();
+        let min = |m: u64| t0 + Duration::from_secs(60 * m);
+        let mut f = SaveFailures::default();
+        assert!(f.due("k", Some("1"), t0));
+        f.failed("k", Some("1".into()), false, t0);
+        assert!(!f.due("k", Some("1"), min(1)));
+        assert!(f.due("k", Some("1"), min(2)));
+        f.failed("k", Some("1".into()), false, min(2));
+        assert!(!f.due("k", Some("1"), min(5)), "the pause doubles");
+        assert!(f.due("k", Some("1"), min(6)));
+        for _ in 0..40 {
+            f.failed("k", Some("1".into()), false, t0);
+        }
+        assert!(!f.due("k", Some("1"), min(59)));
+        assert!(f.due("k", Some("1"), min(60)), "at most an hour");
+        assert!(f.due("k", Some("2"), t0), "a changed tab is tried at once");
+        f.failed("k", Some("2".into()), false, t0);
+        assert!(f.due("k", Some("2"), min(2)), "and starts over");
+        f.succeeded("k");
+        assert!(f.due("k", Some("2"), t0));
+    }
+
+    #[test]
+    fn a_target_that_is_gone_waits_for_the_tab_to_change() {
+        let t0 = Instant::now();
+        let mut f = SaveFailures::default();
+        f.failed("k", Some("1".into()), true, t0);
+        assert!(!f.due("k", Some("1"), t0 + Duration::from_secs(1_000_000)));
+        assert!(f.due("k", Some("2"), t0));
+    }
+
+    #[test]
+    fn error_text_keeps_the_reason_and_drops_markup() {
+        assert_eq!(
+            error_text(
+                "elements",
+                404,
+                r#"{"message":"Not found.","code":0,"status":404,"moreInfoUrl":""}"#
+            ),
+            "elements 404: Not found."
+        );
+        assert_eq!(error_text("parts", 502, "<html>..</html>"), "parts 502");
+        assert_eq!(error_text("parts", 500, r#"{"code":1}"#), "parts 500");
+        assert_eq!(error_text("parts", 500, ""), "parts 500");
+        assert_eq!(error_text("parts", 503, " busy\n"), "parts 503: busy");
     }
 
     #[test]

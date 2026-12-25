@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { FocusPoller } from "./poll";
+import { FocusPoller, quietFactor } from "./poll";
 
 const MIN = 60_000;
 
 describe("FocusPoller", () => {
   let calls: number[];
-  let check: () => Promise<void>;
+  let check: () => Promise<boolean>;
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -13,7 +13,7 @@ describe("FocusPoller", () => {
     calls = [];
     check = () => {
       calls.push(Date.now());
-      return Promise.resolve();
+      return Promise.resolve(false);
     };
   });
 
@@ -86,7 +86,7 @@ describe("FocusPoller", () => {
     let n = 0;
     const slow = () => {
       n++;
-      if (n === 1) return new Promise<void>((r) => (release = r));
+      if (n === 1) return new Promise<boolean>((r) => (release = () => r(false)));
       return Promise.reject(new Error("offline"));
     };
     const p = new FocusPoller(slow, MIN, true);
@@ -97,5 +97,46 @@ describe("FocusPoller", () => {
     await vi.advanceTimersByTimeAsync(MIN); // runs, rejects
     await vi.advanceTimersByTimeAsync(MIN); // still scheduled after the failure
     expect(n).toBe(3);
+  });
+
+  it("slows down while nothing changes, down to every third interval", async () => {
+    const p = new FocusPoller(check, MIN, true);
+    p.start();
+    await vi.advanceTimersByTimeAsync(24 * 60 * MIN);
+    const gaps = calls.slice(1).map((t, i) => (t - calls[i]) / MIN);
+    expect(gaps.slice(0, 14)).toEqual(Array(14).fill(1));
+    expect(gaps.slice(14, 29)).toEqual(Array(15).fill(2));
+    expect(new Set(gaps.slice(29))).toEqual(new Set([3]));
+    expect(calls.length).toBeLessThan(550);
+  });
+
+  it("goes back to every interval once something changed", async () => {
+    let news = false;
+    const p = new FocusPoller(() => check().then(() => news), MIN, true);
+    p.start();
+    await vi.advanceTimersByTimeAsync(200 * MIN);
+    news = true;
+    await vi.advanceTimersByTimeAsync(3 * MIN); // the slow check that finds it
+    news = false;
+    const from = calls.length;
+    await vi.advanceTimersByTimeAsync(5 * MIN);
+    expect(calls.length - from).toBeGreaterThanOrEqual(4);
+  });
+
+  it("checks at once when woken after a quiet stretch, but not twice a minute", async () => {
+    const p = new FocusPoller(check, MIN, true);
+    p.start();
+    await vi.advanceTimersByTimeAsync(200 * MIN);
+    const last = calls[calls.length - 1];
+    vi.setSystemTime(last + 2 * MIN);
+    p.wake();
+    expect(calls[calls.length - 1]).toBe(last + 2 * MIN);
+    const n = calls.length;
+    p.wake();
+    expect(calls.length).toBe(n);
+  });
+
+  it("stretches the interval by the length of the quiet run", () => {
+    expect([0, 14, 15, 29, 30, 1000].map(quietFactor)).toEqual([1, 1, 2, 2, 3, 3]);
   });
 });

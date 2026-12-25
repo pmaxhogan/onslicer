@@ -199,6 +199,7 @@ impl Auth {
             .post(LOGIN_URL)
             .header("Accept", "application/json;charset=UTF-8; qs=0.09")
             .json(&json!({ "email": email, "password": password }))
+            .timeout(crate::onshape::SMALL_TIMEOUT)
             .send()
             .await
             .map_err(|e| format!("Onshape sign-in failed: {e}"))?;
@@ -206,9 +207,10 @@ impl Auth {
         let cookies = session_cookies(res.headers());
         if !status.is_success() {
             let body = res.text().await.unwrap_or_default();
-            return Err(format!(
-                "Onshape sign-in failed ({status}): {}",
-                body.chars().take(200).collect::<String>()
+            return Err(crate::model::error_text(
+                "Onshape sign-in failed:",
+                status.as_u16(),
+                &body,
             ));
         }
         if cookies.is_empty() {
