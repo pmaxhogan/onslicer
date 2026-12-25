@@ -14,7 +14,7 @@ use crate::checks::{self, Checks};
 use crate::configs;
 use crate::data;
 use crate::library::{self, ObjectLayout};
-use crate::link;
+use crate::link::{self, Unsaved};
 use crate::model::*;
 use crate::onshape::Onshape;
 use crate::pinned;
@@ -212,7 +212,7 @@ pub async fn finish_staged(
     taken: Vec<String>,
     refused: Vec<String>,
 ) -> Result<(), String> {
-    let (mut back, mut has, mut added) = (vec![], vec![], vec![]);
+    let (mut back, mut has) = (vec![], Unsaved::new());
     staged().retain(|(project, swap)| {
         if *project != path {
             return true;
@@ -222,20 +222,13 @@ pub async fn finish_staged(
         if no {
             back.push(swap.clone());
         } else if yes {
-            added.extend(swap.added.clone().map(|key| (path.clone(), key)));
-            has.push((
-                path.clone(),
-                swap.link.clone(),
-                Some(source::sig16(&swap.sig)),
-            ));
+            has.insert(swap.link.clone(), swap.entry.clone());
         }
         !no && !yes
     });
     project::undo(&back).await;
     // Its file does not say so before it is saved.
-    let checks = app.state::<Checks>();
-    checks.take(has);
-    checks.add(added);
+    app.state::<Checks>().take(&path, has);
     library::list(&app).await.map(|_| ())
 }
 
@@ -407,8 +400,8 @@ pub async fn send_to_project(
         }
         (SendTo::Existing { path }, Some(tool)) => project::add(tool, path, &parts, layout).await?,
         (SendTo::Open { path }, _) => {
-            let unsaved = app.state::<Checks>().added(path);
-            let new = project::stage_add(&Cli::find()?, path, &parts, layout, unsaved).await?;
+            let unsaved = app.state::<Checks>().unsaved(path);
+            let new = project::stage_add(&Cli::find()?, path, &parts, layout, &unsaved).await?;
             remember_staged(path, &new.staged.swaps);
             let added = new.staged.swaps.len();
             let swaps = new.staged.swaps.into_iter();

@@ -2,7 +2,7 @@
 //! written here, the `.3mf` by the project tool (tool.rs). Nothing is left
 //! behind when the tool refuses.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -14,7 +14,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use crate::files;
 use crate::library::ObjectLayout;
-use crate::link;
+use crate::link::{self, Unsaved};
 use crate::model::sanitize;
 use crate::names::clean_link;
 use crate::pinned::{self, Pinned, Snapshots};
@@ -304,14 +304,16 @@ pub struct Swap {
     pub file: PathBuf,
     /// The one before, if there was one.
     pub old: Option<PathBuf>,
-    /// The revision of the new one.
-    pub sig: String,
-    /// The request key of a part that was not in the project before.
-    pub added: Option<String>,
+    /// The link of the new one, with its mesh hash.
+    pub entry: Value,
 }
 
-/// By link: the revision (as `sig16`) that an open project has and its file does not yet.
-pub type Unsaved = BTreeMap<String, String>;
+/// `entry` as `Unsaved` has it.
+fn with_hash(entry: &Value, part: &NewPart) -> Value {
+    let mut entry = entry.clone();
+    entry["applied"]["fp"] = json!({ "cad": part.pinned.export.fp.cad });
+    entry
+}
 
 impl Swap {
     async fn undo(&self) {
@@ -343,12 +345,7 @@ fn own_dir(folder: &Path) -> Result<PathBuf, String> {
 }
 
 /// Puts the new mesh beside the project, under the name the old one had.
-async fn swap(
-    folder: &Path,
-    entry: &Value,
-    change: &Change,
-    unsaved: &Unsaved,
-) -> Result<Swap, String> {
+async fn swap(folder: &Path, entry: &Value, change: &Change) -> Result<Swap, String> {
     let name = plain_name(entry["mesh_file"].as_str().unwrap_or_default())?;
     let id = plain_id(&change.link)?;
     let file = folder.join(name);
@@ -359,8 +356,7 @@ async fn swap(
         .map_err(|e| format!("cannot read {}: {e}", from.display()))?;
     let mut old = None;
     if let Some(bytes) = files::read_real(&file).await? {
-        let saved = entry["applied"]["sig"].as_str();
-        let sig = unsaved.get(id).cloned().or(saved.map(sig16));
+        let sig = entry["applied"]["sig"].as_str().map(sig16);
         let name = sig.as_deref().unwrap_or("unknown");
         let kept = files::real_dir(&own_dir(folder)?, "prev")?.join(format!("{id}.{name}.stl"));
         // One that is there is the right one: the file beside the project is
@@ -377,8 +373,7 @@ async fn swap(
         link: change.link.clone(),
         file,
         old,
-        sig: change.part.sig.clone(),
-        added: None,
+        entry: Value::Null,
     })
 }
 
@@ -450,7 +445,6 @@ async fn swap_all(
     project: &Path,
     changes: &[Change],
     data: &mut Value,
-    unsaved: &Unsaved,
 ) -> Result<Vec<Swap>, String> {
     let folder = project.parent().ok_or("not a project file")?;
     let now = now_iso();
@@ -459,7 +453,7 @@ async fn swap_all(
         let links = data["links"].as_array_mut();
         let entry = links.and_then(|l| l.iter_mut().find(|l| l["id"] == change.link.as_str()));
         let Some(entry) = entry else { continue };
-        match swap(folder, entry, change, unsaved).await {
+        match swap(folder, entry, change).await {
             Ok(done) => swaps.push(done),
             Err(e) => {
                 undo(&swaps).await;
@@ -467,6 +461,9 @@ async fn swap_all(
             }
         }
         change_entry(entry, change, &now);
+        if let Some(swap) = swaps.last_mut() {
+            swap.entry = with_hash(entry, &change.part);
+        }
     }
     // Not signed: when the user skips all of them, the tool must find nothing
     // new in `data`, or it writes the project and spends a backup on it.
@@ -701,7 +698,7 @@ async fn update_once(
     }
     let (mut data, _) = read_links(project).await?;
     let link_data = own_dir(folder)?.join(format!("{}.json", new_id("link-", 6)?));
-    let swaps = swap_all(project, &here, &mut data, &Unsaved::new()).await?;
+    let swaps = swap_all(project, &here, &mut data).await?;
     if swaps.is_empty() {
         return Err("nothing to update".into());
     }
@@ -755,7 +752,7 @@ async fn update_once(
             swaps.into_iter().partition(|swap| {
                 let links = links["links"].as_array().into_iter().flatten();
                 let mut entry = links.filter(|l| l["id"] == swap.link.as_str());
-                entry.any(|l| l["applied"]["sig"] == swap.sig.as_str())
+                entry.any(|l| l["applied"]["sig"] == swap.entry["applied"]["sig"])
             })
         }
         Ok(_) => (vec![], swaps),
@@ -800,7 +797,8 @@ pub async fn stage_update(
 ) -> Result<Staged, String> {
     let _guard = WRITING.lock().await;
     let (mut data, _) = read_links(project).await?;
-    let swaps = swap_all(project, changes, &mut data, unsaved).await?;
+    link::put_unsaved_data(&mut data, unsaved);
+    let swaps = swap_all(project, changes, &mut data).await?;
     let links = entries(&data, &swaps);
     Ok(Staged { swaps, links })
 }
@@ -814,19 +812,19 @@ pub struct StagedParts {
     pub present: Vec<String>,
 }
 
-/// `unsaved`: request keys that the open project has and its file does not yet.
 pub async fn stage_add(
     tool: &impl Tool,
     project: &Path,
     parts: &[NewPart],
     layout: ObjectLayout,
-    unsaved: HashSet<String>,
+    unsaved: &Unsaved,
 ) -> Result<StagedParts, String> {
     let _guard = WRITING.lock().await;
     let folder = project.parent().ok_or("not a project file")?;
     let (mut data, mut used) = read_links(project).await?;
     drop_deleted(tool, project, &mut data, parts).await?;
-    let have = &request_keys(&data) | &unsaved;
+    link::put_unsaved_data(&mut data, unsaved);
+    let have = request_keys(&data);
     let (parts, present) = distinct(parts, have);
     used.extend(names_in(folder));
     let before = data["links"].as_array().map_or(0, Vec::len);
@@ -839,12 +837,12 @@ pub async fn stage_add(
         return Err(e);
     }
     let links = data["links"].as_array().map_or(&[][..], |l| &l[before..]);
-    let swaps = files.iter().zip(links).map(|((file, _), link)| Swap {
+    let swaps = files.iter().zip(links).zip(&parts);
+    let swaps = swaps.map(|(((file, _), link), part)| Swap {
         link: link["id"].as_str().unwrap_or_default().into(),
         file: file.clone(),
         old: None,
-        sig: link["applied"]["sig"].as_str().unwrap_or_default().into(),
-        added: link["request_key"].as_str().map(String::from),
+        entry: with_hash(link, part),
     });
     let one = in_one_object(layout, &parts);
     Ok(StagedParts {
@@ -1791,7 +1789,7 @@ pub mod tests {
         let taken = staged.unwrap().swaps.remove(0);
         let has = mesh();
         assert!(has != saved);
-        let unsaved = Unsaved::from([(taken.link.clone(), sig16(&taken.sig))]);
+        let unsaved = Unsaved::from([(taken.link.clone(), taken.entry)]);
         let mut newer = second.clone();
         // The second one comes before there is an answer to the first.
         for sig in ["e:t3", "e:t4"] {
@@ -1836,8 +1834,7 @@ pub mod tests {
         let made = create(&tool, &lib, "box", &dir.0, &new[..1], PER_PART).await;
         let project = made.unwrap().path.unwrap();
         let before = std::fs::read(&project).unwrap();
-        let none = HashSet::new();
-        let added = stage_add(&tool, &project, &new, PER_PART, none)
+        let added = stage_add(&tool, &project, &new, PER_PART, &Unsaved::new())
             .await
             .unwrap();
         assert_eq!(added.present, ["JHD"]);
@@ -1847,8 +1844,9 @@ pub mod tests {
         let mesh = project.with_file_name("JFD.stl");
         assert!(mesh.is_file());
         // The project that is open has it, although its file does not say so.
-        let has = added.staged.swaps[0].added.clone().into_iter().collect();
-        let again = stage_add(&tool, &project, &new, PER_PART, has)
+        let swap = added.staged.swaps[0].clone();
+        let has = Unsaved::from([(swap.link, swap.entry)]);
+        let again = stage_add(&tool, &project, &new, PER_PART, &has)
             .await
             .unwrap();
         assert_eq!(again.present, ["JHD", "JFD"]);
@@ -1869,8 +1867,7 @@ pub mod tests {
         let before = ids();
         tool.deleted = vec!["JHD.stl".into()];
         std::fs::remove_file(project.with_file_name("JHD.stl")).unwrap();
-        let none = HashSet::new();
-        let staged = stage_add(&tool, &project, &new, PER_PART, none)
+        let staged = stage_add(&tool, &project, &new, PER_PART, &Unsaved::new())
             .await
             .unwrap();
         assert_eq!(staged.present, ["JFD"]);

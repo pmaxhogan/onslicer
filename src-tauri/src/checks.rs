@@ -8,7 +8,7 @@
 //! exports, for all others every `ALL`, at the start and when the user looks
 //! at the projects.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
@@ -23,7 +23,7 @@ use crate::commands;
 use crate::data;
 use crate::embedded;
 use crate::library::{self, LibraryView, UpdatePolicy};
-use crate::link::Link;
+use crate::link::{Link, Unsaved};
 use crate::onshape::Onshape;
 use crate::pinned;
 use crate::settings::{iso, now_iso};
@@ -172,8 +172,8 @@ pub struct Open {
     active: Option<bool>,
 }
 
-/// An update that the open project has but its file does not yet.
-pub type Taken = (PathBuf, String, Option<String>);
+/// An update of a project: its link, and the revision it is to.
+pub type Due = (PathBuf, String, Option<String>);
 
 #[derive(Default)]
 struct State {
@@ -184,12 +184,12 @@ struct State {
     host_tells: bool,
     /// Whether anybody said what is open.
     open_known: bool,
-    taken: BTreeSet<Taken>,
-    /// The request keys of parts that the open project got since it was saved.
-    added: BTreeSet<(PathBuf, String)>,
+    /// What the open project got since it was saved. Only in memory: it ends
+    /// with the program, as what is not saved does.
+    in_app: Unsaved,
     /// Updates the "automatic" setting tried: a refusal is not tried again
     /// until the part changes once more.
-    tried: BTreeSet<Taken>,
+    tried: BTreeSet<Due>,
     /// What is wrong: with the check, by export, and by project.
     problems: Vec<String>,
     unsaved: BTreeMap<String, String>,
@@ -255,40 +255,31 @@ impl Checks {
         self.show(|s| s.error = Some(text).filter(|t| !t.is_empty()));
     }
 
-    pub fn is_taken(&self, taken: &Taken) -> bool {
-        self.state().taken.contains(taken)
-    }
-
     /// The user saved an export again.
     pub fn saved(&self, key: &str) {
         self.show(|s| s.stale.retain(|k| k != key));
         self.reconsider();
     }
 
-    pub fn take(&self, taken: impl IntoIterator<Item = Taken>) {
+    /// The program around the page put `links` into the project, which is not
+    /// saved yet. Nothing when another one is open by now: they are lost.
+    pub fn take(&self, project: &Path, links: Unsaved) {
         let mut state = self.state();
-        for new in taken {
-            state.taken.retain(|t| (&t.0, &t.1) != (&new.0, &new.1));
-            state.taken.insert(new);
+        if state.open.path.as_deref() == Some(project) {
+            state.in_app.extend(links);
         }
     }
 
-    pub fn add(&self, added: impl IntoIterator<Item = (PathBuf, String)>) {
-        self.state().added.extend(added);
+    /// The open project, and what it has that its file does not say yet.
+    pub fn open_project(&self) -> Option<(PathBuf, Unsaved)> {
+        let state = self.state();
+        Some((state.open.path.clone()?, state.in_app.clone()))
     }
 
-    pub fn added(&self, project: &Path) -> HashSet<String> {
-        let state = self.state();
-        let here = state.added.iter().filter(|a| a.0 == project);
-        here.map(|(_, key)| key.clone()).collect()
-    }
-
-    /// What the open project has and its file does not yet, by link.
-    pub fn unsaved(&self, project: &Path) -> BTreeMap<String, String> {
-        let state = self.state();
-        let here = state.taken.iter().filter(|t| t.0 == project);
-        here.filter_map(|(_, link, sig)| Some((link.clone(), sig.clone()?)))
-            .collect()
+    /// The same, if `project` is the open one.
+    pub fn unsaved(&self, project: &Path) -> Unsaved {
+        let open = self.open_project().filter(|(path, _)| path == project);
+        open.map(|(_, links)| links).unwrap_or_default()
     }
 
     pub fn count(&self, view: &LibraryView) {
@@ -347,9 +338,9 @@ impl Checks {
             return false;
         }
         // Saved, so its file says it; or closed, so it is lost.
-        let unsaved = |path: &PathBuf| open.dirty && open.path.as_ref() == Some(path);
-        state.taken.retain(|(path, ..)| unsaved(path));
-        state.added.retain(|(path, _)| unsaved(path));
+        if !open.dirty || open.path != state.open.path {
+            state.in_app.clear();
+        }
         let away = open.active == Some(false);
         let since = state.schedule.away_since;
         state.schedule.away_since = away.then(|| since.unwrap_or_else(Instant::now));
@@ -362,7 +353,7 @@ impl Checks {
 
     /// Whether the "automatic" setting may put `updates` into a project now.
     /// Never into the open one: it would change under the user's hands.
-    fn may_update(&self, path: &Path, updates: &[Taken], has_host: bool) -> bool {
+    fn may_update(&self, path: &Path, updates: &[Due], has_host: bool) -> bool {
         let mut state = self.state();
         let open = state.open.path.as_deref() == Some(path);
         if open || (has_host && !state.open_known) {
@@ -671,6 +662,8 @@ async fn find_changes(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     const MIN: Duration = Duration::from_secs(60);
@@ -761,33 +754,41 @@ mod tests {
     #[test]
     fn a_taken_update_counts_until_the_project_is_saved_or_closed() {
         let c = Checks::new();
-        let taken: Taken = ("/a".into(), "l_1".into(), Some("s2".into()));
-        c.set_open(open("/a", true), false);
-        c.take([
-            ("/a".into(), "l_1".into(), Some("s1".into())),
-            taken.clone(),
-        ]);
-        assert!(c.is_taken(&taken));
-        let unsaved = c.unsaved(Path::new("/a"));
-        assert_eq!(unsaved, [("l_1".into(), "s2".into())].into());
-        assert!(c.unsaved(Path::new("/b")).is_empty());
-        c.add([("/a".into(), "rk_1".into())]);
-        assert_eq!(c.added(Path::new("/a")).len(), 1);
-        assert!(!c.set_open(open("/a", true), false), "not news");
-        assert!(c.is_taken(&taken));
+        let (a, b) = (Path::new("/a"), Path::new("/b"));
+        let take = |project: &Path, sig: &str| {
+            c.take(project, Unsaved::from([("l_1".into(), json!(sig))]));
+        };
+        // The host may say that something is not saved only after its answer.
         c.set_open(open("/a", false), false);
-        assert!(!c.is_taken(&taken));
-        assert!(c.added(Path::new("/a")).is_empty());
+        take(a, "s1");
         c.set_open(open("/a", true), false);
-        c.take([taken.clone()]);
+        take(a, "s2");
+        assert_eq!(c.unsaved(a), [("l_1".into(), json!("s2"))].into());
+        assert!(c.unsaved(b).is_empty());
+        assert!(!c.set_open(open("/a", true), false), "not news");
+        assert!(!c.unsaved(a).is_empty());
+        for (what, now) in [
+            ("saved, or opened again", open("/a", false)),
+            ("another one opened", open("/b", true)),
+            ("closed", Open::default()),
+        ] {
+            c.set_open(open("/a", true), false);
+            take(a, "s2");
+            assert!(!c.unsaved(a).is_empty());
+            c.set_open(now, false);
+            assert!(c.unsaved(a).is_empty(), "{what}");
+        }
+        // An answer that comes after another project was opened.
         c.set_open(open("/b", true), false);
-        assert!(!c.is_taken(&taken));
+        take(a, "s2");
+        c.set_open(open("/a", true), false);
+        assert!(c.unsaved(a).is_empty());
     }
 
     #[test]
     fn automatic_updates_leave_the_open_project_alone_and_are_tried_once() {
         let c = Checks::new();
-        let update = |sig: &str| -> Taken { ("/a".into(), "l_1".into(), Some(sig.into())) };
+        let update = |sig: &str| -> Due { ("/a".into(), "l_1".into(), Some(sig.into())) };
         let may = |sig: &str, host| c.may_update(Path::new("/a"), &[update(sig)], host);
         assert!(!may("s1", true), "nobody said what is open");
         c.set_open(open("/a", false), false);

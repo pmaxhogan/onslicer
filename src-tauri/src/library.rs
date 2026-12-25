@@ -12,9 +12,9 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::checks::{Checks, Taken};
+use crate::checks::{Checks, Due};
 use crate::data;
-use crate::link::{self, Link, LinkedProject};
+use crate::link::{self, Link, LinkedProject, Unsaved};
 use crate::names::cleaned;
 use crate::pinned::{self, Snapshots};
 use crate::settings;
@@ -317,7 +317,7 @@ pub struct ProjectView {
     modified_ms: u64,
     links: Vec<LinkView>,
     #[serde(skip)]
-    updates: Vec<Taken>,
+    updates: Vec<Due>,
     unreadable: usize,
     error: Option<String>,
     /// Made or opened on this computer, see [`know`].
@@ -363,28 +363,12 @@ impl LibraryView {
     }
 
     /// The known projects that have updates, with their names.
-    pub fn updates(&self) -> impl Iterator<Item = (&PathBuf, &str, &[Taken])> {
+    pub fn updates(&self) -> impl Iterator<Item = (&PathBuf, &str, &[Due])> {
         let waiting = self
             .projects
             .iter()
             .filter(|p| p.known && !p.updates.is_empty());
         waiting.map(|p| (&p.path, p.name.as_str(), p.updates.as_slice()))
-    }
-
-    fn settle(&mut self, is_taken: impl Fn(&Taken) -> bool) {
-        for p in &mut self.projects {
-            for l in &mut p.links {
-                if l.state != LinkState::UpdateAvailable {
-                    continue;
-                }
-                let update = (p.path.clone(), l.link.id.clone(), l.newest.clone());
-                if is_taken(&update) {
-                    l.state = LinkState::InOpenProject;
-                } else {
-                    p.updates.push(update);
-                }
-            }
-        }
     }
 }
 
@@ -402,13 +386,28 @@ fn may_have_changed(link: &Link, snapshots: &Snapshots, listed: &Modified) -> bo
 /// By document id.
 pub type Modified = BTreeMap<String, String>;
 
+/// Makes the links of the open project what it has, which its file may not say
+/// yet. Everything that compares with Onshape has to go by that. Returns the
+/// ids of the links that are not saved.
+fn put_open(index: &mut Index, open: Option<(PathBuf, Unsaved)>) -> Option<Loose> {
+    let (path, unsaved) = open?;
+    let project = index.get_mut(&path)?.project.as_mut()?;
+    let ids = link::put_unsaved(&mut project.links, &unsaved);
+    Some((path, ids))
+}
+
+/// The open project, and its links that are not saved.
+type Loose = (PathBuf, BTreeSet<String>);
+
 async fn view(
     root: &Path,
     cache: &Path,
-    index: Index,
+    mut index: Index,
+    open: Option<(PathBuf, Unsaved)>,
     listed: &Modified,
     ours: &BTreeSet<PathBuf>,
 ) -> LibraryView {
+    let loose = put_open(&mut index, open);
     let snapshots = cached_snapshots(cache, &index).await;
     let found = updates::found_parts(cache).await;
     let mut projects = vec![];
@@ -419,18 +418,26 @@ async fn view(
             None if row.error.is_some() => (vec![], 0),
             None => continue,
         };
-        let mut shown = vec![];
+        let loose = loose.as_ref().filter(|(open, _)| *open == path);
+        let (mut shown, mut updates) = (vec![], vec![]);
         for link in links {
             let known = pinned::known(cache, &link.source, &snapshots, &found).await;
             let state = match link_state(&link, &known) {
                 LinkState::Current if may_have_changed(&link, &snapshots, listed) => {
                     LinkState::TabChanged
                 }
+                LinkState::Current if loose.is_some_and(|(_, ids)| ids.contains(&link.id)) => {
+                    LinkState::InOpenProject
+                }
                 state => state,
             };
+            let newest = known.sig.as_deref().map(sig16);
+            if state == LinkState::UpdateAvailable {
+                updates.push((path.clone(), link.id.clone(), newest.clone()));
+            }
             shown.push(LinkView {
                 state,
-                newest: known.sig.as_deref().map(sig16),
+                newest,
                 link,
             });
         }
@@ -445,7 +452,7 @@ async fn view(
                 .unwrap_or_default(),
             modified_ms: row.modified_ms,
             links: shown,
-            updates: vec![],
+            updates,
             unreadable,
             error: row.error,
             known: ours.contains(&path),
@@ -468,9 +475,9 @@ pub async fn list(app: &AppHandle) -> Result<LibraryView, String> {
         .filter_map(|d| Some((d.id, d.modified_at?)));
     let (root, cache) = (library_dir(app)?, pinned::cache_dir(app)?);
     let ours = known(&data::data_path(app, KNOWN_FILE)?).await?;
-    let mut view = view(&root, &cache, index, &listed.collect(), &ours).await;
     let checks = app.state::<Checks>();
-    view.settle(|t| checks.is_taken(t));
+    let open = checks.open_project();
+    let view = view(&root, &cache, index, open, &listed.collect(), &ours).await;
     checks.count(&view);
     Ok(view)
 }
@@ -488,7 +495,8 @@ fn only_known(mut links: Vec<(PathBuf, Link)>, ours: &BTreeSet<PathBuf>) -> Vec<
 
 /// What the library knows of one project, or of all.
 pub async fn links(app: &AppHandle, only: Option<&Path>) -> Result<Vec<(PathBuf, Link)>, String> {
-    let index = current_index(app).await?;
+    let mut index = current_index(app).await?;
+    put_open(&mut index, app.state::<Checks>().open_project());
     Ok(index
         .into_iter()
         .filter(|(path, _)| only.is_none_or(|o| o == path))
@@ -545,6 +553,8 @@ pub fn check_template(path: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::Value;
+
     use super::*;
     use crate::files::tests::TempDir;
     use crate::link::tests::{link_json, write_project, write_zip};
@@ -616,6 +626,7 @@ mod tests {
             &dir.0,
             &cache.0,
             rescan(&dir.0),
+            None,
             &Modified::new(),
             &BTreeSet::new(),
         )
@@ -641,7 +652,15 @@ mod tests {
         let used = link_json("l_1", &source, "e:t1", &first.export.fp.cad);
         write_project(&file, &[used]);
         let shown = async || {
-            let v = view(&dir.0, &cache.0, rescan(&dir.0), &Modified::new(), &ours).await;
+            let v = view(
+                &dir.0,
+                &cache.0,
+                rescan(&dir.0),
+                None,
+                &Modified::new(),
+                &ours,
+            )
+            .await;
             v.projects[0].links[0].state
         };
         assert_eq!(shown().await, LinkState::Current);
@@ -649,7 +668,7 @@ mod tests {
         // The list of documents alone tells that it may have changed.
         for (modified, state) in [("1", LinkState::Current), ("2", LinkState::TabChanged)] {
             let listed = [("doc1".to_string(), modified.to_string())].into();
-            let v = view(&dir.0, &cache.0, rescan(&dir.0), &listed, &ours).await;
+            let v = view(&dir.0, &cache.0, rescan(&dir.0), None, &listed, &ours).await;
             assert_eq!(v.projects[0].links[0].state, state);
         }
 
@@ -670,14 +689,17 @@ mod tests {
         let calls = fake.calls();
         assert_eq!(shown().await, LinkState::UpdateAvailable);
 
-        let mut v = view(&dir.0, &cache.0, rescan(&dir.0), &Modified::new(), &ours).await;
+        let mut v = view(
+            &dir.0,
+            &cache.0,
+            rescan(&dir.0),
+            None,
+            &Modified::new(),
+            &ours,
+        )
+        .await;
         let newest = v.projects[0].links[0].newest.clone();
-        let all: Vec<Taken> = vec![(file.clone(), "l_1".into(), newest)];
-        let mut taken = v.clone();
-        taken.settle(|t| all.contains(t));
-        assert_eq!(taken.projects[0].links[0].state, LinkState::InOpenProject);
-        assert_eq!(taken.updates().count(), 0);
-        v.settle(|_| false);
+        let all: Vec<Due> = vec![(file.clone(), "l_1".into(), newest)];
         assert_eq!(v.updates().next().unwrap().2, all);
         assert_eq!(v.counts().next(), Some((file.as_path(), 1, 0)));
         // Nothing in a project from somebody else: not asked for ...
@@ -700,31 +722,60 @@ mod tests {
     #[tokio::test]
     async fn an_unsaved_update_is_not_up_to_date_when_onshape_goes_back() {
         let (dir, cache, fake) = (TempDir::new(), TempDir::new(), Fake::new());
-        let (source, file) = (part(), dir.0.join("box/box.3mf"));
+        let file = dir.0.join("box/box.3mf");
         let ours = [file.clone()].into();
-        let now = state(&fake, &cache.0, "1").await;
-        let saved = pinned::export(&fake, &cache.0, &source, &now)
-            .await
-            .unwrap()
-            .export;
-        write_project(&file, &[link_json("l_1", &source, "e:t1", &saved.fp.cad)]);
-        let mut in_app: Option<Taken> = None;
-        let mut states = vec![];
-        // Another shape, that the open project gets, and then the saved one again.
-        for (n, height) in [("2", 6.0), ("3", 5.0)] {
+        let mut sources = sources("e1", &["JHD", "JFD"]).into_iter();
+        let (lid, pin) = (sources.next().unwrap(), sources.next().unwrap());
+        // What each part is at a state of the document, as an entry of a link.
+        let at = async |n: &str, height: f32| {
             fake.change(&format!("mid{n}"), &[("e1", &format!("t{n}"))], height);
             let now = state(&fake, &cache.0, n).await;
-            let export = pinned::export(&fake, &cache.0, &source, &now).await;
-            let same = export.unwrap().export.fp.cad == saved.fp.cad;
-            assert_eq!(same, n == "3");
-            let mut v = view(&dir.0, &cache.0, rescan(&dir.0), &Modified::new(), &ours).await;
-            let newest = v.projects[0].links[0].newest.clone();
-            in_app.get_or_insert((file.clone(), "l_1".into(), newest));
-            v.settle(|t| in_app.as_ref() == Some(t));
-            states.push(v.projects[0].links[0].state);
-        }
-        assert_eq!(states[0], LinkState::InOpenProject);
-        assert_ne!(states[1], LinkState::Current, "the app has another shape");
+            let mut entries = vec![];
+            for (id, source) in [("l_1", &lid), ("l_2", &pin)] {
+                let e = pinned::export(&fake, &cache.0, source, &now).await;
+                let cad = e.unwrap().export.fp.cad;
+                entries.push(link_json(id, source, &format!("e:t{n}"), &cad));
+            }
+            entries
+        };
+        let shown = async |unsaved: &[Value]| {
+            let id = |l: &Value| l["id"].as_str().unwrap().to_string();
+            let unsaved = unsaved.iter().map(|l| (id(l), l.clone())).collect();
+            let open = Some((file.clone(), unsaved));
+            let index = rescan(&dir.0);
+            let v = view(&dir.0, &cache.0, index, open, &Modified::new(), &ours).await;
+            let states: Vec<_> = v.projects[0].links.iter().map(|l| l.state).collect();
+            // The list, the number for the program around the page, and what
+            // the command behind "Update" takes.
+            let updates = states.iter().filter(|s| **s == LinkState::UpdateAvailable);
+            let updates = updates.count();
+            assert_eq!(v.counts().next().unwrap().1, updates);
+            assert_eq!(v.projects[0].updates.len(), updates);
+            states
+        };
+        let saved = at("1", 5.0).await;
+        write_project(&file, &saved[..1]);
+        assert_eq!(shown(&[]).await, [LinkState::Current]);
+        // The open project gets the lid as it is now, and the pin.
+        let has = at("2", 6.0).await;
+        let not_saved = LinkState::InOpenProject;
+        assert_eq!(shown(&has[..1]).await, [not_saved]);
+        assert_eq!(shown(&has).await, [not_saved, not_saved]);
+        // Back to the shape that is in the file.
+        at("3", 5.0).await;
+        assert_eq!(shown(&[]).await, [LinkState::Current]);
+        let update = LinkState::UpdateAvailable;
+        assert_eq!(
+            shown(&has[..1]).await,
+            [update],
+            "the app has another shape"
+        );
+        assert_eq!(shown(&has).await, [update, update]);
+        // Saved without a word of it: what is remembered is in the file.
+        write_project(&file, &has);
+        assert_eq!(shown(&has).await, [update, update]);
+        at("4", 6.0).await;
+        assert_eq!(shown(&has).await, [LinkState::Current, LinkState::Current]);
     }
 
     #[tokio::test]

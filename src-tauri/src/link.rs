@@ -2,6 +2,7 @@
 //! project file. A link this version cannot read is reported, not dropped: the
 //! file may come from a newer version.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
@@ -66,6 +67,59 @@ fn parse_link(v: &Value) -> Option<Link> {
         pieces: v["bind"]["pieces"].as_array().map_or(0, Vec::len),
         detached: v["detached"].as_bool().unwrap_or(false),
     })
+}
+
+/// By link id: entries that a project open in the slicer has and its file does
+/// not yet, with the mesh hash (`applied.fp.cad`) of what the part got.
+pub type Unsaved = BTreeMap<String, Value>;
+
+/// Leaves out what the file says by now: a save can go unnoticed when the next
+/// edit follows at once.
+fn newer<'a>(unsaved: &'a Unsaved, id: &str, sig: Option<&str>) -> Option<&'a Value> {
+    let entry = unsaved.get(id)?;
+    (entry["applied"]["sig"].as_str() != sig).then_some(entry)
+}
+
+/// Makes `links` what the open project has. Returns the ids of those that its
+/// file does not have like that.
+pub fn put_unsaved(links: &mut Vec<Link>, unsaved: &Unsaved) -> BTreeSet<String> {
+    let mut put = BTreeSet::new();
+    let mut new: BTreeMap<_, _> = unsaved.iter().collect();
+    for link in links.iter_mut() {
+        new.remove(&link.id);
+        let entry = newer(unsaved, &link.id, link.sig.as_deref());
+        if let Some(l) = entry.and_then(parse_link) {
+            put.insert(l.id.clone());
+            // Only the slicer knows how the part is cut, and its file.
+            *link = Link {
+                pieces: link.pieces,
+                ..l
+            };
+        }
+    }
+    for l in new.into_values().filter_map(parse_link) {
+        put.insert(l.id.clone());
+        links.push(l);
+    }
+    put
+}
+
+/// The same for link data as it is in the file.
+pub fn put_unsaved_data(data: &mut Value, unsaved: &Unsaved) {
+    let Some(links) = data["links"].as_array_mut() else {
+        return;
+    };
+    let mut new: BTreeMap<_, _> = unsaved.iter().collect();
+    for link in links.iter_mut() {
+        let Some(id) = text(&link["id"]) else {
+            continue;
+        };
+        new.remove(&id);
+        if let Some(entry) = newer(unsaved, &id, link["applied"]["sig"].as_str()) {
+            *link = entry.clone();
+        }
+    }
+    links.extend(new.into_values().cloned());
 }
 
 /// Fails for data that is not link data, or of a newer major version.
