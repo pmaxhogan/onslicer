@@ -249,7 +249,8 @@ fn findings(json: &Value, levels: &[&str]) -> Vec<String> {
         .filter(|f| levels.contains(&f["level"].as_str().unwrap_or_default()))
         .map(|f| {
             let mut said = text(&f["text"]);
-            if ONLY_OPEN.contains(&f["code"].as_str().unwrap_or_default()) {
+            let code = f["code"].as_str().unwrap_or_default();
+            if f["level"] == "refuse" && ONLY_OPEN.contains(&code) {
                 said += " (This part was split. Open the project and update it there.)";
             }
             match f["name"].as_str() {
@@ -390,6 +391,13 @@ mod tests {
             assert!(why(code).contains("Open the project"));
         }
         assert_eq!(why("cut-bodies-merged"), "a.stl: no");
+        // Later tools only warn of it: they have done it themselves.
+        let added = json!({ "level": "warn", "code": "cut-body-added", "text": "new" });
+        let warnings = vec!["new".to_string()];
+        assert_eq!(
+            outcome(0, &json!({ "contract": 4, "findings": [added] })),
+            Outcome::Done { warnings }
+        );
     }
 
     #[test]
