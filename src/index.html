@@ -185,6 +185,150 @@
         align-items: center;
         gap: 12px;
       }
+      #grid[hidden] {
+        display: none;
+      }
+      #set-library {
+        flex: 1;
+        min-width: 0;
+      }
+      #views {
+        display: flex;
+        gap: 4px;
+      }
+      #views button {
+        background: none;
+        border-color: transparent;
+        color: var(--muted);
+      }
+      #views button.on {
+        background: var(--panel-2);
+        border-color: var(--border);
+        color: var(--text);
+      }
+      #update-count {
+        margin-left: 6px;
+        padding: 0 7px;
+        border-radius: 9px;
+        background: #f1c40f;
+        color: #16181d;
+        font-size: 12px;
+        font-weight: 600;
+      }
+      #projects {
+        max-width: 1100px;
+        margin: 0 auto;
+        padding: 20px 22px;
+      }
+      #no-projects {
+        padding: 60px 0;
+        text-align: center;
+        color: var(--muted);
+      }
+      #doc-filter {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 12px;
+        color: var(--muted);
+      }
+      #doc-filter[hidden] {
+        display: none;
+      }
+      .project {
+        display: flex;
+        gap: 14px;
+        margin-bottom: 12px;
+        padding: 12px;
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+      }
+      .project img,
+      .project .noimg {
+        flex: none;
+        width: 110px;
+        height: 84px;
+        object-fit: contain;
+        border-radius: 7px;
+        background: var(--panel-2);
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 84px;
+        text-align: center;
+      }
+      .project-main {
+        flex: 1;
+        min-width: 0;
+      }
+      .project-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+      .project .name {
+        font-weight: 600;
+      }
+      .project .date,
+      .project .hint {
+        color: var(--muted);
+        font-size: 12.5px;
+      }
+      .project .error {
+        color: #e74c3c;
+        font-size: 13px;
+      }
+      .project .links {
+        margin: 8px 0 0;
+        padding: 0;
+        list-style: none;
+        font-size: 13px;
+      }
+      .project .links li {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        padding: 3px 0;
+      }
+      .project .link {
+        padding: 0;
+        border: 0;
+        background: none;
+        color: var(--muted);
+        font-size: 12.5px;
+        text-decoration: underline;
+      }
+      .project-actions {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .chip {
+        padding: 1px 8px;
+        border: 1px solid var(--border);
+        border-radius: 9px;
+        color: var(--muted);
+        font-size: 11.5px;
+        white-space: nowrap;
+      }
+      .chip.updateAvailable {
+        border-color: #f1c40f;
+        color: #f1c40f;
+      }
+      .chip.sourceMissing {
+        border-color: #e74c3c;
+        color: #e74c3c;
+      }
+      .card .in-projects {
+        padding: 0;
+        border: 0;
+        background: none;
+        color: var(--accent-2);
+        font-size: 12px;
+        text-decoration: underline;
+      }
       #grid {
         display: grid;
         grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
@@ -647,6 +791,10 @@
   <body>
     <header>
       <h1>on<span>slicer</span></h1>
+      <nav id="views">
+        <button id="view-docs" class="on">Documents</button>
+        <button id="view-projects">Projects<span id="update-count" hidden></span></button>
+      </nav>
       <label
         id="autosave"
         title="While onslicer is open, check Onshape every minute or so (also in the background; far less often, and only while focused, with API keys) and re-export every saved or printed file whose tab changed, overwriting it in place"
@@ -695,11 +843,20 @@
     </div>
 
     <div id="grid"></div>
+    <div id="projects" hidden>
+      <div id="doc-filter" hidden>
+        <span></span>
+        <button aria-label="Show all projects">&#x2715;</button>
+      </div>
+      <div id="project-list"></div>
+      <div id="no-projects" hidden></div>
+    </div>
     <div id="empty" hidden>No documents. Hit &#x27F3; Refresh to fetch from Onshape.</div>
 
     <dialog id="dlg">
       <div class="dlg-head">
         <h2 id="dlg-title"></h2>
+        <button id="dlg-projects" hidden></button>
         <input
           id="dlg-filter"
           type="text"
@@ -818,6 +975,31 @@
         </label>
         <div id="slicer-path" class="hint path"></div>
         <div id="slicer-error" class="error" hidden></div>
+
+        <h3>Projects</h3>
+        <label
+          >Folder
+          <span class="row">
+            <input id="set-library" readonly />
+            <button id="pick-library">Change...</button>
+          </span>
+        </label>
+        <label
+          >When a part changed in Onshape
+          <select id="set-updates">
+            <option value="onClick">Fetch it, and update the project when I click</option>
+            <option value="automatic">Fetch it and update the project</option>
+            <option value="manual">Do nothing until I ask</option>
+          </select>
+        </label>
+        <label
+          >Parts sent together become
+          <select id="set-objects">
+            <option value="perPart">One object each</option>
+            <option value="oneObject">One object with several parts</option>
+          </select>
+        </label>
+        <div id="projects-error" class="error" hidden></div>
 
         <h3>Tracked exports</h3>
         <div class="hint">

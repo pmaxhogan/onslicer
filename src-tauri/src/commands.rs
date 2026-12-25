@@ -1,12 +1,15 @@
 //! Tauri commands for the document browser. JSON shapes: src/types.ts.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tauri::ipc::Response;
 use tauri::{AppHandle, State};
+use tauri_plugin_dialog::DialogExt;
 
 use crate::configs;
 use crate::data;
+use crate::library;
+use crate::link;
 use crate::model::*;
 use crate::onshape::Onshape;
 use crate::pinned;
@@ -195,6 +198,69 @@ pub async fn open_exports(app: AppHandle) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("cannot open {}: {e}", dir.display()))
+}
+
+/// The projects in the library and the state of their links. No API call.
+#[tauri::command]
+pub async fn list_projects(app: AppHandle) -> Result<library::LibraryView, String> {
+    library::list(&app).await
+}
+
+#[tauri::command]
+pub fn get_project_settings(app: AppHandle) -> Result<library::ProjectSettings, String> {
+    library::project_settings(&app)
+}
+
+#[tauri::command]
+pub fn set_project_settings(
+    app: AppHandle,
+    settings: library::ProjectSettings,
+) -> Result<(), String> {
+    library::set_project_settings(&app, &settings)
+}
+
+/// Asks for the library folder; unchanged settings when cancelled.
+#[tauri::command]
+pub async fn pick_library(app: AppHandle) -> Result<library::ProjectSettings, String> {
+    let mut settings = library::project_settings(&app)?;
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("Folder for projects")
+        .blocking_pick_folder();
+    if let Some(folder) = picked {
+        settings.library = Some(folder.into_path().map_err(|e| e.to_string())?);
+        library::set_project_settings(&app, &settings)?;
+    }
+    Ok(settings)
+}
+
+/// Opens a project of the library in the selected slicer.
+#[tauri::command]
+pub async fn open_project(
+    app: AppHandle,
+    slicers: State<'_, Slicers>,
+    path: PathBuf,
+) -> Result<(), String> {
+    let path = library::known_project(&app, &path).await?;
+    slicers::launch(&app, &slicers, &path)
+}
+
+/// Shows a project of the library in Finder or Explorer.
+#[tauri::command]
+pub async fn reveal_project(app: AppHandle, path: PathBuf) -> Result<(), String> {
+    let path = library::known_project(&app, &path).await?;
+    slicers::reveal(&path)
+}
+
+/// Raw PNG bytes of the picture the slicer saved in a project, or empty.
+#[tauri::command]
+pub async fn get_project_thumb(app: AppHandle, path: PathBuf) -> Result<Response, String> {
+    let path = library::known_project(&app, &path).await?;
+    let bytes = tauri::async_runtime::spawn_blocking(move || link::read_thumb(&path))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(Response::new(bytes.unwrap_or_default()))
 }
 
 #[tauri::command]

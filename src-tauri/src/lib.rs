@@ -3,6 +3,8 @@ mod commands;
 mod configs;
 mod data;
 mod files;
+mod library;
+mod link;
 mod mesh;
 mod model;
 mod onshape;
@@ -38,6 +40,13 @@ pub fn run() {
             commands::encode_configuration,
             commands::get_configured_parts,
             commands::export_linked,
+            commands::list_projects,
+            commands::get_project_settings,
+            commands::set_project_settings,
+            commands::pick_library,
+            commands::open_project,
+            commands::reveal_project,
+            commands::get_project_thumb,
             commands::get_thumb,
             commands::get_item_thumb,
             commands::save_export,

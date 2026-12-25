@@ -1,0 +1,122 @@
+// The Projects view's pure half: what is shown for a project, and which
+// projects a search or a document selects. No DOM, no Tauri.
+import type { LibraryView, LinkState, LinkView, ProjectView } from "./types";
+import { esc, fmtWhen, plural } from "./ui";
+
+const STATES: Record<LinkState, { text: string; title: string }> = {
+  current: { text: "up to date", title: "The project has the part as it is in Onshape" },
+  tabChanged: {
+    text: "tab changed",
+    title: "Its tab changed in Onshape; whether this part did is not known yet",
+  },
+  updateAvailable: { text: "update available", title: "The part changed in Onshape" },
+  sourceMissing: {
+    text: "source missing",
+    title: "The tab it was made from is no longer in the Onshape document",
+  },
+  notChecked: { text: "not checked yet", title: "Onshape was not asked about this part yet" },
+  detached: { text: "not followed", title: "Kept as it is; changes in Onshape are ignored" },
+};
+
+function words(query: string): string[] {
+  return query.toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+function searchText(p: ProjectView): string {
+  const links = p.links.flatMap((l) => [
+    l.source.document_name,
+    l.source.element_name,
+    l.source.assembly?.element_name ?? "",
+    l.source.part_name,
+    l.source.configuration_label,
+  ]);
+  return [p.name, p.folder, ...links].join("\n").toLowerCase();
+}
+
+export function usesDocument(p: ProjectView, docId: string): boolean {
+  return p.links.some(
+    (l) => l.source.document_id === docId || l.source.assembly?.document_id === docId,
+  );
+}
+
+// Projects with every word of `query` in their name, folder or sources, and
+// made from `docId` if given.
+export function filterProjects(
+  projects: ProjectView[],
+  query: string,
+  docId: string | null,
+): ProjectView[] {
+  const wanted = words(query);
+  return projects.filter((p) => {
+    if (docId !== null && !usesDocument(p, docId)) return false;
+    const text = searchText(p);
+    return wanted.every((w) => text.includes(w));
+  });
+}
+
+export function countState(p: ProjectView, state: LinkState): number {
+  return p.links.filter((l) => l.state === state).length;
+}
+
+// Projects with at least one part to update: the number on the Projects tab.
+export function updatable(projects: ProjectView[]): number {
+  return projects.filter((p) => countState(p, "updateAvailable") > 0).length;
+}
+
+function chip(state: LinkState, text = STATES[state].text): string {
+  return `<span class="chip ${state}" title="${esc(STATES[state].title)}">${esc(text)}</span>`;
+}
+
+function linkHtml(l: LinkView): string {
+  const s = l.source;
+  const label = s.configuration_label ? ` (${s.configuration_label})` : "";
+  const from = s.assembly
+    ? [s.document_name, s.assembly.element_name]
+    : [s.document_name, s.element_name];
+  const count = s.assembly && s.assembly.count_seen > 1 ? `${s.assembly.count_seen}x ` : "";
+  const pieces = l.pieces ? ` <span class="hint">${plural(l.pieces, "piece")}</span>` : "";
+  // Only the document the view can open: an instance's part may be in another.
+  const doc = s.assembly?.document_id ?? s.document_id;
+  return `<li><span class="part">${esc(count + s.part_name + label)}</span>${pieces}
+    <button class="link" data-doc="${esc(doc)}">${esc(from.filter(Boolean).join(" / ") || "Onshape")}</button>
+    ${chip(l.state)}</li>`;
+}
+
+// What the project needs, worst first; nothing when all is well.
+function projectChips(p: ProjectView): string {
+  const chips: string[] = [];
+  const updates = countState(p, "updateAvailable");
+  const missing = countState(p, "sourceMissing");
+  const changed = countState(p, "tabChanged");
+  if (updates) chips.push(chip("updateAvailable", `${plural(updates, "update")} available`));
+  if (missing) chips.push(chip("sourceMissing", `${plural(missing, "source")} missing`));
+  if (changed) chips.push(chip("tabChanged", `${plural(changed, "tab")} changed`));
+  return chips.join("");
+}
+
+export function projectHtml(p: ProjectView, revealLabel: string): string {
+  const unreadable = p.unreadable
+    ? `<div class="error">${esc(plural(p.unreadable, "link"))} made by a newer version of onslicer</div>`
+    : "";
+  const body = p.error
+    ? `<div class="error">${esc(p.error)}</div>`
+    : `<ul class="links">${p.links.map(linkHtml).join("")}</ul>${unreadable}`;
+  const folder = p.folder && p.folder !== p.name ? ` &middot; ${esc(p.folder)}` : "";
+  return `<div class="noimg">...</div>
+    <div class="project-main">
+      <div class="project-head"><span class="name">${esc(p.name)}</span>${projectChips(p)}</div>
+      <div class="date">${esc(fmtWhen(new Date(p.modifiedMs).toISOString()))}${folder}</div>
+      ${body}
+    </div>
+    <div class="project-actions">
+      <button class="primary open">Open</button>
+      <button class="reveal">${esc(revealLabel)}</button>
+    </div>`;
+}
+
+// Shown instead of a list with nothing in it.
+export function emptyText(view: LibraryView, filtered: boolean): string {
+  return filtered
+    ? "No project matches."
+    : `No projects yet. Projects made from Onshape parts are kept in ${view.library}`;
+}

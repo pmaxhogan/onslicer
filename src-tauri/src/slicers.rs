@@ -106,7 +106,14 @@ pub fn launch(app: &AppHandle, slicers: &Slicers, file: &Path) -> Result<(), Str
         ));
     }
     let fail = |e: String| format!("Could not start the slicer at {exe}: {e}");
-    match app_bundle_of(Path::new(&exe)) {
+    start(Path::new(&exe), file).map_err(fail)
+}
+
+/// Opens `file` in the slicer at `exe`. The file's folder is the working
+/// folder, so that a slicer looks for a project's meshes there.
+fn start(exe: &Path, file: &Path) -> Result<(), String> {
+    let folder = file.parent().unwrap_or(Path::new("."));
+    match app_bundle_of(exe) {
         // macOS: running the binary inside a bundle starts a second copy
         // every time. `open` hands the file to the running copy, or starts
         // one, like a double click in Finder. It returns at once.
@@ -116,19 +123,41 @@ pub fn launch(app: &AppHandle, slicers: &Slicers, file: &Path) -> Result<(), Str
                 .arg(bundle)
                 .arg(file)
                 .output()
-                .map_err(|e| fail(e.to_string()))?;
+                .map_err(|e| e.to_string())?;
             if !out.status.success() {
-                return Err(fail(String::from_utf8_lossy(&out.stderr).trim().into()));
+                return Err(String::from_utf8_lossy(&out.stderr).trim().into());
             }
         }
         None => {
-            std::process::Command::new(&exe)
+            std::process::Command::new(exe)
                 .arg(file)
+                .current_dir(folder)
                 .spawn()
-                .map_err(|e| fail(e.to_string()))?;
+                .map_err(|e| e.to_string())?;
         }
     }
     Ok(())
+}
+
+/// Shows `file` selected in Finder or Explorer.
+pub fn reveal(file: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    let started = {
+        use std::os::windows::process::CommandExt;
+        // Explorer wants the quotes around the path only, not around the
+        // whole argument. A Windows path cannot contain a quote.
+        std::process::Command::new("explorer")
+            .raw_arg(format!("/select,\"{}\"", file.display()))
+            .spawn()
+    };
+    #[cfg(not(windows))]
+    let started = std::process::Command::new("/usr/bin/open")
+        .arg("-R")
+        .arg(file)
+        .spawn();
+    started
+        .map(|_| ())
+        .map_err(|e| format!("cannot show {}: {e}", file.display()))
 }
 
 /// The `.app` bundle `exe` is the main binary of
@@ -693,6 +722,36 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// A stand-in for a slicer that writes down how it was started.
+    #[cfg(unix)]
+    #[test]
+    fn a_project_is_opened_as_the_only_argument_from_its_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let tree = TempTree::new();
+        let project = tree.file(&tree.0, "my box/my box.3mf");
+        let stub = tree.0.join("stub");
+        let log = tree.0.join("log");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$#\" \"$1\" \"$(pwd -P)\" > '{0}.tmp' && mv '{0}.tmp' '{0}'\n",
+            log.display()
+        );
+        std::fs::write(&stub, script).unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        start(&stub, Path::new(&project)).unwrap();
+        for _ in 0..100 {
+            if log.is_file() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let folder = tree.0.join("my box").canonicalize().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            format!("1\n{project}\n{}\n", folder.display())
+        );
+        assert!(start(&tree.0.join("missing"), Path::new(&project)).is_err());
+    }
 
     /// A unique directory under the system temp dir, removed on drop.
     struct TempTree(PathBuf);

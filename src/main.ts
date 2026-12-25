@@ -5,6 +5,7 @@ import { check } from "@tauri-apps/plugin-updater";
 import * as api from "./api";
 import { configFormHtml, picksFrom } from "./config";
 import { FocusPoller } from "./poll";
+import { emptyText, filterProjects, projectHtml, updatable, usesDocument } from "./projects";
 import { KeyedPool } from "./pool";
 import type {
   AuthMode,
@@ -17,6 +18,8 @@ import type {
   Element,
   Part,
   Picks,
+  LibraryView,
+  ProjectSettings,
   Refresh,
   SaveResult,
   SlicerState,
@@ -88,6 +91,8 @@ function render(): void {
       <div class="info"><div class="name">${esc(d.name)}</div><div class="date">${fmtDate(d.modifiedAt)}</div></div>`;
     fillThumb(card, () => api.getThumb(d));
     card.onclick = () => void openDoc(d);
+    const btn = projectsButton(d);
+    if (btn) card.querySelector(".info")?.appendChild(btn);
     grid.appendChild(card);
   }
 }
@@ -129,7 +134,7 @@ function showDocs(data: DocsResult): void {
   if (open) currentDoc = docs.find((d) => d.id === open.id) ?? open;
   const v = appVersion ? `v${appVersion} \u00b7 ` : "";
   docsMeta = `${v}${plural(docs.length, "doc")} \u00b7 ${data.fromCache ? "cached" : "fresh"} ${fmtWhen(data.fetchedAt)}`;
-  render();
+  renderView();
 }
 
 async function loadDocs(refresh: Refresh = "none"): Promise<void> {
@@ -145,6 +150,141 @@ async function loadDocs(refresh: Refresh = "none"): Promise<void> {
     btn.disabled = false;
     updateMeta().catch(() => {});
   }
+}
+
+// ---------- projects ----------
+
+let library: LibraryView | null = null;
+let view: "docs" | "projects" = "docs";
+// Show only the projects made from this document.
+let projectsOf: Doc | null = null;
+
+const REVEAL = navigator.userAgent.includes("Mac") ? "Show in Finder" : "Show in Explorer";
+
+function projectsUsing(d: Doc): number {
+  return library?.projects.filter((p) => usesDocument(p, d.id)).length ?? 0;
+}
+
+// "in 2 projects" on a document, null when it is in none.
+function projectsButton(d: Doc): HTMLButtonElement | null {
+  const n = projectsUsing(d);
+  if (!n) return null;
+  const btn = document.createElement("button");
+  btn.className = "in-projects";
+  btn.textContent = `in ${plural(n, "project")}`;
+  btn.onclick = (ev) => {
+    ev.stopPropagation();
+    showProjectsOf(d);
+  };
+  return btn;
+}
+
+function showProjectsOf(d: Doc | null): void {
+  projectsOf = d;
+  $<HTMLDialogElement>("#dlg").close();
+  $<HTMLInputElement>("#search").value = "";
+  showView("projects");
+}
+
+function showView(next: "docs" | "projects"): void {
+  view = next;
+  const projects = view === "projects";
+  $("#view-docs").classList.toggle("on", !projects);
+  $("#view-projects").classList.toggle("on", projects);
+  $("#grid").hidden = projects;
+  showNote();
+  $("#projects").hidden = !projects;
+  $<HTMLInputElement>("#search").placeholder = projects
+    ? "Search projects and sources..."
+    : "Filter documents...";
+  renderView();
+  if (projects) void loadProjects();
+}
+
+function renderView(): void {
+  if (view === "docs") return render();
+  $("#empty").hidden = true;
+  renderProjects();
+}
+
+// Reads the library folder; free, so also after anything that may change it.
+async function loadProjects(): Promise<void> {
+  try {
+    library = await api.listProjects();
+  } catch (e) {
+    toast("Cannot read the project library: " + errMsg(e), true, 6000);
+    return;
+  }
+  const count = updatable(library.projects);
+  const badge = $("#update-count");
+  badge.hidden = count === 0;
+  badge.textContent = String(count);
+  badge.title = `${plural(count, "project")} with updates`;
+  renderView();
+}
+
+function renderProjects(): void {
+  const list = $("#project-list");
+  list.innerHTML = "";
+  $("#doc-filter").hidden = !projectsOf;
+  $("#doc-filter span").textContent = projectsOf ? `Projects made from ${projectsOf.name}` : "";
+  if (!library) return;
+  const query = $<HTMLInputElement>("#search").value;
+  const shown = filterProjects(library.projects, query, projectsOf?.id ?? null);
+  const none = $("#no-projects");
+  none.hidden = shown.length > 0;
+  none.textContent = emptyText(library, library.projects.length > 0);
+  for (const p of shown) {
+    const row = document.createElement("div");
+    row.className = "project";
+    row.innerHTML = projectHtml(p, REVEAL);
+    fillThumb(row, () => api.getProjectThumb(p.path, p.modifiedMs));
+    const act = (selector: string, run: () => Promise<void>) => {
+      const btn = row.querySelector<HTMLButtonElement>(selector);
+      if (btn) btn.onclick = () => void run().catch((e) => toast(errMsg(e), true, 6000));
+    };
+    act(".open", () => api.openProject(p.path));
+    act(".reveal", () => api.revealProject(p.path));
+    for (const btn of row.querySelectorAll<HTMLButtonElement>("[data-doc]")) {
+      btn.onclick = () => {
+        const doc = docs.find((d) => d.id === btn.dataset.doc);
+        if (doc) void openDoc(doc);
+        else toast("That document is not in the list of recent documents", true, 5000);
+      };
+    }
+    list.appendChild(row);
+  }
+}
+
+let projectSettings: ProjectSettings | null = null;
+
+function showProjectSettings(s: ProjectSettings): void {
+  projectSettings = s;
+  $<HTMLInputElement>("#set-library").value = s.library ?? library?.library ?? "";
+  $<HTMLSelectElement>("#set-updates").value = s.updates;
+  $<HTMLSelectElement>("#set-objects").value = s.objects;
+}
+
+async function changeProjectSettings(change: () => Promise<ProjectSettings>): Promise<void> {
+  const errBox = $("#projects-error");
+  errBox.hidden = true;
+  try {
+    showProjectSettings(await change());
+    await loadProjects();
+  } catch (e) {
+    errBox.textContent = errMsg(e);
+    errBox.hidden = false;
+  }
+}
+
+async function saveProjectSettings(changed: Partial<ProjectSettings>): Promise<void> {
+  const current = projectSettings;
+  if (!current) return;
+  await changeProjectSettings(async () => {
+    const next = { ...current, ...changed };
+    await api.setProjectSettings(next);
+    return next;
+  });
 }
 
 // ---------- slicer state ----------
@@ -244,6 +384,8 @@ function onFocusChange(focused: boolean): void {
   windowFocused = focused;
   syncPoller();
   if (focused) poller.wake();
+  // The slicer may have saved a project meanwhile.
+  if (focused) void loadProjects();
 }
 
 // Keys whose auto-save failed; each failure streak toasts once.
@@ -494,6 +636,10 @@ async function openDoc(d: Doc, refresh: Refresh = "none"): Promise<void> {
   dlgFolders = [];
   dlgNote = null;
   $("#dlg-title").textContent = d.name;
+  const inProjects = $("#dlg-projects");
+  const using = projectsUsing(d);
+  inProjects.hidden = using === 0;
+  inProjects.textContent = `In ${plural(using, "project")}`;
   resetThumbObserver();
   $("#dlg-body").innerHTML =
     '<div style="padding:20px;text-align:center"><span class="spin"></span></div>';
@@ -1005,7 +1151,12 @@ async function openSettings(): Promise<void> {
     $("#set-error").hidden = false;
   }
   if (!dlg.open) dlg.showModal();
-  await Promise.all([refreshSlicers(), renderTracked(), renderKeyUsage()]);
+  await Promise.all([
+    refreshSlicers(),
+    renderTracked(),
+    renderKeyUsage(),
+    changeProjectSettings(api.getProjectSettings),
+  ]);
 }
 
 // What the API keys used up, next to the plan's limit.
@@ -1081,6 +1232,11 @@ async function untrack(key: string, btn: HTMLButtonElement): Promise<void> {
 
 const NOTE_HIDDEN = "noteHidden";
 
+// The note is about the document list.
+function showNote(): void {
+  $("#note").hidden = view !== "docs" || localStorage.getItem(NOTE_HIDDEN) === "1";
+}
+
 function hideNote(): void {
   $("#note").hidden = true;
   localStorage.setItem(NOTE_HIDDEN, "1");
@@ -1147,7 +1303,20 @@ $("#dlg-refresh").onclick = (e) => {
 };
 $("#dlg-close").onclick = () => $<HTMLDialogElement>("#dlg").close();
 $("#dlg-filter").oninput = () => applyDlgFilter(true);
-$("#search").oninput = render;
+$("#search").oninput = renderView;
+$("#view-docs").onclick = () => showView("docs");
+$("#view-projects").onclick = () => showProjectsOf(null);
+$("#doc-filter button").onclick = () => showProjectsOf(null);
+$("#dlg-projects").onclick = () => showProjectsOf(currentDoc);
+$("#pick-library").onclick = () => void changeProjectSettings(api.pickLibrary);
+$("#set-updates").onchange = (e) =>
+  void saveProjectSettings({
+    updates: (e.target as HTMLSelectElement).value as ProjectSettings["updates"],
+  });
+$("#set-objects").onchange = (e) =>
+  void saveProjectSettings({
+    objects: (e.target as HTMLSelectElement).value as ProjectSettings["objects"],
+  });
 $("#open-settings").onclick = () => void openSettings();
 $("#slicer-banner-settings").onclick = () => void openSettings();
 $("#settings-close").onclick = () => $<HTMLDialogElement>("#settings").close();
@@ -1156,7 +1325,7 @@ $("#open-exports").onclick = () =>
   void api
     .openExports()
     .catch((e: unknown) => toast("Cannot open the folder: " + errMsg(e), true, 6000));
-$("#note").hidden = localStorage.getItem(NOTE_HIDDEN) === "1";
+showNote();
 $("#note-close").onclick = hideNote;
 $("#set-mode").onchange = showModeFields;
 $("#set-slicer").onchange = () => void onSlicerChange();
@@ -1168,6 +1337,7 @@ $<HTMLInputElement>("#autosave-toggle").onchange = (e) =>
 void (async () => {
   void checkForUpdate();
   void refreshSlicers();
+  void loadProjects();
   api
     .getAutoSave()
     .then((on) => {

@@ -179,3 +179,67 @@ export interface KeyUsage {
   // Change checks and auto-save stop for the day at this many calls.
   dayBudget: number;
 }
+
+// ---------- projects ----------
+
+// Where a linked part comes from, in the names of the link data in the
+// project file (snake case).
+export interface LinkSource {
+  kind: "part" | "instance";
+  document_id: string;
+  document_name: string;
+  wvm: string;
+  wvm_id: string;
+  element_id: string;
+  element_name: string;
+  part_id: string;
+  part_name: string;
+  configuration: string;
+  configuration_label: string;
+  // The assembly an instance was picked from.
+  assembly: {
+    document_id: string;
+    element_id: string;
+    element_name: string;
+    count_seen: number;
+  } | null;
+}
+
+export type LinkState =
+  "current" | "tabChanged" | "updateAvailable" | "sourceMissing" | "notChecked" | "detached";
+
+export interface LinkView {
+  id: string;
+  source: LinkSource;
+  meshFile: string;
+  // Cut or split-off bodies made from this part in the slicer.
+  pieces: number;
+  state: LinkState;
+}
+
+export interface ProjectView {
+  path: string;
+  name: string;
+  // Relative to the library.
+  folder: string;
+  modifiedMs: number;
+  links: LinkView[];
+  // Links this version cannot read.
+  unreadable: number;
+  error: string | null;
+}
+
+// invoke("list_projects")
+export interface LibraryView {
+  library: string;
+  // Newest first.
+  projects: ProjectView[];
+}
+
+// invoke("get_project_settings" | "pick_library")
+export interface ProjectSettings {
+  // Null: Documents/Onslicer.
+  library: string | null;
+  updates: "onClick" | "automatic" | "manual";
+  objects: "perPart" | "oneObject";
+}

@@ -1,0 +1,239 @@
+//! Reading `Auxiliaries/Onshape/link.json` (schema `onslicer.link/1`) out of a
+//! project file. A link this version cannot read is reported, not dropped: the
+//! file may come from a newer version.
+
+use std::fs::File;
+use std::io::{BufReader, Read};
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::source::Source;
+
+pub const SCHEMA: &str = "onslicer.link/1";
+pub const LINK_ENTRY: &str = "Auxiliaries/Onshape/link.json";
+const SCHEMA_NAME: &str = "onslicer.link/";
+const MAX_LINK_DATA: u64 = 32 << 20;
+const MAX_THUMB: u64 = 8 << 20;
+
+/// What the library needs to know about a project.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedProject {
+    pub project_id: String,
+    pub links: Vec<Link>,
+    /// Links that could not be read.
+    pub unreadable: usize,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Link {
+    pub id: String,
+    /// In the names of link.json (snake case), like everywhere else.
+    pub source: Source,
+    pub request_key: String,
+    pub mesh_file: String,
+    pub sig: Option<String>,
+    pub fp_cad: Option<String>,
+    pub exported_at: Option<String>,
+    /// Cut or split-off bodies made from this part in the slicer.
+    pub pieces: usize,
+    /// Kept without a source on purpose; never checked.
+    pub detached: bool,
+}
+
+fn text(v: &Value) -> Option<String> {
+    v.as_str().map(str::to_string)
+}
+
+fn parse_link(v: &Value) -> Option<Link> {
+    let applied = &v["applied"];
+    Some(Link {
+        id: text(&v["id"])?,
+        source: serde_json::from_value(v["source"].clone()).ok()?,
+        request_key: text(&v["request_key"])?,
+        mesh_file: text(&v["mesh_file"])?,
+        sig: text(&applied["sig"]),
+        fp_cad: text(&applied["fp"]["cad"]),
+        exported_at: text(&applied["exported_at"]),
+        pieces: v["bind"]["pieces"].as_array().map_or(0, Vec::len),
+        detached: v["detached"].as_bool().unwrap_or(false),
+    })
+}
+
+/// Fails for data that is not link data, or of a newer major version.
+pub fn parse(data: &Value) -> Result<LinkedProject, String> {
+    match data["schema"].as_str() {
+        Some(SCHEMA) => {}
+        Some(s) if s.starts_with(SCHEMA_NAME) => {
+            return Err("made by a newer version of onslicer".into());
+        }
+        _ => return Err("its Onshape links are not readable".into()),
+    }
+    let raw = data["links"]
+        .as_array()
+        .ok_or("its Onshape links are not readable")?;
+    let links: Vec<Link> = raw.iter().filter_map(parse_link).collect();
+    Ok(LinkedProject {
+        project_id: text(&data["project_id"]).unwrap_or_default(),
+        unreadable: raw.len() - links.len(),
+        links,
+    })
+}
+
+/// One entry of a zip file; None when there is none of that name.
+fn read_entry(file: &Path, name: &str, max: u64) -> Result<Option<Vec<u8>>, String> {
+    let bad = |e: &dyn std::fmt::Display| format!("cannot read the project file: {e}");
+    let reader = BufReader::new(File::open(file).map_err(|e| bad(&e))?);
+    let mut zip = zip::ZipArchive::new(reader).map_err(|e| bad(&e))?;
+    let entry = match zip.by_name(name) {
+        Ok(entry) => entry,
+        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+        Err(e) => return Err(bad(&e)),
+    };
+    // The size in the file's directory is only a claim.
+    let mut bytes = vec![];
+    entry
+        .take(max + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| bad(&e))?;
+    if bytes.len() as u64 > max {
+        return Err(bad(&format!("{name} is too large")));
+    }
+    Ok(Some(bytes))
+}
+
+/// The raw link data of a project file; None for a project without any.
+pub fn read_data(file: &Path) -> Result<Option<Value>, String> {
+    let Some(bytes) = read_entry(file, LINK_ENTRY, MAX_LINK_DATA)? else {
+        return Ok(None);
+    };
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|_| "its Onshape links are not readable".into())
+}
+
+/// The picture of the first plate, which the slicer writes when it saves.
+pub fn read_thumb(file: &Path) -> Result<Option<Vec<u8>>, String> {
+    read_entry(file, "Metadata/plate_1.png", MAX_THUMB)
+}
+
+#[cfg(test)]
+pub mod tests {
+    use std::io::Write;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::files::tests::TempDir;
+    use crate::source::{request_key, Route};
+
+    pub fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
+        for (name, bytes) in entries {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    pub fn link_json(id: &str, source: &Source, sig: &str, cad: &str) -> Value {
+        json!({
+            "id": id,
+            "source": source,
+            "route": Route::current(),
+            "request_key": request_key(source, &Route::current()),
+            "mesh_file": format!("{}.stl", source.part_name),
+            "applied": {
+                "sig": sig,
+                "exported_at": "2026-12-01T00:00:00.000Z",
+                "fp": { "algo": "tri-set/1", "cad": cad },
+            },
+            "bind": { "guids": ["g1"], "object_names": [], "pieces": [] },
+            "detached": false,
+            "history": [],
+        })
+    }
+
+    pub fn write_project(path: &Path, links: &[Value]) {
+        let data = json!({ "schema": SCHEMA, "project_id": "p_1", "links": links });
+        write_zip(
+            path,
+            &[
+                ("3D/3dmodel.model", b"<model/>"),
+                (LINK_ENTRY, data.to_string().as_bytes()),
+            ],
+        );
+    }
+
+    fn source() -> Source {
+        crate::pinned::tests::sources("e1", &["JHD"]).remove(0)
+    }
+
+    #[test]
+    fn links_are_read_from_a_project_file() {
+        let dir = TempDir::new();
+        let file = dir.0.join("a.3mf");
+        let mut l = link_json("l_1", &source(), "e:t1", "abc");
+        l["bind"]["pieces"] = json!([{ "guid": "x" }, { "guid": "y" }]);
+        l["field_of_a_later_version"] = json!(1);
+        write_project(&file, &[l]);
+        let p = parse(&read_data(&file).unwrap().unwrap()).unwrap();
+        assert_eq!((p.project_id.as_str(), p.unreadable), ("p_1", 0));
+        let link = &p.links[0];
+        assert_eq!(link.source, source());
+        assert_eq!(link.sig.as_deref(), Some("e:t1"));
+        assert_eq!(link.fp_cad.as_deref(), Some("abc"));
+        assert_eq!(link.pieces, 2);
+    }
+
+    #[test]
+    fn a_link_of_an_unknown_kind_is_counted() {
+        let good = link_json("l_1", &source(), "e:t1", "abc");
+        let mut odd = good.clone();
+        odd["source"]["kind"] = json!("drawing");
+        let p = parse(&json!({ "schema": SCHEMA, "links": [good, odd] })).unwrap();
+        assert_eq!((p.links.len(), p.unreadable), (1, 1));
+    }
+
+    #[test]
+    fn other_schemas_are_errors() {
+        let newer = parse(&json!({ "schema": "onslicer.link/2", "links": [] }));
+        assert!(newer.unwrap_err().contains("newer"));
+        assert!(parse(&json!({})).is_err());
+        assert!(parse(&json!({ "schema": SCHEMA })).is_err());
+    }
+
+    #[test]
+    fn files_without_links_or_that_are_no_projects() {
+        let dir = TempDir::new();
+        let plain = dir.0.join("plain.3mf");
+        write_zip(
+            &plain,
+            &[("3D/3dmodel.model", b"x"), ("Metadata/plate_1.png", b"png")],
+        );
+        assert_eq!(read_data(&plain).unwrap(), None);
+        assert_eq!(read_thumb(&plain).unwrap().as_deref(), Some(&b"png"[..]));
+        let broken = dir.0.join("broken.3mf");
+        std::fs::write(&broken, b"not a zip").unwrap();
+        assert!(read_data(&broken).is_err());
+        let garbled = dir.0.join("garbled.3mf");
+        write_zip(&garbled, &[(LINK_ENTRY, b"{")]);
+        assert!(read_data(&garbled).is_err());
+    }
+
+    #[test]
+    fn an_entry_over_the_limit_is_refused() {
+        let dir = TempDir::new();
+        let file = dir.0.join("a.3mf");
+        write_zip(&file, &[("big", &[0u8; 100])]);
+        assert!(read_entry(&file, "big", 99)
+            .unwrap_err()
+            .contains("too large"));
+        assert_eq!(read_entry(&file, "big", 100).unwrap().unwrap().len(), 100);
+    }
+}

@@ -199,6 +199,22 @@ pub mod tests {
         assert_ne!(hash(&a), hash(&negative_zero));
     }
 
+    /// The files and hashes of the project tool (tests/onslicer/project/tri_set
+    /// in its repo), whose expected values come from a separate implementation.
+    #[test]
+    #[ignore = "needs ONSLICER_TRI_SET, the folder with the project tool's vectors"]
+    fn agrees_with_the_project_tool() {
+        let dir = std::path::PathBuf::from(std::env::var("ONSLICER_TRI_SET").unwrap());
+        let expected = std::fs::read(dir.join("expected.json")).unwrap();
+        let expected: std::collections::BTreeMap<String, serde_json::Value> =
+            serde_json::from_slice(&expected).unwrap();
+        assert!(!expected.is_empty());
+        for (name, hashes) in expected {
+            let mesh = fingerprint(&std::fs::read(dir.join(&name)).unwrap()).unwrap();
+            assert_eq!(hashes["cad"], mesh.cad, "{name}");
+        }
+    }
+
     #[test]
     fn broken_files_are_refused() {
         let good = stl("", &tetra(1.0));

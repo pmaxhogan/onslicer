@@ -16,6 +16,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use crate::data;
 use crate::files;
+use crate::library::Known;
 use crate::mesh::{fingerprint, stl_header, Fingerprint};
 use crate::model::{check_id, Doc};
 use crate::onshape::api_url;
@@ -51,6 +52,7 @@ pub struct Snapshot {
     /// The document's modifiedAt this was read for.
     modified_at: Option<String>,
     workspace_id: String,
+    pub read_at: String,
     pub mid: String,
     /// Tab id -> microversion.
     tabs: BTreeMap<String, String>,
@@ -64,13 +66,39 @@ impl Snapshot {
 
 pub type Snapshots = BTreeMap<String, Snapshot>;
 
+fn snapshot_path(dir: &Path, doc_id: &str) -> PathBuf {
+    dir.join("state").join(format!("{doc_id}.json"))
+}
+
+/// The last known state of a document. `doc_id` may come from a project file.
+pub async fn cached_snapshot(dir: &Path, doc_id: &str) -> Option<Snapshot> {
+    check_id("document", doc_id).ok()?;
+    data::read_json(&snapshot_path(dir, doc_id)).await
+}
+
+/// What the caches say about the newest state of a link's part.
+pub async fn known(dir: &Path, source: &Source, snapshots: &Snapshots) -> Known {
+    let Some(sig) = current_signature(source, snapshots) else {
+        return Known::default();
+    };
+    // Not the key in the project file: that text would become a path.
+    let folder = dir.join(request_key(source, &Route::current()));
+    let hit = cached(&folder, mesh_signature(&sig)).await;
+    Known {
+        sig: Some(sig),
+        read_at: snapshots
+            .get(&source.document_id)
+            .map(|s| s.read_at.clone()),
+        fp_cad: hit.map(|p| p.export.fp.cad),
+    }
+}
+
 /// The current state of a document: 2 calls when it changed since the last
 /// time, else none. Without a modifiedAt it cannot be known to be unchanged.
 pub async fn snapshot(remote: &impl Remote, dir: &Path, doc: &Doc) -> Result<Snapshot, String> {
     check_id("document", &doc.id)?;
     let ws = data::workspace(doc)?;
-    let path = dir.join("state").join(format!("{}.json", doc.id));
-    if let Some(s) = data::read_json::<Snapshot>(&path).await {
+    if let Some(s) = cached_snapshot(dir, &doc.id).await {
         if doc.modified_at.is_some() && s.modified_at == doc.modified_at && s.workspace_id == ws {
             return Ok(s);
         }
@@ -100,10 +128,11 @@ pub async fn snapshot(remote: &impl Remote, dir: &Path, doc: &Doc) -> Result<Sna
     let snapshot = Snapshot {
         modified_at: doc.modified_at.clone(),
         workspace_id: ws.into(),
+        read_at: now_iso(),
         mid: mid.into(),
         tabs,
     };
-    data::write_json(&path, &snapshot).await?;
+    data::write_json(&snapshot_path(dir, &doc.id), &snapshot).await?;
     Ok(snapshot)
 }
 
@@ -319,7 +348,7 @@ pub mod tests {
         part_sources(&doc(), &tab, &Configuration::default(), &parts, &parts).unwrap()
     }
 
-    async fn state(fake: &Fake, dir: &Path, modified_at: &str) -> Snapshots {
+    pub async fn state(fake: &Fake, dir: &Path, modified_at: &str) -> Snapshots {
         let s = snapshot(fake, dir, &at(modified_at)).await.unwrap();
         [("doc1".to_string(), s)].into()
     }

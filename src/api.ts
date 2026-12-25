@@ -13,10 +13,12 @@ import type {
   ElementsResult,
   ExportCheck,
   ExportTarget,
+  LibraryView,
   Part,
   PartsCache,
   PartsResult,
   Picks,
+  ProjectSettings,
   Refresh,
   SaveResult,
   SlicerState,
@@ -51,6 +53,21 @@ export const encodeConfiguration = (doc: Doc, el: Element, picks: Picks) =>
 // Parts of a part studio, or instances of an assembly, in one configuration.
 export const getConfiguredParts = (doc: Doc, el: Element, configuration: string) =>
   invoke<PartsResult>("get_configured_parts", { doc, el, configuration });
+
+// The projects in the library; never hits the API.
+export const listProjects = () => invoke<LibraryView>("list_projects");
+
+export const openProject = (path: string) => invoke<void>("open_project", { path });
+
+export const revealProject = (path: string) => invoke<void>("reveal_project", { path });
+
+export const getProjectSettings = () => invoke<ProjectSettings>("get_project_settings");
+
+export const setProjectSettings = (settings: ProjectSettings) =>
+  invoke<void>("set_project_settings", { settings });
+
+// Asks for a folder; the settings are unchanged when cancelled.
+export const pickLibrary = () => invoke<ProjectSettings>("pick_library");
 
 export const saveExport = (target: ExportTarget) => invoke<SaveResult>("save_export", { target });
 
@@ -107,6 +124,12 @@ async function memoThumb(
 
 export const getThumb = (doc: Doc) =>
   memoThumb(`doc:${doc.id}`, doc.thumbHref, () => invoke<ArrayBuffer>("get_thumb", { doc }));
+
+// The picture the slicer saved in a project.
+export const getProjectThumb = (path: string, modifiedMs: number) =>
+  memoThumb(`project:${path}`, String(modifiedMs), () =>
+    invoke<ArrayBuffer>("get_project_thumb", { path }),
+  );
 
 // A tab's thumbnail (part null) or one part's.
 export const getItemThumb = (doc: Doc, el: Element, part: Part | null) =>

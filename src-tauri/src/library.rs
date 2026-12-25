@@ -1,0 +1,514 @@
+//! The project library: a folder with one subfolder per project, holding the
+//! `.3mf` and the meshes it was made from. The files are the truth; the index
+//! only saves reading unchanged files again and can be deleted at any time.
+//! Looking at the library never calls Onshape.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::time::UNIX_EPOCH;
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager};
+use tokio::sync::Mutex as AsyncMutex;
+
+use crate::data;
+use crate::link::{self, Link, LinkedProject};
+use crate::pinned::{self, Snapshots};
+use crate::settings;
+use crate::source::is_gone;
+
+/// `<Library>/<Project>/<project>.3mf`, and room for the owner's own folders.
+const MAX_DEPTH: usize = 5;
+const DEFAULT_FOLDER: &str = "Onslicer";
+
+// ---------- settings ----------
+
+/// When a project gets the new mesh of a part that changed in Onshape.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdatePolicy {
+    /// Fetch in the background, apply on a click.
+    #[default]
+    OnClick,
+    /// Fetch and apply on their own.
+    Automatic,
+    /// Do nothing until asked.
+    Manual,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ObjectLayout {
+    /// One slicer object per Onshape part.
+    #[default]
+    PerPart,
+    /// One object with every part of the send in it.
+    OneObject,
+}
+
+/// Everything about projects the owner can choose, in one settings key. What
+/// is not a choice: STL by the pinned route (source.rs), assemblies as flat
+/// parts, one per distinct part.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProjectSettings {
+    /// None: `Documents/Onslicer`.
+    pub library: Option<PathBuf>,
+    pub updates: UpdatePolicy,
+    pub objects: ObjectLayout,
+}
+
+const PROJECTS_KEY: &str = "projects";
+
+pub fn project_settings(app: &AppHandle) -> Result<ProjectSettings, String> {
+    Ok(settings::store(app)?
+        .get(PROJECTS_KEY)
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default())
+}
+
+pub fn set_project_settings(app: &AppHandle, s: &ProjectSettings) -> Result<(), String> {
+    if s.library.as_ref().is_some_and(|p| !p.is_absolute()) {
+        return Err("the library folder must be a full path".into());
+    }
+    let value = serde_json::to_value(s).map_err(|e| e.to_string())?;
+    settings::store(app)?.set(PROJECTS_KEY, value);
+    settings::flush(app)
+}
+
+pub fn library_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Some(dir) = project_settings(app)?.library {
+        return Ok(dir);
+    }
+    app.path()
+        .document_dir()
+        .map(|d| d.join(DEFAULT_FOLDER))
+        .map_err(|e| format!("no Documents folder: {e}"))
+}
+
+// ---------- index ----------
+
+/// One `.3mf` file as it was when last read.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Row {
+    size: u64,
+    modified_ms: u64,
+    /// None: not one of ours.
+    project: Option<LinkedProject>,
+    error: Option<String>,
+}
+
+/// By full path.
+type Index = BTreeMap<PathBuf, Row>;
+
+fn project_files(root: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut found = vec![];
+    let mut folders = vec![(root.to_path_buf(), 0)];
+    while let Some((dir, depth)) = folders.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if depth == 0 => return Err(e),
+            // One unreadable folder does not hide the others.
+            Err(_) => continue,
+        };
+        for e in entries.flatten() {
+            // Backups (`.onslicer`), and the slicer's and system's own files.
+            if e.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            // Of the entry itself, so links are not followed into a loop.
+            let Ok(kind) = e.file_type() else { continue };
+            let path = e.path();
+            if kind.is_dir() && depth < MAX_DEPTH {
+                folders.push((path, depth + 1));
+            } else if kind.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("3mf"))
+            {
+                found.push(path);
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn read_row(path: &Path, size: u64, modified_ms: u64) -> Row {
+    let read = link::read_data(path).and_then(|d| d.map(|d| link::parse(&d)).transpose());
+    let (project, error) = match read {
+        Ok(project) => (project, None),
+        Err(e) => (None, Some(e)),
+    };
+    Row {
+        size,
+        modified_ms,
+        project,
+        error,
+    }
+}
+
+/// The current rows; files that `old` knows at the same size and time are not
+/// opened. A library that does not exist yet is empty.
+fn scan(root: &Path, old: &Index) -> Result<Index, String> {
+    let files = match project_files(root) {
+        Ok(files) => files,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+        Err(e) => return Err(format!("cannot read {}: {e}", root.display())),
+    };
+    let mut index = Index::new();
+    for path in files {
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        let modified_ms = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as u64);
+        let known = old
+            .get(&path)
+            .filter(|r| (r.size, r.modified_ms) == (meta.len(), modified_ms));
+        let row = match known {
+            Some(row) => row.clone(),
+            None => read_row(&path, meta.len(), modified_ms),
+        };
+        index.insert(path, row);
+    }
+    Ok(index)
+}
+
+static INDEX_LOCK: LazyLock<AsyncMutex<()>> = LazyLock::new(|| AsyncMutex::new(()));
+
+async fn current_index(app: &AppHandle) -> Result<Index, String> {
+    let _guard = INDEX_LOCK.lock().await;
+    let path = data::data_path(app, "cache/projects.json")?;
+    let old: Index = data::read_json(&path).await.unwrap_or_default();
+    let root = library_dir(app)?;
+    let (old, index) = tauri::async_runtime::spawn_blocking(move || {
+        let index = scan(&root, &old);
+        (old, index)
+    })
+    .await
+    .map_err(|e| format!("library scan failed: {e}"))?;
+    let index = index?;
+    if index != old {
+        data::write_json(&path, &index).await?;
+    }
+    Ok(index)
+}
+
+// ---------- state of the links ----------
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum LinkState {
+    Current,
+    /// The tab changed; whether the part did is not known yet.
+    TabChanged,
+    /// A newer mesh that differs is in the cache.
+    UpdateAvailable,
+    /// The tab, or the assembly it was picked from, is gone in Onshape.
+    SourceMissing,
+    /// Onshape was not asked since the mesh was exported.
+    NotChecked,
+    Detached,
+}
+
+/// What is known about the newest state of a part, from the caches only.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Known {
+    /// Its revision in Onshape, and when that was read.
+    pub sig: Option<String>,
+    pub read_at: Option<String>,
+    /// The mesh hash of the cached export of that revision.
+    pub fp_cad: Option<String>,
+}
+
+pub fn link_state(link: &Link, known: &Known) -> LinkState {
+    if link.detached {
+        return LinkState::Detached;
+    }
+    let Some(sig) = &known.sig else {
+        return LinkState::NotChecked;
+    };
+    if is_gone(sig) {
+        return LinkState::SourceMissing;
+    }
+    if link.sig.as_ref() == Some(sig) {
+        return LinkState::Current;
+    }
+    // A project from another computer can be ahead of what this one has seen.
+    if link.exported_at > known.read_at {
+        return LinkState::NotChecked;
+    }
+    match (&known.fp_cad, &link.fp_cad) {
+        (Some(new), Some(used)) if new == used => LinkState::Current,
+        (Some(_), _) => LinkState::UpdateAvailable,
+        (None, _) => LinkState::TabChanged,
+    }
+}
+
+// ---------- the view ----------
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkView {
+    #[serde(flatten)]
+    link: Link,
+    state: LinkState,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectView {
+    /// Also what the other commands take.
+    path: PathBuf,
+    name: String,
+    /// Relative to the library.
+    folder: String,
+    modified_ms: u64,
+    links: Vec<LinkView>,
+    unreadable: usize,
+    error: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryView {
+    library: PathBuf,
+    /// Newest first.
+    projects: Vec<ProjectView>,
+}
+
+/// The cached state of every document `links` refer to.
+async fn cached_snapshots(cache: &Path, index: &Index) -> Snapshots {
+    let mut snapshots = Snapshots::new();
+    for link in index
+        .values()
+        .flat_map(|r| &r.project)
+        .flat_map(|p| &p.links)
+    {
+        let assembly = link.source.assembly.as_ref().map(|a| &a.document_id);
+        for id in assembly.into_iter().chain([&link.source.document_id]) {
+            if !snapshots.contains_key(id) {
+                if let Some(s) = pinned::cached_snapshot(cache, id).await {
+                    snapshots.insert(id.clone(), s);
+                }
+            }
+        }
+    }
+    snapshots
+}
+
+async fn view(root: &Path, cache: &Path, index: Index) -> LibraryView {
+    let snapshots = cached_snapshots(cache, &index).await;
+    let mut projects = vec![];
+    for (path, row) in index {
+        // Without links and readable: some other project in the folder.
+        let (links, unreadable) = match row.project {
+            Some(p) => (p.links, p.unreadable),
+            None if row.error.is_some() => (vec![], 0),
+            None => continue,
+        };
+        let mut shown = vec![];
+        for link in links {
+            let known = pinned::known(cache, &link.source, &snapshots).await;
+            shown.push(LinkView {
+                state: link_state(&link, &known),
+                link,
+            });
+        }
+        let folder = path.parent().and_then(|p| p.strip_prefix(root).ok());
+        projects.push(ProjectView {
+            name: path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            folder: folder
+                .map(|f| f.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            modified_ms: row.modified_ms,
+            links: shown,
+            unreadable,
+            error: row.error,
+            path,
+        });
+    }
+    projects.sort_by_key(|p| std::cmp::Reverse(p.modified_ms));
+    LibraryView {
+        library: root.to_path_buf(),
+        projects,
+    }
+}
+
+/// Every project in the library with the state of its links. No API call.
+pub async fn list(app: &AppHandle) -> Result<LibraryView, String> {
+    let index = current_index(app).await?;
+    Ok(view(&library_dir(app)?, &pinned::cache_dir(app)?, index).await)
+}
+
+/// `path` if it is a project in the library. Paths come from the UI, and the
+/// commands that take them start programs on them.
+pub async fn known_project(app: &AppHandle, path: &Path) -> Result<PathBuf, String> {
+    current_index(app)
+        .await?
+        .contains_key(path)
+        .then(|| path.to_path_buf())
+        .ok_or_else(|| format!("no project at {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::tests::TempDir;
+    use crate::link::tests::{link_json, write_project, write_zip};
+    use crate::pinned::tests::{sources, state, Fake};
+    use crate::source::Source;
+
+    fn part() -> Source {
+        sources("e1", &["JHD"]).remove(0)
+    }
+
+    fn rescan(root: &Path) -> Index {
+        scan(root, &Index::new()).unwrap()
+    }
+
+    #[test]
+    fn projects_are_found_in_their_folders() {
+        let dir = TempDir::new();
+        let links = [link_json("l_1", &part(), "e:t1", "abc")];
+        write_project(&dir.0.join("box/box.3mf"), &links);
+        write_project(&dir.0.join("group/lamp/lamp.3MF"), &links);
+        write_project(&dir.0.join("box/.onslicer/backups/box.old.3mf"), &links);
+        std::fs::write(dir.0.join("box/lid.stl"), b"x").unwrap();
+        let index = rescan(&dir.0);
+        assert_eq!(index.len(), 2);
+        assert!(index.values().all(|r| r.project.is_some()));
+    }
+
+    #[test]
+    fn unchanged_files_are_not_opened_again() {
+        let dir = TempDir::new();
+        let file = dir.0.join("box/box.3mf");
+        write_project(&file, &[link_json("l_1", &part(), "e:t1", "abc")]);
+        let mut old = rescan(&dir.0);
+        // A mark that only survives if the row is taken over.
+        old.get_mut(&file)
+            .unwrap()
+            .project
+            .as_mut()
+            .unwrap()
+            .project_id = "mark".into();
+        assert_eq!(scan(&dir.0, &old).unwrap(), old);
+        write_project(&file, &[]);
+        let new = scan(&dir.0, &old).unwrap();
+        assert_eq!(new[&file].project.as_ref().unwrap().project_id, "p_1");
+    }
+
+    #[test]
+    fn a_missing_library_is_empty_and_moved_projects_follow() {
+        let dir = TempDir::new();
+        assert!(rescan(&dir.0.join("none")).is_empty());
+        let link = link_json("l_1", &part(), "e:t1", "abc");
+        write_project(&dir.0.join("a/a.3mf"), &[link]);
+        let old = rescan(&dir.0);
+        std::fs::rename(dir.0.join("a"), dir.0.join("b")).unwrap();
+        let new = scan(&dir.0, &old).unwrap();
+        assert_eq!(new.keys().collect::<Vec<_>>(), [&dir.0.join("b/a.3mf")]);
+    }
+
+    #[tokio::test]
+    async fn the_view_leaves_other_projects_out_but_shows_damaged_ones() {
+        let (dir, cache) = (TempDir::new(), TempDir::new());
+        write_zip(&dir.0.join("other.3mf"), &[("3D/3dmodel.model", b"x")]);
+        std::fs::write(dir.0.join("damaged.3mf"), b"x").unwrap();
+        write_project(
+            &dir.0.join("box/box.3mf"),
+            &[link_json("l_1", &part(), "e:t1", "abc")],
+        );
+        let v = view(&dir.0, &cache.0, rescan(&dir.0)).await;
+        let mut names: Vec<_> = v.projects.iter().map(|p| p.name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["box", "damaged"]);
+        let boxed = v.projects.iter().find(|p| p.name == "box").unwrap();
+        assert_eq!(boxed.folder, "box");
+        assert_eq!(boxed.links[0].state, LinkState::NotChecked);
+    }
+
+    #[tokio::test]
+    async fn the_state_comes_from_the_caches() {
+        let (dir, cache, fake) = (TempDir::new(), TempDir::new(), Fake::new());
+        let source = part();
+        let file = dir.0.join("box/box.3mf");
+        let now = state(&fake, &cache.0, "1").await;
+        let first = pinned::export(&fake, &cache.0, &source, &now)
+            .await
+            .unwrap();
+        let used = link_json("l_1", &source, "e:t1", &first.export.fp.cad);
+        write_project(&file, &[used]);
+        let shown = async || {
+            let v = view(&dir.0, &cache.0, rescan(&dir.0)).await;
+            v.projects[0].links[0].state
+        };
+        assert_eq!(shown().await, LinkState::Current);
+
+        // The tab changed, but the part did not.
+        fake.change("mid2", &[("e1", "t2")], 5.0);
+        let now = state(&fake, &cache.0, "2").await;
+        assert_eq!(shown().await, LinkState::TabChanged);
+        pinned::export(&fake, &cache.0, &source, &now)
+            .await
+            .unwrap();
+        assert_eq!(shown().await, LinkState::Current);
+
+        fake.change("mid3", &[("e1", "t3")], 6.0);
+        let now = state(&fake, &cache.0, "3").await;
+        pinned::export(&fake, &cache.0, &source, &now)
+            .await
+            .unwrap();
+        let calls = fake.calls();
+        assert_eq!(shown().await, LinkState::UpdateAvailable);
+
+        fake.change("mid4", &[("e2", "t1")], 6.0);
+        state(&fake, &cache.0, "4").await;
+        assert_eq!(shown().await, LinkState::SourceMissing);
+        assert_eq!(fake.calls(), calls + 2, "looking costs nothing");
+    }
+
+    #[test]
+    fn states_that_need_no_export() {
+        let raw = link_json("l_1", &part(), "e:t1", "abc");
+        let mut link = link::parse(&serde_json::json!({
+            "schema": link::SCHEMA, "links": [raw]
+        }))
+        .unwrap()
+        .links
+        .remove(0);
+        assert_eq!(link_state(&link, &Known::default()), LinkState::NotChecked);
+        let old = Known {
+            sig: Some("e:t0".into()),
+            read_at: Some("2026-11-01T00:00:00.000Z".into()),
+            fp_cad: Some("other".into()),
+        };
+        assert_eq!(
+            link_state(&link, &old),
+            LinkState::NotChecked,
+            "the project is ahead of this computer"
+        );
+        link.detached = true;
+        assert_eq!(link_state(&link, &old), LinkState::Detached);
+    }
+
+    #[test]
+    fn settings_have_defaults_and_survive_unknown_keys() {
+        let s: ProjectSettings = serde_json::from_str(r#"{"later": 1}"#).unwrap();
+        assert_eq!(s, ProjectSettings::default());
+        assert_eq!(s.updates, UpdatePolicy::OnClick);
+        assert_eq!(
+            serde_json::to_value(&s).unwrap(),
+            serde_json::json!({ "library": null, "updates": "onClick", "objects": "perPart" })
+        );
+    }
+}

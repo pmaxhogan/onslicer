@@ -1,0 +1,116 @@
+import { describe, expect, it } from "vitest";
+import {
+  countState,
+  emptyText,
+  filterProjects,
+  projectHtml,
+  updatable,
+  usesDocument,
+} from "./projects";
+import type { LinkSource, LinkState, LinkView, ProjectView } from "./types";
+
+function link(source: Partial<LinkSource>, state: LinkState = "current", pieces = 0): LinkView {
+  return {
+    id: "l_1",
+    meshFile: "x.stl",
+    pieces,
+    state,
+    source: {
+      kind: "part",
+      document_id: "d1",
+      document_name: "sample",
+      element_id: "e1",
+      element_name: "body",
+      part_id: "JHD",
+      part_name: "shell",
+      configuration_label: "",
+      assembly: null,
+      ...source,
+    },
+  } as unknown as LinkView;
+}
+
+function project(name: string, links: LinkView[], extra: Partial<ProjectView> = {}): ProjectView {
+  return {
+    path: `/lib/${name}/${name}.3mf`,
+    name,
+    folder: name,
+    modifiedMs: Date.UTC(2026, 11, 1),
+    links,
+    unreadable: 0,
+    error: null,
+    ...extra,
+  };
+}
+
+const assembly = {
+  document_id: "d2",
+  element_id: "a1",
+  element_name: "full set",
+  count_seen: 4,
+};
+const box = project("box", [link({}), link({ part_name: "lid" }, "updateAvailable", 2)]);
+const lamp = project("lamp", [link({ part_name: "pin", assembly } as Partial<LinkSource>)]);
+const all = [box, lamp];
+
+describe("filterProjects", () => {
+  const names = (query: string, doc: string | null = null) =>
+    filterProjects(all, query, doc).map((p) => p.name);
+
+  it("searches names and sources, every word", () => {
+    expect(names("")).toEqual(["box", "lamp"]);
+    expect(names("BOX")).toEqual(["box"]);
+    expect(names("sample lid")).toEqual(["box"]);
+    expect(names("full set")).toEqual(["lamp"]);
+    expect(names("box pin")).toEqual([]);
+  });
+
+  it("selects the projects made from a document or its assembly", () => {
+    expect(names("", "d1")).toEqual(["box", "lamp"]);
+    expect(names("", "d2")).toEqual(["lamp"]);
+    expect(usesDocument(box, "d2")).toBe(false);
+  });
+});
+
+it("counts states and projects with updates", () => {
+  expect(countState(box, "updateAvailable")).toBe(1);
+  expect(updatable(all)).toBe(1);
+});
+
+describe("projectHtml", () => {
+  it("shows each part with its source, state and pieces", () => {
+    const html = projectHtml(box, "Show in Finder");
+    expect(html).toContain("1 update available");
+    expect(html).toContain("sample / body");
+    expect(html).toContain("2 pieces");
+    expect(html).toContain("Show in Finder");
+  });
+
+  it("shows how many an assembly has and opens the assembly's document", () => {
+    const html = projectHtml(lamp, "x");
+    expect(html).toContain("4x pin");
+    expect(html).toContain("sample / full set");
+    expect(html).toContain('data-doc="d2"');
+  });
+
+  it("escapes names, and tells about configurations and folders", () => {
+    const l = link({ part_name: "<b>", configuration_label: "Wall 3 mm" }, "sourceMissing");
+    const html = projectHtml(project("x", [l], { folder: "my/x" }), "x");
+    expect(html).toContain("&lt;b&gt; (Wall 3 mm)");
+    expect(html).toContain("1 source missing");
+    expect(html).toContain("my/x");
+  });
+
+  it("says what it cannot read", () => {
+    expect(projectHtml(project("x", [], { error: "bad file" }), "x")).toContain("bad file");
+    const newer = projectHtml(project("x", [link({}, "tabChanged")], { unreadable: 1 }), "x");
+    expect(newer).toContain("1 link made by a newer version");
+    expect(newer).toContain("1 tab changed");
+  });
+});
+
+it("tells an empty library from an empty search", () => {
+  const view = { library: "/lib", projects: [] };
+  expect(emptyText(view, true)).toBe("No project matches.");
+  expect(emptyText(view, false)).toContain("/lib");
+});
