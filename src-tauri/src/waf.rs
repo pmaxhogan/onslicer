@@ -30,13 +30,16 @@ const POLL: Duration = Duration::from_millis(250);
 /// behind the check it answers 401 or 404.
 const PROBE_ID: &str = "0123456789abcdef01234567";
 
+/// Says that an answer comes from the WAF and what it wants.
+pub const ACTION_HEADER: &str = "x-amzn-waf-action";
+
 /// What the WAF wants, when `res` is a WAF challenge rather than a real answer.
 pub fn action(res: &Response) -> Option<String> {
     if res.status() != StatusCode::ACCEPTED {
         return None;
     }
     res.headers()
-        .get("x-amzn-waf-action")
+        .get(ACTION_HEADER)
         .map(|v| v.to_str().unwrap_or("").to_ascii_lowercase())
 }
 
