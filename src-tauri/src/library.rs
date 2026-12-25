@@ -475,9 +475,12 @@ pub async fn list(app: &AppHandle) -> Result<LibraryView, String> {
 /// The links of the projects that were made or opened on this computer.
 pub async fn known_links(app: &AppHandle) -> Result<Vec<(PathBuf, Link)>, String> {
     let ours = known(&data::data_path(app, KNOWN_FILE)?).await;
-    let mut links = links(app, None).await?;
+    Ok(only_known(links(app, None).await?, &ours))
+}
+
+fn only_known(mut links: Vec<(PathBuf, Link)>, ours: &BTreeSet<PathBuf>) -> Vec<(PathBuf, Link)> {
     links.retain(|(path, _)| ours.contains(path));
-    Ok(links)
+    links
 }
 
 /// What the library knows of one project, or of all.
@@ -652,7 +655,14 @@ mod tests {
         v.settle(|_| false);
         assert_eq!(v.updates().next().unwrap().2, all);
         assert_eq!(v.counts().next(), Some((file.as_path(), 1, 0)));
-        // Never by itself in a project from somebody else.
+        // Nothing in a project from somebody else: not asked for ...
+        let link = v.projects[0].links[0].link.clone();
+        let theirs = (PathBuf::from("/theirs.3mf"), link.clone());
+        let links = vec![(file.clone(), link), theirs];
+        let followed = only_known(links, &ours);
+        assert_eq!(followed.len(), 1);
+        assert_eq!(followed[0].0, file);
+        // ... and not updated by itself.
         v.projects[0].known = false;
         assert_eq!(v.updates().count(), 0);
 

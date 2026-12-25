@@ -354,7 +354,10 @@ pub async fn opened(app: &AppHandle, open: Open, from_host: bool) -> Result<(), 
     let project = open.path.clone();
     if checks.set_open(open, from_host) {
         if let Some(path) = project {
-            library::know(app, &path).await?;
+            // Others can be open too.
+            if library::known_project(app, &path).await.is_ok() {
+                library::know(app, &path).await?;
+            }
         }
         checks.reconsider();
         library::list(app).await?;

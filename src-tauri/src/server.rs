@@ -502,7 +502,10 @@ mod tests {
             slow.push(half);
         }
         let get = crate::onshape::http_client().get(format!("http://{addr}/"));
-        let answer = tokio::time::timeout(Duration::from_secs(5), get.send()).await;
+        let mut get = Box::pin(get.send());
+        let soon = tokio::time::timeout(Duration::from_millis(100), &mut get).await;
+        assert!(soon.is_err(), "only so many at once");
+        let answer = tokio::time::timeout(Duration::from_secs(5), get).await;
         assert_eq!(answer.unwrap().unwrap().text().await.unwrap(), "hello");
         let mut rest = vec![];
         let end = slow[0].read_to_end(&mut rest);

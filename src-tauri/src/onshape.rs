@@ -130,6 +130,13 @@ fn add_cookie(headers: &mut HeaderMap, name: &str, value: &str) -> Result<(), St
     Ok(())
 }
 
+/// One of Onshape's own that gets no sign-in. Asked without, it would only say
+/// that the user is not signed in.
+fn unknown_server(url: &Url) -> Option<&str> {
+    let host = url.host_str()?;
+    (host.ends_with(".onshape.com") && !is_onshape(url)).then_some(host)
+}
+
 /// Auth is only ever sent to Onshape itself over https: to `BASE`, and to the
 /// servers it sends exports to, such as `cad-usw2`.
 pub fn is_onshape(url: &Url) -> bool {
@@ -429,6 +436,11 @@ impl Onshape {
                 url = url
                     .join(loc)
                     .map_err(|e| format!("bad redirect location {loc}: {e}"))?;
+                if let Some(host) = unknown_server(&url) {
+                    return Err(format!(
+                        "Onshape sent the request on to {host}, which this version does not know"
+                    ));
+                }
                 hops += 1;
                 continue;
             }
@@ -555,7 +567,12 @@ mod tests {
             "https://cad-usw2.evil.onshape.com/x",
             "https://cad-usw2.onshape.com.evil.io/x",
         ] {
-            assert!(!is_onshape(&Url::parse(other).unwrap()), "{other}");
+            let url = Url::parse(other).unwrap();
+            assert!(!is_onshape(&url), "{other}");
+            assert_eq!(unknown_server(&url).is_some(), !other.contains(".io/"));
+        }
+        for known in ["https://cad-usw2.onshape.com/x", "https://s3.example.com/x"] {
+            assert_eq!(unknown_server(&Url::parse(known).unwrap()), None);
         }
         assert!(!is_onshape(
             &Url::parse("http://cad.onshape.com/x").unwrap()

@@ -3,7 +3,7 @@ import { check } from "@tauri-apps/plugin-updater";
 import * as api from "./api";
 import { configFormHtml, picksFrom } from "./config";
 import { Host, type ApplyResult } from "./host";
-import { isLink, pickTarget, readsAtOnce } from "./pick";
+import { ifFree, isLink, pickTarget, readsAtOnce } from "./pick";
 import { problem, sendRows, sendTargets, sentText, type SendRow } from "./send";
 import { emptyText, filterProjects, projectHtml, updatable, usesDocument } from "./projects";
 import { appliedText, updatedText, updateKeys, question, type Question } from "./updates";
@@ -180,9 +180,11 @@ function notOpened(): false {
 // and changes nothing that is open here. False if there was nothing to decide.
 async function showPicked(pick: Pick): Promise<boolean> {
   const send = $<HTMLDialogElement>("#send");
-  if (somethingOpen()) return notOpened();
-  const auth = authSettings ?? (await api.getAuthSettings().catch(() => null));
-  if (somethingOpen()) return notOpened();
+  const auth = await ifFree(
+    somethingOpen,
+    async () => authSettings ?? (await api.getAuthSettings().catch(() => null)),
+  );
+  if (auth === undefined) return notOpened();
   if (!readsAtOnce(auth) && !(await confirmPicked(pick))) return true;
   const opened = await openPick(pick);
   // Then the send screen comes later, from the same dialog, or not at all.
@@ -233,10 +235,13 @@ async function openPick(pick: Pick): Promise<"send" | "choose" | false> {
   try {
     // As it is now, unless that uses up one of the limited calls.
     const listed = authSettings?.mode === "apiKey" && docs.find((d) => d.id === pick.documentId);
-    const doc = listed || (await api.findDoc(pick.documentId));
+    const doc = await ifFree(
+      somethingOpen,
+      async () => listed || (await api.findDoc(pick.documentId)),
+    );
+    if (!doc) return notOpened();
     if (doc.workspaceId !== pick.workspaceId)
       throw new Error("That is a branch of the document. Only its main workspace can be used.");
-    if (somethingOpen()) return notOpened();
     await openDoc(doc);
     if (currentDoc !== doc) return false;
     const gen = dlgGen;
