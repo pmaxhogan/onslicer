@@ -3009,6 +3009,38 @@ pub mod tests {
         }
     }
 
+    /// The link has the new revision then, so only its note tells of the piece.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_notes_a_piece_that_stays_old() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap());
+        let sample = sample.join("piece-noted");
+        let dir = TempDir::new();
+        let project = dir.0.join("piece-noted.3mf");
+        let from = sources("e1", &["JHD"]);
+        // The sample does not say where in Onshape its part is from.
+        let mut link = link::tests::link_json("l_0", &from[0], "e:t0", "abc");
+        link["mesh_file"] = "part.stl".into();
+        link["applied"]["src_entry"] = "Auxiliaries/Onshape/src/l_0.stl".into();
+        link["bind"] = json!({});
+        let data = json!({ "schema": link::SCHEMA, "project_id": "p_1", "links": [link] });
+        link::tests::with_data(&sample.join("piece-noted.3mf"), &project, &data);
+        let mut part = parts(&dir.0.join("cache"), &from).await[0].clone();
+        part.pinned.file = sample.join("new/part.stl");
+        let new = std::fs::read(&part.pinned.file).unwrap();
+        part.pinned.export.fp = crate::mesh::fingerprint(&new).unwrap();
+        let change = [change("l_0", &part)];
+        let done = update(&tool, &project, &change, &Answers::default()).await;
+        let done = done.unwrap();
+        assert_eq!((done.updated, done.skipped), (1, 0), "{done:?}");
+        let links = linked(&project).links;
+        let link = links.iter().find(|l| l.id == "l_0").unwrap();
+        assert_eq!(link.sig.as_ref(), Some(&part.sig));
+        let left: Vec<_> = link.left.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(left, ["part.stl_7"], "{done:?}");
+    }
+
     /// One body gone and another one new: maybe the same, and maybe not.
     #[tokio::test]
     #[ignore = "needs onslicer-cli"]

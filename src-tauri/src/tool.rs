@@ -408,6 +408,12 @@ fn refusal(finding: &Value, said: String) -> String {
         (Some("old-mesh-differs"), _) | (Some("split-part"), Some("not-in-old-file")) => {
             "It no longer matches the mesh that it was made from"
         }
+        (Some("cut-with-another-part"), _) => {
+            return "It was cut or split together with another part that has the same name, so it \
+                    cannot be updated alone. Delete the pieces of both in the slicer, save, and \
+                    add the part again."
+                .into();
+        }
         (Some("split-part"), Some("no-old-file")) => "The mesh that it was made from is missing",
         (Some("split-part"), Some("equal-bodies")) => {
             "It is one of several equal bodies of its mesh, and nothing says which one"
@@ -790,6 +796,7 @@ mod tests {
             ("old-mesh-differs", None, "no longer matches"),
             ("split-part", Some("equal-bodies"), "equal bodies"),
             ("split-part", None, "which body"),
+            ("cut-with-another-part", None, "pieces of both"),
             ("split-part", Some("of a later tool"), "which body"),
         ] {
             let text = why(code, reason);

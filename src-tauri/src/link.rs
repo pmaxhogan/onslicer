@@ -10,7 +10,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::names::clean_link;
+use crate::names::{clean_link, cleaned};
 use crate::source::Source;
 
 pub const SCHEMA: &str = "onslicer.link/1";
@@ -58,6 +58,16 @@ pub struct Link {
     /// no, so there it still counts as `no_part`.
     #[serde(default)]
     pub only_named: bool,
+    /// Parts that stayed old when the rest of the link was updated, since
+    /// nothing says which body of the new mesh they are.
+    #[serde(default)]
+    pub left: Vec<Left>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Left {
+    pub guid: String,
+    pub name: String,
 }
 
 impl Link {
@@ -87,7 +97,20 @@ fn parse_link(v: &Value) -> Option<Link> {
         detached: v["detached"].as_bool().unwrap_or(false),
         no_part: some(&bind["not_this"]) && !some(&bind["guids"]) && !some(&bind["pieces"]),
         only_named: false,
+        left: bind["left"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(left)
+            .collect(),
     })
+}
+
+fn left(v: &Value) -> Left {
+    Left {
+        guid: text(&v["guid"]).unwrap_or_default(),
+        name: cleaned(v["name"].as_str().unwrap_or_default()),
+    }
 }
 
 /// By link id: entries that a project open in the slicer has and its file does
@@ -127,6 +150,9 @@ pub fn put_open(links: &mut Vec<Link>, open: &InOpen) -> BTreeSet<String> {
             *links = all.iter().filter_map(parse_link).collect();
             for link in links.iter_mut() {
                 link.no_part |= without_part.contains(&link.id);
+                // Only its file says which of them are still there.
+                let saved = saved.iter().find(|s| s.id == link.id);
+                link.left = saved.map(|s| s.left.clone()).unwrap_or_default();
             }
             let new = links.iter().filter(|l| !is_saved(l));
             new.map(|l| l.id.clone()).collect()
@@ -158,6 +184,7 @@ fn put_unsaved(links: &mut Vec<Link>, unsaved: &Unsaved) -> BTreeSet<String> {
             // Only the slicer knows how the part is cut, and its file.
             *link = Link {
                 pieces: link.pieces,
+                left: std::mem::take(&mut link.left),
                 ..l
             };
         }
@@ -244,9 +271,14 @@ pub fn read(file: &Path) -> Result<Option<LinkedProject>, String> {
         return Ok(None);
     };
     let mut project = parse(&data)?;
-    if project.links.iter().any(|l| l.no_part) {
+    if project
+        .links
+        .iter()
+        .any(|l| l.no_part || !l.left.is_empty())
+    {
         // Without that list a part too many is the safe answer: an update that
-        // is offered in vain says so, one that is not offered does not.
+        // is offered in vain says so, one that is not offered does not. The same
+        // goes for parts that were left.
         let parts = read_entry(file, PARTS_ENTRY, MAX_PARTS).ok().flatten();
         let parts = parts.unwrap_or_default();
         let parts = String::from_utf8_lossy(&parts);
@@ -256,6 +288,13 @@ pub fn read(file: &Path) -> Result<Option<LinkedProject>, String> {
             let others = raw.next().map(|l| &l["bind"]["not_this"]);
             link.only_named = parts.is_empty() || has_named(&parts, &link.mesh_file, others);
             link.no_part = !link.only_named;
+        }
+        if !parts.is_empty() {
+            let there: Vec<_> = parts.split("<part ").skip(1).flat_map(guids).collect();
+            let is_there = |l: &Left| there.iter().any(|g| g.eq_ignore_ascii_case(&l.guid));
+            for link in &mut project.links {
+                link.left.retain(is_there);
+            }
         }
     }
     Ok(Some(project))
@@ -275,25 +314,29 @@ fn has_named(parts: &str, mesh_file: &str, others: Option<&Value>) -> bool {
         let mut others = others.iter().filter_map(|g| g.as_str());
         others.any(|g| g.eq_ignore_ascii_case(guid))
     };
-    let values = |text: &str, key: &str| -> Vec<String> {
-        let key = format!(" {key}=\"");
-        text.split(&key)
-            .skip(1)
-            .filter_map(|t| Some(unescape(t.split_once('"')?.0)))
-            .collect()
-    };
     parts.split("<part ").skip(1).any(|part| {
         let part = part.split("</part>").next().unwrap_or_default();
-        let head = part.split('>').next().unwrap_or_default();
         let named = values(part, "value").iter().any(|value| {
             let file = value.rsplit(['/', '\\']).next().unwrap_or_default();
             file.to_lowercase().starts_with(&name)
         });
-        named
-            && !values(&format!(" {head}"), "uuid")
-                .iter()
-                .any(|g| is_other(g))
+        named && !guids(part).iter().any(|g| is_other(g))
     })
+}
+
+/// The values of the attribute `key` in XML.
+fn values(text: &str, key: &str) -> Vec<String> {
+    let key = format!(" {key}=\"");
+    text.split(&key)
+        .skip(1)
+        .filter_map(|t| Some(unescape(t.split_once('"')?.0)))
+        .collect()
+}
+
+/// Of one part, given as what comes after its "<part ".
+fn guids(part: &str) -> Vec<String> {
+    let head = part.split('>').next().unwrap_or_default();
+    values(&format!(" {head}"), "uuid")
 }
 
 fn unescape(text: &str) -> String {
@@ -333,6 +376,23 @@ pub mod tests {
             zip.write_all(bytes).unwrap();
         }
         zip.finish().unwrap();
+    }
+
+    /// A copy of a project with other link data.
+    pub fn with_data(from: &Path, to: &Path, data: &Value) {
+        let mut zip = zip::ZipArchive::new(File::open(from).unwrap()).unwrap();
+        let mut entries = vec![(LINK_ENTRY.to_string(), data.to_string().into_bytes())];
+        for at in 0..zip.len() {
+            let mut entry = zip.by_index(at).unwrap();
+            let name = entry.name().unwrap().into_owned();
+            if name != LINK_ENTRY {
+                let mut bytes = vec![];
+                entry.read_to_end(&mut bytes).unwrap();
+                entries.push((name, bytes));
+            }
+        }
+        let entries: Vec<_> = entries.iter().map(|(n, b)| (n.as_str(), &b[..])).collect();
+        write_zip(to, &entries);
     }
 
     pub fn link_json(id: &str, source: &Source, sig: &str, cad: &str) -> Value {
@@ -420,6 +480,52 @@ pub mod tests {
                 assert!(links[0].no_part);
             }
         }
+    }
+
+    #[test]
+    fn a_part_that_was_left_is_told_as_long_as_it_is_there() {
+        let dir = TempDir::new();
+        let file = dir.0.join("a.3mf");
+        let mut link = link_json("l_1", &source(), "e:t2", "abc");
+        link["bind"]["left"] = json!([{ "guid": "G1", "name": "a.stl_2" },
+            { "guid": "g2", "name": "a.stl_3" }]);
+        let data = json!({ "schema": SCHEMA, "project_id": "p_1", "links": [link] });
+        let text = data.to_string();
+        let names = |links: &[Link]| -> Vec<String> {
+            links[0].left.iter().map(|l| l.name.clone()).collect()
+        };
+        let part = |guid| format!("<part id=\"1\" uuid=\"{guid}\" subtype=\"x\"></part>");
+        for (parts, left) in [
+            (part("g1") + &part("g2"), vec!["a.stl_2", "a.stl_3"]),
+            (part("g1") + &part("g4"), vec!["a.stl_2"]),
+            (part("g4"), vec![]),
+            // Better one too many than one too few.
+            (String::new(), vec!["a.stl_2", "a.stl_3"]),
+        ] {
+            write_zip(
+                &file,
+                &[
+                    (LINK_ENTRY, text.as_bytes()),
+                    (PARTS_ENTRY, parts.as_bytes()),
+                ],
+            );
+            let read = read(&file).unwrap().unwrap().links;
+            assert_eq!(names(&read), left, "{parts}");
+            // An open project shows what was saved.
+            let mut newer = data["links"][0].clone();
+            newer["applied"]["sig"] = "e:t3".into();
+            newer["applied"]["fp"]["cad"] = "def".into();
+            let taken = InOpen::Taken([("l_1".to_string(), newer.clone())].into());
+            for open in [InOpen::Told(vec![newer], BTreeSet::new()), taken] {
+                let mut links = read.clone();
+                put_open(&mut links, &open);
+                assert_eq!(links[0].sig.as_deref(), Some("e:t3"));
+                assert_eq!(names(&links), left, "{open:?}");
+            }
+        }
+        // As every tool before wrote it.
+        write_project(&file, &[link_json("l_1", &source(), "e:t2", "abc")]);
+        assert!(names(&read(&file).unwrap().unwrap().links).is_empty());
     }
 
     #[test]

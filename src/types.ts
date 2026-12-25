@@ -213,6 +213,8 @@ export interface LinkView {
   meshFile: string;
   // Cut or split-off bodies made from this part in the slicer.
   pieces: number;
+  // Parts that stayed old when the rest was updated.
+  left: { name: string }[];
   state: LinkState;
   // The newest state known of the source, to tell one update from the next.
   newest: string | null;

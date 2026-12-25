@@ -14,6 +14,7 @@ function link(source: Partial<LinkSource>, state: LinkState = "current", pieces 
     id: "l_1",
     meshFile: "x.stl",
     pieces,
+    left: [],
     state,
     newest: null,
     source: {
@@ -86,6 +87,15 @@ describe("projectHtml", () => {
     expect(html).toContain("sample / body");
     expect(html).toContain("2 pieces");
     expect(html).toContain("Show in Finder");
+  });
+
+  it("tells of each part that was left as it was", () => {
+    const left = [{ name: "<shell>_2" }, { name: "shell_3" }, { name: "" }];
+    const html = projectHtml(project("x", [{ ...link({}), left }]), "x");
+    expect(html.match(/was not updated/g)).toHaveLength(3);
+    expect(html).toContain("&lt;shell&gt;_2 was not updated: nothing says which body");
+    expect(html).toContain("A part was not updated");
+    expect(projectHtml(box, "x")).not.toContain("was not updated");
   });
 
   it("shows how many an assembly has and opens the assembly's document", () => {
