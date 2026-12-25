@@ -378,13 +378,14 @@ impl LibraryView {
 }
 
 /// Whether a document of `link` changed since its state was read. `listed`:
-/// when each document was last changed.
+/// when each document was last changed. A send can read a newer state than the
+/// list has.
 fn may_have_changed(link: &Link, snapshots: &Snapshots, listed: &Modified) -> bool {
     updates::documents(link).any(|id| {
         let (Some(read), Some(now)) = (snapshots.get(id), listed.get(id)) else {
             return false;
         };
-        read.modified_at.as_ref() != Some(now)
+        read.modified_at.as_ref().is_none_or(|read| read < now)
     })
 }
 
@@ -767,6 +768,14 @@ mod tests {
         };
         let saved = at("1", 5.0).await;
         write_project(&file, &saved[..1]);
+        // Read for a send, after the list of documents.
+        let index = rescan(&dir.0);
+        let read = cached_snapshots(&cache.0, &index).await;
+        let link = &index[&file].project.as_ref().unwrap().links[0];
+        for (listed, changed) in [("0", false), ("1", false), ("2", true)] {
+            let listed = [("doc1".to_string(), listed.to_string())].into();
+            assert_eq!(may_have_changed(link, &read, &listed), changed);
+        }
         assert_eq!(shown(&[]).await, [LinkState::Current]);
         // The open project gets the lid as it is now, and the pin.
         let has = at("2", 6.0).await;
