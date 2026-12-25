@@ -358,6 +358,20 @@ describe("updatedText", () => {
   });
 });
 
+it("shows a refusal in full, with its way out", () => {
+  const reason =
+    "lid.stl: Nothing says where it was. Delete it in the slicer, save, and update again.";
+  const refused = { kind: "refused" as const, reasons: [reason] };
+  const rest = { skipped: 0, warnings: [], problems: [], projectState: null };
+  const alone = updatedText({ ...rest, updated: 0, outcome: refused }, "box");
+  expect(alone.bad).toBe(true);
+  expect(alone.text).toContain(reason);
+  // Another part was updated: then it is one of the warnings.
+  const done = { kind: "done" as const, warnings: [reason] };
+  const beside = updatedText({ ...rest, updated: 1, outcome: done }, "box");
+  expect(beside.text).toBe(`1 part updated in box\n${reason}`);
+});
+
 describe("answers about parts of one file", () => {
   const entry = (link: string, ids: string[]): UnsurePart => ({
     ...unsure(link),

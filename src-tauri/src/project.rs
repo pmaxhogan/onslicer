@@ -3603,6 +3603,76 @@ pub mod tests {
         }
     }
 
+    /// The user said yes to a part of quite another shape, beside a cut that was
+    /// left. Nothing of the link can be updated then, and the way out works.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_updates_a_link_again_without_a_part_that_did_not_fit() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap());
+        let dir = TempDir::new();
+        let project = dir.0.join("p.3mf");
+        let other = std::fs::read(sample.join("same-name/longer/part.stl")).unwrap();
+        with_named(&tool, &sample.join("readings.3mf"), &other, &project).await;
+        rewrite(&project, LINK_ENTRY, |text| {
+            let mut data: Value = serde_json::from_str(&text).unwrap();
+            data["links"][0]["bind"] = json!({ "object_names": [], "pieces": [],
+                "guids": ["11111111-2222-4333-8444-555555555555"] });
+            data.to_string()
+        });
+        let link = linked(&project).links[0].id.clone();
+        let mesh = sample.join("readings/longer/part.stl");
+        let new = [new_mesh(&dir.0.join("cache"), &link, &mesh).await];
+        let ask = async |answers: Answers| update(&tool, &project, &new, &answers).await.unwrap();
+        let asked = ask(Answers::default()).await;
+        let Outcome::Unsure { parts } = &asked.outcome else {
+            panic!("{asked:?}");
+        };
+        let yes = Told {
+            link,
+            id: parts[0].same_name[0].id.clone(),
+            same: true,
+        };
+        let done = ask(Answers {
+            same_name: vec![yes],
+            when_unsure: Some("skip".into()),
+            project_state: asked.project_state.clone(),
+            ..Answers::default()
+        })
+        .await;
+        assert_eq!((done.updated, done.skipped), (0, 1), "{done:?}");
+
+        let before = std::fs::read(&project).unwrap();
+        let refused = ask(Answers::default()).await;
+        let Outcome::Refused { reasons } = &refused.outcome else {
+            panic!("{refused:?}");
+        };
+        let way_out = "Delete it in the slicer, save, and update again.";
+        assert!(reasons.iter().any(|r| r.contains(way_out)), "{reasons:?}");
+        assert!(std::fs::read(&project).unwrap() == before);
+
+        // Without that part, and with all that the link says about it.
+        let data = read_data(&project).unwrap().unwrap().to_string();
+        std::fs::copy(sample.join("readings.3mf"), &project).unwrap();
+        rewrite(&project, LINK_ENTRY, |_| data.clone());
+        let asked = ask(Answers::default()).await;
+        let Outcome::Unsure { parts } = &asked.outcome else {
+            panic!("{asked:?}");
+        };
+        assert!(parts[0].unclear && parts[0].same_name.is_empty());
+        let done = ask(Answers {
+            readings: vec![Chosen {
+                link: parts[0].link.clone(),
+                n: parts[0].readings[0].n,
+            }],
+            project_state: asked.project_state.clone(),
+            ..Answers::default()
+        })
+        .await;
+        assert!(matches!(done.outcome, Outcome::Done { .. }), "{done:?}");
+        assert_eq!((done.updated, done.skipped), (1, 0), "{done:?}");
+    }
+
     /// On `piece-left` of `ONSLICER_SAMPLE`: nothing says which body the parts
     /// of the first link are. They stay as they are, and hold up no other.
     #[tokio::test]

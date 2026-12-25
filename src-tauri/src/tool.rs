@@ -414,6 +414,15 @@ fn refusal(finding: &Value, said: String) -> String {
                     add the part again."
                 .into();
         }
+        // Only for a part in one piece. Sending it again does nothing as long as
+        // pieces of a cut from the same file are there.
+        (Some("center-unverified"), _) => {
+            return "Nothing says where this part was in the file that it was made from, so it \
+                    could end up in another place. Delete it in the slicer, save, and update \
+                    again. Pieces of a cut can stay. If nothing from that file is left in the \
+                    project, send the part again instead."
+                .into();
+        }
         (Some("split-part"), Some("no-old-file")) => "The mesh that it was made from is missing",
         (Some("split-part"), Some("equal-bodies")) => {
             "It is one of several equal bodies of its mesh, and nothing says which one"
@@ -806,6 +815,10 @@ mod tests {
             assert!(text.starts_with("a.stl: ") && text.contains(said), "{text}");
             assert!(text.contains("add the part again"), "{text}");
         }
+        let lost = why("center-unverified", None);
+        assert!(lost.starts_with("a.stl: Nothing says where"), "{lost}");
+        assert!(lost.contains("Delete it in the slicer, save, and update again."));
+        assert!(lost.contains("send the part again"));
         assert_eq!(why("cut-bodies-merged", None), "a.stl: no");
         // Later tools only warn of it: they have done it themselves.
         let added = json!({ "level": "warn", "code": "cut-body-added", "text": "new" });
