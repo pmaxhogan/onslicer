@@ -31,6 +31,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 use tauri::async_runtime::Mutex as AsyncMutex;
 use tauri::{AppHandle, Manager, State};
 
@@ -55,7 +56,7 @@ const ACCESS_KEY: &str = "api-access-key";
 const SECRET_KEY: &str = "api-secret-key";
 const PASSWORD: &str = "password";
 const SESSION: &str = "session";
-const LOGIN_URL: &str = "https://cad.onshape.com/api/users/session";
+const LOGIN: &str = "/api/users/session";
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
@@ -100,6 +101,37 @@ struct StoredAuth {
     username: String,
 }
 
+/// How often the program may sign in by itself, whatever asks for it.
+const LOGIN_EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// Whether to send the stored email and password once more. Every request that
+/// is turned down leads here, and failed sign-ins can lock the account.
+#[derive(Default)]
+struct LoginGate {
+    /// Onshape did not take them: only the user can change that.
+    refused: bool,
+    last: Option<Instant>,
+}
+
+impl LoginGate {
+    fn check(&self, now: Instant) -> Result<(), &'static str> {
+        if self.refused {
+            return Err("Onshape did not accept the stored email or password. \
+                        They are not tried again until you save them in Settings.");
+        }
+        if self.last.is_some_and(|t| now < t + LOGIN_EVERY) {
+            return Err("Onshape does not accept the sign-in from a moment ago. \
+                        The next one is tried in a few minutes.");
+        }
+        Ok(())
+    }
+
+    fn answered(&mut self, status: StatusCode, now: Instant) {
+        self.last = Some(now);
+        self.refused = status.is_client_error() && status != StatusCode::TOO_MANY_REQUESTS;
+    }
+}
+
 /// Managed state, registered in lib.rs with `app.manage(Auth::new(client))`.
 /// `client` is the shared reqwest client (redirects disabled).
 pub struct Auth {
@@ -108,7 +140,7 @@ pub struct Auth {
     secrets: std::sync::Mutex<HashMap<&'static str, Option<String>>>,
     /// Serializes password logins so parallel requests that all hit an
     /// expired session trigger one sign-in, not one each.
-    login: AsyncMutex<()>,
+    login: AsyncMutex<LoginGate>,
     /// Onshape turned the stored sign-in down: trying it over and over could
     /// lock the account.
     refused: AtomicBool,
@@ -119,7 +151,7 @@ impl Auth {
         Self {
             client,
             secrets: std::sync::Mutex::new(HashMap::new()),
-            login: AsyncMutex::new(()),
+            login: AsyncMutex::default(),
             refused: AtomicBool::new(false),
         }
     }
@@ -161,7 +193,7 @@ impl Auth {
             AuthMode::Password => {
                 let session = match self.secret(SESSION)? {
                     Some(s) => s,
-                    None => self.login(app, None).await?,
+                    None => self.login(app, None, false).await?,
                 };
                 cookie_headers(&session)
             }
@@ -209,8 +241,12 @@ impl Auth {
             AuthMode::ApiKey => Ok(false),
             AuthMode::Password => {
                 let failed = self.secret(SESSION)?;
-                self.login(app, failed.as_deref()).await?;
-                Ok(true)
+                match self.login(app, failed.as_deref(), false).await {
+                    Ok(_) => Ok(true),
+                    // It can be about one document only.
+                    Err(_) if status == StatusCode::FORBIDDEN => Ok(false),
+                    Err(e) => Err(e),
+                }
             }
             AuthMode::Session => {
                 // A 403 can be about one document only.
@@ -225,8 +261,14 @@ impl Auth {
     /// Signs in with the stored email + password and stores the session.
     /// `failed` is the session that just got rejected: if another request
     /// already replaced it while this one waited for the lock, reuse that.
-    async fn login(&self, app: &AppHandle, failed: Option<&str>) -> Result<String, String> {
-        let _guard = self.login.lock().await;
+    /// `by_user`: with an email or password that was just typed.
+    async fn login(
+        &self,
+        app: &AppHandle,
+        failed: Option<&str>,
+        by_user: bool,
+    ) -> Result<String, String> {
+        let mut gate = self.login.lock().await;
         if let Some(current) = self.secret(SESSION)? {
             if failed != Some(current.as_str()) {
                 return Ok(current);
@@ -237,20 +279,30 @@ impl Auth {
         let Some(password) = password.filter(|_| !email.is_empty()) else {
             return Err("Onshape email or password not set - open Settings".into());
         };
+        if by_user {
+            *gate = LoginGate::default();
+        }
+        gate.check(Instant::now())?;
         let res = self
             .client
-            .post(LOGIN_URL)
+            .post(crate::onshape::api_url(LOGIN)?)
             .header("Accept", "application/json;charset=UTF-8; qs=0.09")
             .json(&json!({ "email": email, "password": password }))
             .timeout(crate::onshape::SMALL_TIMEOUT)
             .send()
             .await
-            .map_err(|e| format!("Onshape sign-in failed: {e}"))?;
+            .map_err(|e| {
+                // It may have arrived there all the same.
+                if !e.is_connect() {
+                    gate.last = Some(Instant::now());
+                }
+                format!("Onshape sign-in failed: {e}")
+            })?;
         app.state::<Onshape>().count_request(app);
         let status = res.status();
         let cookies = session_cookies(res.headers());
-        let refused = status.is_client_error() && status != StatusCode::TOO_MANY_REQUESTS;
-        self.refused.store(refused, Ordering::Relaxed);
+        gate.answered(status, Instant::now());
+        self.refused.store(gate.refused, Ordering::Relaxed);
         if !status.is_success() {
             let body = res.text().await.unwrap_or_default();
             return Err(crate::model::error_text(
@@ -345,9 +397,13 @@ pub async fn save_auth_settings(
     // session must not survive a switch to password mode or the reverse.
     if input.mode == AuthMode::Password && (credentials_changed || mode_changed) {
         auth.set_secret(SESSION, None)?;
-        auth.login(&app, None).await?;
+        auth.login(&app, None, true).await?;
     } else if mode_changed && input.mode != AuthMode::Session {
         auth.set_secret(SESSION, None)?;
+    }
+    if !credentials_changed {
+        // Saved once more, as the message says: another try.
+        *auth.login.lock().await = LoginGate::default();
     }
     auth.refused.store(false, Ordering::Relaxed);
     app.state::<Checks>().start_over();
@@ -611,6 +667,24 @@ mod tests {
         delete_secret(account).unwrap();
         assert_eq!(read.unwrap().as_deref(), Some(value.as_str()));
         assert_eq!(read_secret(account).unwrap(), None);
+    }
+
+    #[test]
+    fn a_refused_password_is_not_tried_again() {
+        let start = Instant::now();
+        let later = |minutes: u64| start + Duration::from_secs(60 * minutes);
+        let mut gate = LoginGate::default();
+        assert!(gate.check(start).is_ok());
+        gate.answered(StatusCode::OK, start);
+        assert!(gate.check(later(4)).is_err(), "one document may be refused");
+        assert!(gate.check(later(5)).is_ok(), "the session may have ended");
+        gate.answered(StatusCode::TOO_MANY_REQUESTS, later(5));
+        assert!(gate.check(later(9)).is_err());
+        assert!(gate.check(later(10)).is_ok());
+        for refused in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
+            gate.answered(refused, later(10));
+            assert!(gate.check(later(60 * 24)).is_err(), "never by itself");
+        }
     }
 
     #[test]
