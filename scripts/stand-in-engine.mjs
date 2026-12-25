@@ -15,6 +15,8 @@
 //   1, 4, 7, ...  the lid as it is at the start, 5 mm tall
 //   2, 5, 8, ...  0.5 mm taller
 //   3, 6, 9, ...  as at the start, but moved 12 mm as a whole
+// With a binary STL file <that folder>/lid-<number>.stl the lid has that shape at
+// that number instead. It can have several bodies, to be split in the slicer.
 // The engine's next check finds it: within a minute, or with Refresh in the
 // Projects view. GET /api/host/status is what the engine says of its checks.
 import { spawn } from "node:child_process";
@@ -24,7 +26,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { box } from "./box.mjs";
+import { box, fingerprint } from "./box.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const dir = process.env.ONSLICER_STAND_IN ?? join(tmpdir(), "onslicer-stand-in");
@@ -58,6 +60,13 @@ function put(name, content) {
   // The engine may be reading it.
   writeFileSync(`${file}.new`, Buffer.isBuffer(content) ? content : JSON.stringify(content));
   renameSync(`${file}.new`, file);
+}
+
+function shaped(file) {
+  const stl = readFileSync(file);
+  if (stl.length < 134 || stl.length !== 84 + 50 * stl.readUInt32LE(80))
+    throw new Error(`${file} is not a binary STL file`);
+  return { stl, cad: fingerprint(stl) };
 }
 
 let shown = 0;
@@ -110,7 +119,8 @@ function seed() {
     tabs: { e1: tab },
   });
   for (const { id, name, size, dx } of parts) {
-    const { stl, cad } = box(size, dx);
+    const own = join(dir, `lid-${version}.stl`);
+    const { stl, cad } = name === "lid" && existsSync(own) ? shaped(own) : box(size, dx);
     const key = requestKey(id);
     put(`pinned/${key}/${sig16}.stl`, stl);
     put(`pinned/${key}/${sig16}.json`, {

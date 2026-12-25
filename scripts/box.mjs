@@ -1,6 +1,22 @@
 import { createHash } from "node:crypto";
 
-// A box as a binary STL, and the fingerprint mesh.rs gives it.
+// The fingerprint that mesh.rs gives a binary STL.
+export function fingerprint(stl) {
+  const triangles = [];
+  for (let at = 84; at < stl.length; at += 50) triangles.push(stl.subarray(at + 12, at + 48));
+  const turned = triangles.map(
+    (t) =>
+      [0, 12, 24]
+        .map((at) => Buffer.concat([t.subarray(at), t.subarray(0, at)]))
+        .sort(Buffer.compare)[0],
+  );
+  return createHash("sha256")
+    .update(Buffer.concat(turned.sort(Buffer.compare)))
+    .digest("hex")
+    .slice(0, 32);
+}
+
+// A box as a binary STL, and its fingerprint.
 export function box([x, y, z], dx) {
   const corners = [0, x].flatMap((a) => [0, y].flatMap((b) => [0, z].map((c) => [a + dx, b, c])));
   const sides = [
@@ -17,20 +33,9 @@ export function box([x, y, z], dx) {
       [a, c, d],
     ])
     .map((t) => Buffer.from(new Float32Array(t.flatMap((i) => corners[i])).buffer));
-  const turned = triangles.map(
-    (t) =>
-      [0, 12, 24]
-        .map((at) => Buffer.concat([t.subarray(at), t.subarray(0, at)]))
-        .sort(Buffer.compare)[0],
-  );
   const count = Buffer.alloc(4);
   count.writeUInt32LE(triangles.length);
   const rows = triangles.flatMap((t) => [Buffer.alloc(12), t, Buffer.alloc(2)]);
-  return {
-    stl: Buffer.concat([Buffer.alloc(80), count, ...rows]),
-    cad: createHash("sha256")
-      .update(Buffer.concat(turned.sort(Buffer.compare)))
-      .digest("hex")
-      .slice(0, 32),
-  };
+  const stl = Buffer.concat([Buffer.alloc(80), count, ...rows]);
+  return { stl, cad: fingerprint(stl) };
 }
