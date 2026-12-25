@@ -458,8 +458,17 @@ fn findings(json: &Value, levels: &[&str]) -> Vec<String> {
     all
 }
 
-/// A link of which nothing was updated because of a doubt, or because the user
-/// said so. The project still has its old entry.
+/// The mesh files of which a part in the project was changed. That can be a part
+/// beside a cut whose link is in `skipped`.
+pub fn changed(json: &Value) -> Vec<String> {
+    let all = json["parts"].as_array().into_iter().flatten();
+    all.filter(|p| matches!(p["action"].as_str(), Some("replace" | "move" | "cut")))
+        .map(|p| text(&p["mesh_file"]))
+        .collect()
+}
+
+/// A link of which something was not updated because of a doubt, or because the
+/// user said so. The project still has its old entry.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Skipped {
     pub link: String,

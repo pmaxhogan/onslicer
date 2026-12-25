@@ -128,8 +128,10 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   a link that has only that is `Link::no_part`, and gives way when the part is sent again. But pieces of a cut without a
   record are in no list of the link, only their names say it (`link::has_named`). In an open project such a link is offered no update: the slicer does not
   know of the no.
-- `--when-unsure skip` leaves only cuts and split parts alone, and holds for the whole call; answers about names are kept with
-  it. `leave` sends nothing of the link (`toSend` in `updates.ts`).
+- `--when-unsure skip` leaves only cuts and split parts alone, and holds for the whole call. A no about a name is kept with
+  it. A yes is not sent beside a cut of the same link that is left: a link has one revision for all its parts. `leave`
+  sends nothing of the link (`toSend` in `updates.ts`).
+- A link in the tool's `skipped[]` can still have a part that was changed: count by `parts[]` (`tool::changed`).
 - Every answer of the user holds only for what was asked about (`Answers::project_state`: the saved project, and the new
   version of each part); anything else in the call gives "changed", and the user is asked again.
 - An update must not change link data that nothing else changes (no new time in it): the tool would write the project, and

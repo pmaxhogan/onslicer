@@ -53,6 +53,11 @@ pub struct Link {
     /// The user said that the part with its name is another one, and no other
     /// part belongs to it. Nothing to update before it is sent again.
     pub no_part: bool,
+    /// The same, but in its file there are parts with that name. Those belong to
+    /// it for the tool. A slicer that has the project open does not know of the
+    /// no, so there it still counts as `no_part`.
+    #[serde(default)]
+    pub only_named: bool,
 }
 
 impl Link {
@@ -81,6 +86,7 @@ fn parse_link(v: &Value) -> Option<Link> {
         pieces: v["bind"]["pieces"].as_array().map_or(0, Vec::len),
         detached: v["detached"].as_bool().unwrap_or(false),
         no_part: some(&bind["not_this"]) && !some(&bind["guids"]) && !some(&bind["pieces"]),
+        only_named: false,
     })
 }
 
@@ -120,8 +126,6 @@ pub fn put_open(links: &mut Vec<Link>, open: &InOpen) -> BTreeSet<String> {
             let is_saved = |l: &Link| saved.iter().any(|s| s.id == l.id && s.sig == l.sig);
             *links = all.iter().filter_map(parse_link).collect();
             for link in links.iter_mut() {
-                // Also with a no and nothing else: the slicer goes by names and
-                // does not know of the no, so it could change that very part.
                 link.no_part |= without_part.contains(&link.id);
             }
             let new = links.iter().filter(|l| !is_saved(l));
@@ -146,6 +150,7 @@ fn put_unsaved(links: &mut Vec<Link>, unsaved: &Unsaved) -> BTreeSet<String> {
     let mut put = BTreeSet::new();
     let mut new: BTreeMap<_, _> = unsaved.iter().collect();
     for link in links.iter_mut() {
+        link.no_part |= link.only_named;
         new.remove(&link.id);
         let entry = newer(unsaved, &link.id, link.sig.as_deref());
         if let Some(l) = entry.and_then(parse_link) {
@@ -249,7 +254,8 @@ pub fn read(file: &Path) -> Result<Option<LinkedProject>, String> {
             let raw = data["links"].as_array().into_iter().flatten();
             let mut raw = raw.filter(|l| l["id"] == link.id.as_str());
             let others = raw.next().map(|l| &l["bind"]["not_this"]);
-            link.no_part = !parts.is_empty() && !has_named(&parts, &link.mesh_file, others);
+            link.only_named = parts.is_empty() || has_named(&parts, &link.mesh_file, others);
+            link.no_part = !link.only_named;
         }
     }
     Ok(Some(project))
@@ -402,7 +408,10 @@ pub mod tests {
             let read = read(&file).unwrap().unwrap();
             assert_eq!(read.links[0].no_part, no_part, "{parts}");
 
-            // Not in an open project, whatever it says.
+            // Not in an open project, whatever it says, or when it says nothing.
+            let mut links = read.links.clone();
+            assert!(put_open(&mut links, &InOpen::default()).is_empty());
+            assert!(links[0].no_part);
             for without in [BTreeSet::new(), BTreeSet::from(["l_1".to_string()])] {
                 let mut links = read.links.clone();
                 let raw: Value = serde_json::from_str(&data).unwrap();

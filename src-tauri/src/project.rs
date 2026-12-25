@@ -20,7 +20,7 @@ use crate::names::clean_link;
 use crate::pinned::{self, Pinned, Snapshots};
 use crate::settings::now_iso;
 use crate::source::{sig16, Kind, Source};
-use crate::tool::{outcome, skipped, Answers, Chosen, Outcome, Told, Tool};
+use crate::tool::{changed, outcome, skipped, Answers, Chosen, Outcome, Told, Tool};
 
 /// One write at a time, so that two sends cannot pick the same names.
 static WRITING: LazyLock<AsyncMutex<()>> = LazyLock::new(|| AsyncMutex::new(()));
@@ -508,7 +508,8 @@ async fn swap_all(
 #[serde(rename_all = "camelCase")]
 pub struct Updated {
     pub updated: usize,
-    /// Left as they were, as the user answered.
+    /// Left as they were, as the user answered. A link of which only the cut was
+    /// left counts in both.
     pub skipped: usize,
     /// Which those are and why, for when nobody was asked.
     #[serde(skip)]
@@ -792,16 +793,21 @@ async fn update_once(
             args.extend(["--same-name".into(), format!("{link}={said}:{id}").into()]);
         }
         let (code, answer) = tool.run(args).await?;
-        Ok::<_, String>((outcome(code, &answer), skipped(&answer)))
+        Ok::<_, String>((outcome(code, &answer), skipped(&answer), changed(&answer)))
     }
     .await;
     let _ = tokio::fs::remove_file(&link_data).await;
-    let mut left = vec![];
+    let (mut left, mut partly) = (vec![], 0);
     let (kept, back): (Vec<_>, Vec<_>) = match &run {
         // The tool kept the link entries of those, so the old meshes stay too.
-        Ok((Outcome::Done { .. }, skipped)) => {
+        Ok((Outcome::Done { .. }, skipped, changed)) => {
             left.extend(skipped.iter().map(|s| s.why.clone()));
             let is_left = |swap: &Swap| skipped.iter().any(|s| s.link == swap.link);
+            let has_new = |swap: &&Swap| {
+                let name = swap.file.file_name().unwrap_or_default().to_string_lossy();
+                is_left(swap) && changed.iter().any(|c| *c == name)
+            };
+            partly = swaps.iter().filter(has_new).count();
             swaps.into_iter().partition(|swap| !is_left(swap))
         }
         // It can have written the project before it was stopped.
@@ -817,7 +823,7 @@ async fn update_once(
         Ok(_) => (vec![], swaps),
     };
     undo(&back).await;
-    let (mut outcome, _) = run?;
+    let (mut outcome, ..) = run?;
     // The answer would count for the project as it is now.
     let asks = matches!(outcome, Outcome::Moved { .. } | Outcome::Unsure { .. });
     if asks && project_state(project, &[]).await != before {
@@ -829,7 +835,7 @@ async fn update_once(
         said.clone_from(warnings);
     }
     Ok(Updated {
-        updated: kept.len(),
+        updated: kept.len() + partly,
         skipped: match outcome {
             Outcome::Done { .. } => back.len(),
             _ => 0,
@@ -1633,6 +1639,22 @@ pub mod tests {
         }
     }
 
+    /// The link of a cut that stays as it is can have a whole part, too.
+    #[tokio::test]
+    async fn a_part_that_was_changed_is_counted_although_its_link_was_skipped() {
+        for (action, updated) in [("replace", 1), ("move", 1), ("cut", 1), ("unchanged", 0)] {
+            let dir = TempDir::new();
+            let tool = FakeTool::default();
+            let (project, first) = with_update(&dir.0, &tool).await;
+            let said = json!({ "skipped": [{ "link": first.link, "mesh_file": "JHD.stl" }],
+                "parts": [{ "mesh_file": "JHD.stl", "action": action }] });
+            *tool.answers.lock().unwrap() = vec![(6, said)];
+            let done = update(&tool, &project, &[first], &Answers::careful()).await;
+            let done = done.unwrap();
+            assert_eq!((done.updated, done.skipped), (updated, 1), "{action}");
+        }
+    }
+
     #[tokio::test]
     async fn a_reading_is_only_given_for_the_part_and_the_project_it_was_asked_of() {
         let dir = TempDir::new();
@@ -2114,6 +2136,29 @@ pub mod tests {
         assert!(mesh() == sixth);
         honest();
         assert!(listing(&kept).len() <= KEEP_OLD + 1);
+    }
+
+    /// A no of the user is in there, and the program around the page takes the
+    /// entry as a whole.
+    #[tokio::test]
+    async fn an_open_project_gets_the_whole_link_back() {
+        let dir = TempDir::new();
+        let tool = FakeTool::default();
+        let (project, new) = with_update(&dir.0, &tool).await;
+        let bind = json!({ "guids": ["g1"], "object_names": [], "pieces": [], "not_this": ["g9"] });
+        rewrite(&project, LINK_ENTRY, |text| {
+            let mut data: Value = serde_json::from_str(&text).unwrap();
+            data["links"][0]["bind"] = bind.clone();
+            data.to_string()
+        });
+        let saved = read_data(&project).unwrap().unwrap()["links"].take();
+        let told = InOpen::Told(saved.as_array().unwrap().clone(), [].into());
+        for open in [InOpen::default(), told] {
+            let staged = stage_update(&project, std::slice::from_ref(&new), &open).await;
+            let staged = staged.unwrap();
+            assert_eq!(staged.links[0]["bind"], bind);
+            undo(&staged.swaps).await;
+        }
     }
 
     #[tokio::test]
