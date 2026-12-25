@@ -1477,4 +1477,61 @@ pub mod tests {
             assert_eq!(now.links[1].sig, p.links[1].sig);
         }
     }
+
+    /// Needs contract 2.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_adds_parts_and_groups_them() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let template = PathBuf::from(std::env::var_os("ONSLICER_TEMPLATE").unwrap());
+        let dir = TempDir::new();
+        let cache = dir.0.join("cache");
+        let first = parts(&cache, &sources("e1", &["JHD"])).await;
+        let made = create(&tool, &dir.0, "box", &template, &first, PER_PART).await;
+        let project = made.unwrap().path.unwrap();
+        // One that is there already, and one that is not.
+        let both = parts(&cache, &sources("e1", &["JHD", "JFD"])).await;
+        let done = add(&tool, &project, &both, PER_PART).await.unwrap();
+        assert!(matches!(done.outcome, Outcome::Done { .. }), "{done:?}");
+        assert_eq!((done.added, done.present.len()), (1, 1));
+        let group = parts(&cache, &sources("e2", &["JHD", "JFD"])).await;
+        let one = ObjectLayout::OneObject;
+        let done = add(&tool, &project, &group, one).await.unwrap();
+        assert!(matches!(done.outcome, Outcome::Done { .. }), "{done:?}");
+        assert_eq!(linked(&project).links.len(), 4);
+
+        let (code, seen) = tool
+            .run(vec!["inspect".into(), project.clone().into()])
+            .await
+            .unwrap();
+        assert_eq!(code, 0, "{seen}");
+        let objects = seen["objects"].as_array().unwrap();
+        let sizes: Vec<_> = objects
+            .iter()
+            .map(|o| o["parts"].as_array().unwrap().len())
+            .collect();
+        assert_eq!(sizes, [1, 1, 2]);
+        for link in seen["links"].as_array().unwrap() {
+            assert_eq!(link["parts"].as_array().unwrap().len(), 1, "{link}");
+        }
+
+        // A part inside the group takes an update of its own.
+        let fake = Fake::new();
+        fake.change("t2", &[("e2", "t2")], 5.1);
+        let s = state(&fake, &cache, "t2").await;
+        let source = sources("e2", &["JFD"]).remove(0);
+        let new = pinned::export(&fake, &cache, &source, &s).await.unwrap();
+        let links = linked(&project).links;
+        let change = change(&links[3].id, &NewPart::new(new, &s));
+        let done = update(&tool, &project, &[change], &Answers::default()).await;
+        let done = done.unwrap();
+        assert!(matches!(done.outcome, Outcome::Done { .. }), "{done:?}");
+        let sigs: Vec<_> = linked(&project)
+            .links
+            .iter()
+            .map(|l| l.sig.clone())
+            .collect();
+        assert_eq!(sigs[3].as_deref(), Some("e:t2"));
+        assert_eq!(sigs[2], links[2].sig);
+    }
 }
