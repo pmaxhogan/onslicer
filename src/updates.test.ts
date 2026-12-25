@@ -401,15 +401,22 @@ describe("answers about parts of one file", () => {
         .reduce(addAnswers, {});
     const left = /^(Leave this part|Not the same)/;
 
-    it("a no is taken when the cut is left as it is", () => {
-      for (const cut of [stuck, known, split]) {
-        const picked = say(cut, left, /^No/, /^Decide later/);
+    it("a yes or no is taken when the cut is left as it is", () => {
+      for (const [cut, said, same] of [
+        [stuck, /^No/, false],
+        [known, /^No/, false],
+        [split, /^No/, false],
+        [stuck, /^Yes/, true],
+        [known, /^Yes/, true],
+      ] as const) {
+        const picked = say(cut, left, said, /^Decide later/);
         expect(notKept(ask(cut), picked)).toBeNull();
         const sent = toSend(picked);
-        expect(sent.sameName).toEqual([{ link: "l_lid", id: "1", same: false }]);
+        expect(sent.sameName).toEqual([{ link: "l_lid", id: "1", same }]);
         expect(sent.leave).toEqual(["l_pin"]);
         expect(sent.whenUnsure).toBe("skip");
         expect(sent).not.toHaveProperty("leaveCut");
+        expect(sent).not.toHaveProperty("leaveSplit");
         // Nothing from that file goes to the tool, so the others are asked about as ever.
         const later = say(cut, left, /^Decide later/, /^No/);
         expect(notKept(ask(cut), later)).toBeNull();
@@ -417,17 +424,14 @@ describe("answers about parts of one file", () => {
         expect(toSend(later)).not.toHaveProperty("whenUnsure");
       }
     });
-    it("a yes is not, and it says what can be done", () => {
-      for (const cut of [stuck, known, split]) {
-        const why = notKept(ask(cut), say(cut, left, /^Yes/, /^No/));
-        expect(why).toMatch(/^lid in box: "Yes" .*"Decide later".*delete them in the slicer/s);
-        expect(/where it was cut/.test(why!)).toBe(cut === known);
-        // Should one get there all the same, nothing of that file is sent.
-        const sent = toSend(say(cut, left, /^Yes/, /^No/));
-        expect(sent.leave).toEqual(["l_lid"]);
-        expect(sent.sameName).toEqual([{ link: "l_pin", id: "3", same: false }]);
-        expect(sent).not.toHaveProperty("whenUnsure");
-      }
+    it("a yes beside split parts is not, and it says what can be done", () => {
+      const why = notKept(ask(split), say(split, left, /^Yes/, /^No/));
+      expect(why).toMatch(/^lid in box: "Yes" .*"Decide later".*delete them in the slicer/s);
+      // Should one get there all the same, nothing of that file is sent.
+      const sent = toSend(say(split, left, /^Yes/, /^No/));
+      expect(sent.leave).toEqual(["l_lid"]);
+      expect(sent.sameName).toEqual([{ link: "l_pin", id: "3", same: false }]);
+      expect(sent).not.toHaveProperty("whenUnsure");
     });
     it("what was said about the cut is not dropped when the name waits", () => {
       for (const [cut, said] of [
@@ -451,7 +455,16 @@ describe("answers about parts of one file", () => {
         expect(toSend(picked).leave).toEqual(["l_lid", "l_pin"]);
       }
     });
-    it("a yes waits with a cut that is skipped in a later question", () => {
+    it("a yes stays with a cut that is skipped in a later question", () => {
+      const large = question({ kind: "unsure", parts: [unsure("lid")] })!;
+      const before = say(known, /^cut at/, /^Yes/, /^Yes/);
+      const next = nextAnswers(before, large.choices[0].answers);
+      expect(next.sameName).toHaveLength(2);
+      expect(next.leave).toEqual([]);
+      expect(next.whenUnsure).toBe("skip");
+      expect(skippedYes(before, large.choices[0].answers)).toBeNull();
+    });
+    it("but waits with it when a part of the same file was split", () => {
       const large = question({ kind: "unsure", parts: [unsure("lid")] })!;
       const before = say(split, /^The same part/, /^Yes/, /^Yes/);
       const [skip, apply] = large.choices.map((c) => c.answers);

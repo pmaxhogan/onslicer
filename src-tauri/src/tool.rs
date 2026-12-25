@@ -491,6 +491,7 @@ pub fn changed(json: &Value) -> Vec<String> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Skipped {
     pub link: String,
+    pub mesh_file: String,
     /// For when nobody was asked. Begins with the mesh file.
     pub why: String,
 }
@@ -503,9 +504,11 @@ pub fn skipped(json: &Value) -> Vec<Skipped> {
             Some("split-part-left") => "nothing says which body of it a part is",
             _ => "a cut part needs a decision",
         };
+        let mesh_file = text(&s["mesh_file"]);
         Some(Skipped {
             link: s["link"].as_str()?.into(),
-            why: format!("{}: {why}", text(&s["mesh_file"])),
+            why: format!("{mesh_file}: {why}"),
+            mesh_file,
         })
     })
     .collect()

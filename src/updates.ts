@@ -26,8 +26,10 @@ export function updateKeys(projects: ProjectView[]): string[] {
 
 // What the user picked in one dialog. `leaveCut`: links of which only the pieces
 // stay as they are, while other parts from the same file have their own answers.
+// `leaveSplit`: those of them that are bodies of a split part.
 export interface Picked extends Answers {
   leaveCut?: string[];
+  leaveSplit?: string[];
 }
 
 interface Option {
@@ -87,7 +89,7 @@ function sameOptions(part: UnsurePart): Option[] {
     },
     {
       label: `Not the same: leave ${sameName?.length ? "the split parts" : "all parts from this file"} as they are`,
-      answers: leaveCut(part),
+      answers: { ...leaveCut(part), ...(sameName?.length ? { leaveSplit: [link] } : {}) },
       first: true,
     },
   ];
@@ -122,7 +124,14 @@ function namedParts(part: UnsurePart): Question["parts"] {
   });
 }
 
-const yesTo = (all: Picked) => new Set(all.sameName?.filter((s) => s.same).map((s) => s.link));
+// Files of which a split part stays as it is although the user said yes to a part
+// with its name. With that part the next update would no longer ask about the
+// split ones, so such a yes cannot be kept. One beside a cut can.
+function yesBesideSplit(all: Answers, more: Picked): string[] {
+  const yes = new Set(all.sameName?.filter((s) => s.same).map((s) => s.link));
+  const split = new Set([...(more.leaveSplit ?? []), ...Object.keys(all.samePart ?? {})]);
+  return (more.leaveCut ?? []).filter((link) => yes.has(link) && split.has(link));
+}
 
 // Why the answers cannot be taken like that, if so.
 export function notKept(asked: Question, picked: Picked): string | null {
@@ -143,29 +152,21 @@ export function notKept(asked: Question, picked: Picked): string | null {
       "Decide about all of them now, or leave all of them as they are."
     );
   }
-  // One link cannot say that one of its parts is new and its cut is old.
-  const yes = yesTo(picked);
-  const mixed = of(picked.leaveCut?.filter((link) => yes.has(link)));
+  const mixed = of(yesBesideSplit(picked, picked));
   if (!mixed.length) return null;
-  const has = (p: Question["parts"][number], key: "sameName" | "readings") =>
-    p.options?.some((o) => o.answers[key]);
-  const where = mixed.some((p) => has(p, "readings"))
-    ? "Say where it was cut, or choose"
-    : "Choose";
+  const named = mixed.filter((p) => p.options?.some((o) => o.answers.sameName));
   return (
-    `${names(mixed.filter((p) => has(p, "sameName")))}: "Yes" cannot be taken while a cut or ` +
-    `split part from the same file stays as it is. ${where} "Decide later" for all from this ` +
-    "file. If you do not need the old pieces, delete them in the slicer, save, and update again."
+    `${names(named)}: "Yes" cannot be taken while a split part from the same file stays as it ` +
+    'is. Choose "Decide later" for all from this file. If you do not need the old pieces, ' +
+    "delete them in the slicer, save, and update again."
   );
 }
 
-// The answers in the tool's words. A no is kept also when the tool skips the cut
-// of the same file, and a yes waits with it. "skip" holds for the whole update:
-// another cut that changed a lot is then left as it is, too, and asked about at
-// the next one.
-export function toSend({ leaveCut = [], ...answers }: Picked): Answers {
-  const yes = yesTo(answers);
-  const wait = leaveCut.filter((link) => yes.has(link));
+// The answers in the tool's words. A yes or no is kept also when the tool skips
+// the cut of the same file. "skip" holds for the whole update: another cut that
+// changed a lot is then left as it is, too, and asked about at the next one.
+export function toSend({ leaveCut = [], leaveSplit, ...answers }: Picked): Answers {
+  const wait = yesBesideSplit(answers, { leaveCut, leaveSplit });
   const leave = [...(answers.leave ?? []), ...wait];
   const skips = leaveCut.some((link) => !leave.includes(link));
   return {
@@ -177,10 +178,10 @@ export function toSend({ leaveCut = [], ...answers }: Picked): Answers {
   };
 }
 
-// What to say when the user skips a cut after a yes about the same file.
+// What to say when a yes about the same file is dropped with a cut that the user
+// skips.
 export function skippedYes(all: Answers, more: Picked): string | null {
-  const yes = yesTo(all);
-  return more.leaveCut?.some((link) => yes.has(link))
+  return yesBesideSplit(all, more).length
     ? "All parts from the same file as the cut that you skipped were left as they are. " +
         "What you said about the part with its name is asked again."
     : null;
@@ -188,6 +189,7 @@ export function skippedYes(all: Answers, more: Picked): string | null {
 
 export function addAnswers(all: Picked, more: Picked): Picked {
   const leaveCut = [...(all.leaveCut ?? []), ...(more.leaveCut ?? [])];
+  const leaveSplit = [...(all.leaveSplit ?? []), ...(more.leaveSplit ?? [])];
   return {
     ...all,
     ...more,
@@ -197,6 +199,7 @@ export function addAnswers(all: Picked, more: Picked): Picked {
     leave: [...(all.leave ?? []), ...(more.leave ?? [])],
     ...(all.moves || more.moves ? { moves: { ...all.moves, ...more.moves } } : {}),
     ...(leaveCut.length ? { leaveCut } : {}),
+    ...(leaveSplit.length ? { leaveSplit } : {}),
   };
 }
 
