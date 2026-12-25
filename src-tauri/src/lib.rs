@@ -15,6 +15,7 @@ mod onshape;
 mod pinned;
 mod project;
 mod quota;
+mod receiver;
 mod selftest;
 mod server;
 mod settings;
@@ -83,6 +84,9 @@ pub fn run() {
             commands::get_project_tool,
             commands::pick_template,
             commands::list_projects,
+            commands::read_link,
+            commands::find_doc,
+            commands::read_picks,
             commands::check_projects,
             commands::update_project,
             commands::stage_update,

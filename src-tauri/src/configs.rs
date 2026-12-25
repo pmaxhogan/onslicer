@@ -419,6 +419,22 @@ impl Input {
     }
 }
 
+/// The other way: what an encoded string says about `inputs`. What it does not
+/// name is left at its default, and `resolve` checks the rest.
+pub fn picks(inputs: &Inputs, encoded: &str) -> Picks {
+    let given = encoded.split(';').filter_map(|p| p.split_once('='));
+    given
+        .filter_map(|(id, value)| {
+            let input = inputs.items.iter().find(|i| i.id == id)?;
+            let value = match input.kind {
+                InputKind::Quantity { .. } => value.replace('+', " "),
+                _ => value.to_string(),
+            };
+            Some((id.to_string(), value))
+        })
+        .collect()
+}
+
 // ---------- fetching ----------
 
 /// cache/configs/<docId>-<elementId>.json
@@ -649,6 +665,23 @@ mod tests {
             .unwrap()
             .starts_with("List_a1=_XL;lid=false;wall=0.003+meter;"));
         assert_eq!(r.label, "Size Extra large, Lid off, Wall 3 mm");
+    }
+
+    #[test]
+    fn an_encoded_string_is_read_back() {
+        let chosen = picks(&[
+            ("List_a1", "_XL"),
+            ("lid", "false"),
+            ("wall", "3"),
+            ("tilt", "45"),
+        ]);
+        let r = resolve(&inputs(), &chosen).unwrap();
+        let encoded = r.encoded().unwrap();
+        let again = super::picks(&inputs(), &encoded);
+        assert_eq!(again["wall"], "0.003 meter");
+        assert_eq!(resolve(&inputs(), &again).unwrap(), r);
+        // Of another version of the tab, or nothing at all.
+        assert_eq!(super::picks(&inputs(), "gone=1;default"), Picks::new());
     }
 
     #[test]

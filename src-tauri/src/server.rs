@@ -21,6 +21,8 @@ use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
+use crate::receiver::Pick;
+
 /// Of `onslicer/bridge/protocol.json` in the host's repo.
 pub const PROTOCOL: u32 = 1;
 const MAX_BODY: usize = 32 << 20;
@@ -48,6 +50,8 @@ pub enum CallError {
 pub struct Pending {
     pub version: u64,
     pub web_check: Option<WebCheck>,
+    /// Pointed at in Onshape, until the page took it.
+    pub picked: Option<Pick>,
 }
 
 /// Onshape wants to see a browser, and maybe a person (waf.rs).
@@ -393,7 +397,10 @@ mod tests {
         let s = start().await;
         let ask = |after: &str| s.get(&format!("/api/pending{after}")).bearer_auth(TOKEN);
         let first: Value = ask("").send().await.unwrap().json().await.unwrap();
-        assert_eq!(first, json!({ "version": 0, "webCheck": null }));
+        assert_eq!(
+            first,
+            json!({ "version": 0, "webCheck": null, "picked": null })
+        );
         let waiting = tokio::spawn(ask("?after=0").send());
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(!waiting.is_finished());

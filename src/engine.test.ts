@@ -56,7 +56,7 @@ it("embeddedToken reads the address the host opened", () => {
 });
 
 it("watchPending shows each state once and survives errors", async () => {
-  const p = (version: number): Pending => ({ version, webCheck: null });
+  const p = (version: number): Pending => ({ version, webCheck: null, picked: null });
   const answers: (Pending | Error)[] = [p(0), p(0), new Error("down"), p(2)];
   const asked: (number | undefined)[] = [];
   const shown: number[] = [];

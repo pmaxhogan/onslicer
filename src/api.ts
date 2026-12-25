@@ -23,6 +23,7 @@ import type {
   PartsCache,
   PartsResult,
   Pending,
+  Pick,
   Picks,
   ProjectCheck,
   ProjectSettings,
@@ -70,6 +71,18 @@ export function onPending(show: (p: Pending) => void): void {
 export const cancelWebCheck = () => invoke<void>("cancel_web_check");
 
 export const webCheckHere = () => invoke<void>("web_check_here");
+
+// The page shows the pick now; only inside another program.
+export const takePicked = () => invoke<void>("take_picked");
+
+export const readLink = (text: string) => invoke<Pick>("read_link", { text });
+
+// Always 1 call: the document as it is now.
+export const findDoc = (id: string) => invoke<Doc>("find_doc", { id });
+
+// The choices an encoded configuration stands for.
+export const readPicks = (doc: Doc, el: Element, configuration: string) =>
+  invoke<Picks>("read_picks", { doc, el, configuration });
 
 export const getDocs = (refresh: Refresh) => invoke<DocsResult>("get_docs", { refresh });
 

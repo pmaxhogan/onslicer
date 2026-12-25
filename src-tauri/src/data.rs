@@ -219,6 +219,15 @@ fn doc_item(d: RawDoc) -> Doc {
     }
 }
 
+/// One document. It does not go into the cached list: `get_docs` stops at the
+/// first document that list knows, and would then miss changes to others.
+pub async fn find_doc(app: &AppHandle, id: &str) -> Result<Doc, String> {
+    check_id("document", id)?;
+    let path = format!("/api/v6/documents/{id}");
+    let raw: RawDoc = fetch_json(app, &path, "document").await?;
+    Ok(doc_item(raw))
+}
+
 /// `Refresh::Normal` walks the modifiedAt-desc listing only until it reaches
 /// a doc that is unchanged in the cache - everything after that is unchanged
 /// too - so a typical refresh is one call. It cannot see deletions;

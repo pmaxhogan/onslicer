@@ -3,6 +3,7 @@ import { check } from "@tauri-apps/plugin-updater";
 import * as api from "./api";
 import { configFormHtml, picksFrom } from "./config";
 import { Host, type ApplyResult } from "./host";
+import { isLink, pickTarget } from "./pick";
 import { FocusPoller } from "./poll";
 import { problem, sendRows, sendTargets, sentText, type SendRow } from "./send";
 import {
@@ -27,6 +28,7 @@ import type {
   Element,
   Part,
   Pending,
+  Pick,
   Picks,
   LibraryView,
   Outcome,
@@ -152,6 +154,78 @@ function showWebCheck(check: Pending["webCheck"]): void {
   here.onclick = () =>
     void api.webCheckHere().catch((e: unknown) => (status.textContent = errMsg(e)));
   $("#check-cancel").onclick = () => void api.cancelWebCheck().catch(() => {});
+}
+
+// ---------- what the user points at in Onshape ----------
+
+let webCheckShown = "";
+
+function onPending(p: Pending): void {
+  // Anything else that is news must not reset a check that is under way.
+  const check = JSON.stringify(p.webCheck);
+  if (check !== webCheckShown) showWebCheck(p.webCheck);
+  webCheckShown = check;
+  if (!p.picked) return;
+  api.takePicked().catch(() => {});
+  host?.send("host.focus", {}).catch(() => {});
+  void openPick(p.picked);
+}
+
+async function openLink(text: string): Promise<void> {
+  try {
+    await openPick(await api.readLink(text));
+  } catch (e) {
+    toast(errMsg(e), true, 6000);
+  }
+}
+
+// Opens the send screen for a pick, or as much of the way as Onshape tells.
+async function openPick(pick: Pick): Promise<void> {
+  for (const id of ["#send", "#settings", "#moved"]) $<HTMLDialogElement>(id).close();
+  try {
+    const doc = await api.findDoc(pick.documentId);
+    if (doc.workspaceId !== pick.workspaceId)
+      throw new Error("That is a branch of the document. Only its main workspace can be used.");
+    await openDoc(doc);
+    if (currentDoc !== doc) return;
+    const gen = dlgGen;
+    const target = pickTarget(
+      pick,
+      dlgEntries.map((e) => e.el.id),
+    );
+    const entry = dlgEntries.find((e) => e.el.id === target.tab);
+    if (!entry?.box) throw new Error("There is nothing to print in that tab.");
+    entry.row.scrollIntoView({ block: "center" });
+    if (!(await usePickedConfig(doc, entry, target.configuration)) || gen !== dlgGen) return;
+    if (!entry.parts && !(await loadParts(entry))) return;
+    const part = entry.parts?.find((p) => p.partId === target.item) ?? null;
+    await openSend(entry, part);
+    if (target.item && !part) toast("Onshape no longer lists that part. Choose here.", true, 6000);
+  } catch (e) {
+    toast(errMsg(e), true, 6000);
+  }
+}
+
+// False when the user has to choose the configuration first.
+async function usePickedConfig(
+  doc: Doc,
+  entry: Entry,
+  configuration: string | null,
+): Promise<boolean> {
+  const { config } = entry;
+  if (!config || configuration === "") return true;
+  const inputs = await api.getInputs(doc, entry.el);
+  if (!inputs.items.length) return true;
+  if (configuration === null) {
+    if (!config.open) await toggleConfig(entry, config);
+    toast('Onshape does not say which configuration it is. Choose it, then "To project".');
+    return false;
+  }
+  config.inputs = inputs;
+  const picks = await api.readPicks(doc, entry.el, configuration);
+  await applyConfig(entry, config, picks);
+  renderConfigForm(entry, config, inputs);
+  return true;
 }
 
 // ---------- sending parts to a project ----------
@@ -472,6 +546,8 @@ async function refreshProjects(): Promise<void> {
   btn.disabled = true;
   try {
     await checkProjects(null, false);
+    // Those were just put in, and it was said.
+    if (projectSettings?.updates === "automatic" && triedUpdates.size) return;
     const count = updateKeys(library?.projects ?? []).length;
     toast(count ? `${plural(count, "update")} available` : "Everything is up to date");
   } catch (e) {
@@ -541,7 +617,7 @@ function showView(next: "docs" | "projects"): void {
   $("#projects").hidden = !projects;
   $<HTMLInputElement>("#search").placeholder = projects
     ? "Search projects and sources..."
-    : "Filter documents...";
+    : "Filter, or paste a link...";
   renderView();
   if (projects) void loadProjects();
 }
@@ -1767,7 +1843,14 @@ $("#dlg-refresh").onclick = (e) => {
 };
 $("#dlg-close").onclick = () => $<HTMLDialogElement>("#dlg").close();
 $("#dlg-filter").oninput = () => applyDlgFilter(true);
-$("#search").oninput = renderView;
+$<HTMLInputElement>("#search").oninput = (e) => {
+  const field = e.target as HTMLInputElement;
+  if (!isLink(field.value)) return renderView();
+  const link = field.value;
+  field.value = "";
+  renderView();
+  void openLink(link);
+};
 $("#view-docs").onclick = () => showView("docs");
 $("#view-projects").onclick = () => showProjectsOf(null);
 $("#doc-filter button").onclick = () => showProjectsOf(null);
@@ -1806,7 +1889,7 @@ if (host) {
   $<HTMLInputElement>("#set-library").readOnly = false;
   window.onslicerHost = host;
   host.ready().catch(() => {});
-  api.onPending((p) => showWebCheck(p.webCheck));
+  api.onPending(onPending);
 }
 
 void (async () => {

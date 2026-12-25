@@ -86,6 +86,11 @@ pub async fn call(app: &AppHandle, command: &str, args: Value) -> Result<Answer,
             .await,
         ),
         "list_projects" => done(commands::list_projects(h).await),
+        "read_link" => done(commands::read_link(a.get("text")?)),
+        "find_doc" => done(commands::find_doc(h, a.get("id")?).await),
+        "read_picks" => done(
+            commands::read_picks(h, a.get("doc")?, a.get("el")?, a.get("configuration")?).await,
+        ),
         "check_projects" => {
             done(commands::check_projects(h, a.get("docs")?, a.get("background")?).await)
         }
@@ -104,6 +109,10 @@ pub async fn call(app: &AppHandle, command: &str, args: Value) -> Result<Answer,
         "set_project_settings" => done(commands::set_project_settings(h, a.get("settings")?)),
         "cancel_web_check" => {
             app.state::<Embedded>().cancel_web_check();
+            done(Ok(()))
+        }
+        "take_picked" => {
+            app.state::<Embedded>().take_picked();
             done(Ok(()))
         }
         // For a host that cannot show the check: a window of our own.
@@ -155,7 +164,7 @@ mod tests {
             "rescan_slicers",
             "select_slicer",
         ];
-        let embedded_only = ["cancel_web_check", "web_check_here"];
+        let embedded_only = ["cancel_web_check", "take_picked", "web_check_here"];
         for name in page {
             let bridged = here.contains(&format!("\"{name}\" =>"));
             assert_eq!(bridged, !host_only.contains(&name), "{name} in bridge.rs");

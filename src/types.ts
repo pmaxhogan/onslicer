@@ -262,6 +262,20 @@ export interface Pending {
   version: number;
   // Onshape wants to see a browser, and maybe a person.
   webCheck: { url: string; cookie: string } | null;
+  // The user used the menu item in Onshape.
+  picked: Pick | null;
+}
+
+// invoke("read_link"): what the user points at in Onshape.
+export interface Pick {
+  documentId: string;
+  workspaceId: string;
+  elementId: string;
+  partId: string | null;
+  // Encoded, "" for a tab without inputs; null when Onshape does not say it.
+  configuration: string | null;
+  // Picked in an assembly: the open tab, and the id in its instance list.
+  instance: { elementId: string; itemId: string } | null;
 }
 
 // ---------- sending parts to a project ----------

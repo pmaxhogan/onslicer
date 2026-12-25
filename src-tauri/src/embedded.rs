@@ -13,6 +13,7 @@ use tauri::{AppHandle, Manager};
 use tokio::sync::{oneshot, watch};
 
 use crate::bridge;
+use crate::receiver::{self, Pick};
 use crate::server::{self, Answer, Backend, CallError, Passed, Pending, WebCheck};
 use crate::waf;
 
@@ -182,6 +183,19 @@ impl Embedded {
         }
     }
 
+    /// Shows what the user pointed at in Onshape. False: no page is there.
+    fn picked(&self, pick: Pick) -> bool {
+        // Before the change, which ends the page's request.
+        let page = self.pending.receiver_count() > 0;
+        self.show(|p| p.picked = Some(pick));
+        page
+    }
+
+    /// The page has it now; one that is loaded later must not show it again.
+    pub fn take_picked(&self) {
+        self.show(|p| p.picked = None);
+    }
+
     /// The user does not want to do the check now.
     pub fn cancel_web_check(&self) {
         self.set_waiting(None);
@@ -246,6 +260,8 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
     writeln!(out, "{ready}")
         .and_then(|()| out.flush())
         .map_err(|e| format!("cannot tell the host the port: {e}"))?;
+    let picks = app.clone();
+    receiver::start(move |pick| picks.state::<Embedded>().picked(pick));
     exit_with_host(app.clone());
     Ok(())
 }
@@ -302,6 +318,19 @@ mod tests {
         assert!(read(String::new()).is_err());
         assert!(read("short\n".into()).is_err());
         assert!(read(format!("{token}00\n")).is_err());
+    }
+
+    #[test]
+    fn a_pick_stays_until_the_page_takes_it() {
+        let e = embedded();
+        let link = "https://cad.onshape.com/documents/d1/w/w1/e/e1";
+        let pick = receiver::read_link(link).unwrap();
+        assert!(!e.picked(pick.clone()), "no page");
+        let page = e.pending.subscribe();
+        assert_eq!(page.borrow().picked, Some(pick.clone()));
+        assert!(e.picked(pick));
+        e.take_picked();
+        assert_eq!(page.borrow().picked, None);
     }
 
     fn passed(cookie: &str) -> Passed {

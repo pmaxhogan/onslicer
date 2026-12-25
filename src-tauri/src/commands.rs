@@ -17,6 +17,7 @@ use crate::model::*;
 use crate::onshape::Onshape;
 use crate::pinned;
 use crate::project::{self, NewPart, Swap};
+use crate::receiver::{self, Pick};
 use crate::settings;
 use crate::slicers::{self, Slicers};
 use crate::source;
@@ -93,6 +94,30 @@ pub async fn get_configured_parts(
     configuration: String,
 ) -> Result<PartsResult, String> {
     data::get_configured_parts(&app, &doc, &el, &configuration, false).await
+}
+
+/// The tab a link from the browser is of.
+#[tauri::command]
+pub fn read_link(text: String) -> Result<Pick, String> {
+    receiver::read_link(&text)
+}
+
+/// A document as it is now, whether or not it is in the list (1 call).
+#[tauri::command]
+pub async fn find_doc(app: AppHandle, id: String) -> Result<Doc, String> {
+    data::find_doc(&app, &id).await
+}
+
+/// The choices an encoded configuration stands for.
+#[tauri::command]
+pub async fn read_picks(
+    app: AppHandle,
+    doc: Doc,
+    el: Element,
+    configuration: String,
+) -> Result<configs::Picks, String> {
+    let inputs = configs::inputs(&app, &doc, &el).await?;
+    Ok(configs::picks(&inputs, &configuration))
 }
 
 /// Where a send goes.
@@ -328,6 +353,11 @@ pub async fn send_to_project(
             }
             Some(tool)
         }
+    };
+    // Onshape would take whatever its browser page shows last.
+    let configuration = match configuration.value.is_empty() {
+        true => configs::configuration(&app, &doc, &el, &Default::default()).await?,
+        false => configuration,
     };
     let listed = data::get_configured_parts(&app, &doc, &el, &configuration.value, false).await?;
     let sources = source::part_sources(&doc, &el, &configuration, &listed.data.items, &picked)?;
