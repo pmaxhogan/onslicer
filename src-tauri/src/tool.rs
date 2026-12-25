@@ -259,7 +259,8 @@ fn refusal(finding: &Value, said: String) -> String {
             };
             return format!(
                 "{which} changed so much that the new shape cannot be matched{names}. Delete \
-                 {what} in the slicer, save, and update again."
+                 {what} in the slicer, save, and update again. (Update in the open project \
+                 would keep the old part and add the new shape to it.)"
             );
         }
         (Some("old-mesh-differs"), _) | (Some("split-part"), Some("not-in-old-file")) => {
@@ -459,7 +460,7 @@ mod tests {
         };
         let one = replaced(json!(["x.stl_3"]));
         assert!(one.contains("matched: x.stl_3. Delete that part"), "{one}");
-        assert!(!one.contains("added") && !one.contains("Open the project"));
+        assert!(one.contains("would keep the old part") && !one.contains("Open the project"));
         let two = replaced(json!(["x.stl_2", "x.stl_3"]));
         assert!(
             two.contains("x.stl_2, x.stl_3. Delete those parts"),

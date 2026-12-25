@@ -9,6 +9,10 @@ import { emptyText, filterProjects, projectHtml, updatable, usesDocument } from 
 import {
   addAnswers,
   appliedText,
+  linkWarnings,
+  type Note,
+  readNotes,
+  writeNotes,
   updatedText,
   updateKeys,
   question,
@@ -484,6 +488,7 @@ async function addToOpen(sent: Sent, staged: AddParts): Promise<void> {
   );
   const to = fileName(staged.projectPath).replace(/\.3mf$/i, "");
   const results = (await applyToOpen("host.addParts", staged, [...names.keys()], to)) ?? [];
+  keepWarnings(to, linkWarnings(results, names));
   const { text, bad } = appliedText(results, names, "added");
   const rest = [
     ...sent.present.map((p) => `${p}: already there`),
@@ -754,6 +759,31 @@ function tellNews(): void {
   toast(`${plural(news.length, "part")} in your projects changed in Onshape`, false, 6000);
 }
 
+let notes: Note[] = [];
+
+function showNotes(next: Note[]): void {
+  notes = next;
+  writeNotes(sessionStorage, notes);
+  const box = $("#notes");
+  box.hidden = !notes.length;
+  box.replaceChildren(
+    ...notes.map((note) => {
+      const row = document.createElement("div");
+      const text = document.createElement("span");
+      text.textContent = [`${note.project}:`, ...note.lines].join("\n");
+      const close = document.createElement("button");
+      close.textContent = "Dismiss";
+      close.onclick = () => showNotes(notes.filter((n) => n !== note));
+      row.append(text, close);
+      return row;
+    }),
+  );
+}
+
+function keepWarnings(project: string, lines: string[]): void {
+  if (lines.length) showNotes([...notes, { project, lines }]);
+}
+
 async function updateProject(p: ProjectView): Promise<void> {
   if (updating.has(p.path)) return;
   updating.add(p.path);
@@ -787,6 +817,7 @@ async function updateOpen(p: ProjectView): Promise<void> {
   const results = await applyToOpen("host.reloadLinked", staged, ids, p.name);
   if (!results) return;
   const names = new Map(p.links.map((l) => [l.id, l.source.part_name]));
+  keepWarnings(p.name, linkWarnings(results, names));
   const { text, bad } = appliedText(results, names, "updated");
   toast(text, bad, 8000);
 }
@@ -1908,6 +1939,7 @@ if (host) {
 void (async () => {
   void checkForUpdate();
   void refreshSlicers();
+  showNotes(readNotes(sessionStorage));
   api.onChecks(showChecks);
   // For the "automatic" setting; the settings dialog reads them again.
   api

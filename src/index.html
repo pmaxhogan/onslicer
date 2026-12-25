@@ -313,6 +313,16 @@
         color: #e74c3c;
         font-size: 13px;
       }
+      #notes div {
+        display: flex;
+        gap: 16px;
+        align-items: flex-start;
+        justify-content: space-between;
+        padding: 10px 24px;
+        border-bottom: 1px solid var(--border);
+        font-size: 13px;
+        white-space: pre-line;
+      }
       #project-problems {
         margin-bottom: 12px;
         color: #e74c3c;
@@ -918,6 +928,7 @@
 
     <div id="tool-problem" hidden></div>
     <div id="menu-problem" hidden></div>
+    <div id="notes" role="status" hidden></div>
 
     <div id="update-banner">
       <div class="inner">

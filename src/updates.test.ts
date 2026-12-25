@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { LinkState, LinkView, ProjectView, UnsurePart } from "./types";
-import { addAnswers, appliedText, question, updatedText, updateKeys } from "./updates";
+import {
+  addAnswers,
+  appliedText,
+  linkWarnings,
+  question,
+  readNotes,
+  updatedText,
+  updateKeys,
+  writeNotes,
+} from "./updates";
 
 function project(name: string, states: LinkState[], newest = "s1"): ProjectView {
   const links = states.map((state, i) => ({ id: `l_${i}`, state, newest }) as LinkView);
@@ -190,5 +199,35 @@ describe("appliedText", () => {
     expect(failed("no cut")).toEqual({ text: "A part: no cut", bad: true });
     expect(failed().text).toBe("A part: failed");
     expect(appliedText([], names, "added").text).toBe("Nothing changed");
+  });
+});
+
+describe("warnings about an open project", () => {
+  it("name their part, and leave out what went without one", () => {
+    const results = [
+      { linkId: "l_0", ok: true, status: "updated" as const },
+      { linkId: "l_1", ok: true, status: "updated" as const, warnings: ["a", "b"] },
+      { linkId: "l_2", ok: true, status: "updated" as const, warnings: ["c"] },
+    ];
+    const said = linkWarnings(results, new Map([["l_1", "lid"]]));
+    expect(said).toEqual(["lid: a", "lid: b", "A part: c"]);
+  });
+  it("are there again after a reload, and never stop the page", () => {
+    const saved = new Map<string, string>();
+    const store = {
+      getItem: (k: string) => saved.get(k) ?? null,
+      setItem: (k: string, v: string) => void saved.set(k, v),
+    };
+    expect(readNotes(store)).toEqual([]);
+    const notes = [{ project: "box", lines: ["lid: a"] }];
+    writeNotes(store, notes);
+    expect(readNotes(store)).toEqual(notes);
+    for (const bad of ["{", "{}"]) {
+      expect(readNotes({ ...store, getItem: () => bad })).toEqual([]);
+    }
+    const full = () => {
+      throw new Error("full");
+    };
+    expect(() => writeNotes({ ...store, setItem: full }, notes)).not.toThrow();
   });
 });

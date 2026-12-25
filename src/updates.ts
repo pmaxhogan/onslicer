@@ -150,6 +150,13 @@ function notTaken(r: ApplyResult): string {
   return r.error || (NOT_TAKEN[r.status] ?? r.status);
 }
 
+// What the host says about links it changed.
+export function linkWarnings(results: ApplyResult[], names: Map<string, string>): string[] {
+  return results.flatMap((r) =>
+    (r.warnings ?? []).map((w) => `${names.get(r.linkId) ?? "A part"}: ${w}`),
+  );
+}
+
 // The same for the project that is open around this page.
 export function appliedText(
   results: ApplyResult[],
@@ -164,7 +171,34 @@ export function appliedText(
     // The user's own answer is not an error.
     bad ||= r.status !== "declined";
   }
-  for (const r of results)
-    for (const w of r.warnings ?? []) lines.push(`${names.get(r.linkId) ?? "A part"}: ${w}`);
+  lines.push(...linkWarnings(results, names));
   return { text: lines.join("\n") || "Nothing changed", bad };
+}
+
+// Warnings about an open project, which stay until the user dismisses them:
+// some ask for something to be done on the plate, and are said only once.
+export interface Note {
+  project: string;
+  lines: string[];
+}
+
+const NOTES = "onslicer-notes";
+type Store = Pick<Storage, "getItem" | "setItem">;
+
+// Kept for a reload of the page.
+export function readNotes(store: Store): Note[] {
+  try {
+    const notes: unknown = JSON.parse(store.getItem(NOTES) ?? "[]");
+    return Array.isArray(notes) ? (notes as Note[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function writeNotes(store: Store, notes: Note[]): void {
+  try {
+    store.setItem(NOTES, JSON.stringify(notes));
+  } catch {
+    // They are still on the page.
+  }
 }
