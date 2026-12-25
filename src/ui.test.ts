@@ -306,7 +306,7 @@ describe("metered API calls", () => {
     }
   });
 
-  it("checks unfocused only for auto-save, and never with API keys", () => {
+  it("checks unfocused only if something waits for it, and never with API keys", () => {
     const signedIn = { intervalSecs: 60, unfocused: true };
     const keys = { intervalSecs: 1800, unfocused: false };
     expect(checksRun(false, true, signedIn)).toBe(true);

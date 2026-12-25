@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LinkState, LinkView, ProjectView } from "./types";
-import { appliedText, question, Taken, updatedText, updateKeys } from "./updates";
+import { appliedText, followsChanges, question, Taken, updatedText, updateKeys } from "./updates";
 
 function project(name: string, states: LinkState[], newest = "s1"): ProjectView {
   const links = states.map((state, i) => ({ id: `l_${i}`, state, newest }) as LinkView);
@@ -41,6 +41,22 @@ describe("Taken", () => {
   });
 });
 
+describe("followsChanges", () => {
+  const linked = [project("a", ["current"])];
+
+  it("looks for changes unasked, unless the user wants none of it", () => {
+    expect(followsChanges(linked, "onClick")).toBe(true);
+    expect(followsChanges(linked, "automatic")).toBe(true);
+    expect(followsChanges(linked, "manual")).toBe(false);
+    expect(followsChanges(linked, undefined)).toBe(false);
+  });
+
+  it("needs a part to follow", () => {
+    expect(followsChanges([], "onClick")).toBe(false);
+    expect(followsChanges([project("a", ["detached"])], "onClick")).toBe(false);
+  });
+});
+
 describe("question", () => {
   it("asks where a moved part belongs", () => {
     const parts = [{ meshFile: "lid.stl", cut: false, stay: "s", follow: "f" }];
@@ -59,6 +75,9 @@ describe("question", () => {
       "41% of the old surface is still there",
     ]);
     expect(asked?.choices.map((c) => c.label)).toEqual(["Skip this part", "Update anyway"]);
+    const lost = question({ kind: "unsure", parts: [{ ...part, sizeAfter: [], stayed: null }] });
+    expect(lost?.parts[0].lines[1]).toBe("After: not known");
+    expect(lost?.choices).toHaveLength(1);
     const two = question({ kind: "unsure", parts: [...parts, { ...part, stayed: null }] });
     expect(two?.parts[1].lines).toHaveLength(2);
     expect(two?.choices[0]).toEqual({

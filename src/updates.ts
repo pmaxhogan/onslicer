@@ -1,7 +1,14 @@
 // The pure half of bringing projects up to date: what is new, what the open
 // project already has, and what is said about a result.
 import type { ApplyResult } from "./host";
-import type { Answers, LinkView, Outcome, ProjectUpdate, ProjectView } from "./types";
+import type {
+  Answers,
+  LinkView,
+  Outcome,
+  ProjectSettings,
+  ProjectUpdate,
+  ProjectView,
+} from "./types";
 import { problem } from "./send";
 import { plural } from "./ui";
 
@@ -49,6 +56,16 @@ export class Taken {
   }
 }
 
+// Whether there is a reason to look for changes while the user is elsewhere:
+// projects with parts to follow, unless they asked for none of it.
+export function followsChanges(
+  projects: ProjectView[],
+  updates: ProjectSettings["updates"] | undefined,
+): boolean {
+  if (updates === undefined || updates === "manual") return false;
+  return projects.some((p) => p.links.some((l) => l.state !== "detached"));
+}
+
 export interface Question {
   text: string;
   parts: { name: string; lines: string[] }[];
@@ -56,7 +73,8 @@ export interface Question {
 }
 
 const partName = (file: string) => file.replace(/\.stl$/i, "");
-const size = (mm: number[]) => `${mm.map((x) => Number(x.toFixed(2))).join(" x ")} mm`;
+const size = (mm: number[]) =>
+  mm.length ? `${mm.map((x) => Number(x.toFixed(2))).join(" x ")} mm` : "not known";
 
 // What the user has to decide before the update can go on, if anything. The
 // first choice is the careful one.
@@ -92,7 +110,10 @@ export function question(outcome: Outcome): Question | null {
       })),
       choices: [
         { label: many ? "Skip these parts" : "Skip this part", answers: { whenUnsure: "skip" } },
-        { label: "Update anyway", answers: { whenUnsure: "apply" } },
+        // Without a size the tool did not find the part in the new mesh at all.
+        ...(outcome.parts.some((p) => p.sizeAfter.length)
+          ? [{ label: "Update anyway", answers: { whenUnsure: "apply" as const } }]
+          : []),
       ],
     };
   }

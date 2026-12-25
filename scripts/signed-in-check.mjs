@@ -145,6 +145,16 @@ const meshes = async (name) =>
     ...box(join(dirname(paths[name]), l.meshFile)),
   }));
 
+// The two boxes, by configuration: the order in the project says nothing.
+async function boxes() {
+  const all = await meshes("box");
+  const of = (size) => all.filter((m) => m.configuration === `Size=${size}`);
+  const [small, large] = [of("Small"), of("Large")];
+  if (all.length !== 2 || small.length !== 1 || large.length !== 1)
+    throw new Error(`not one box of each size: ${all.map((m) => m.configuration)}`);
+  return { small: small[0], large: large[0] };
+}
+
 async function changed() {
   // Onshape saves an edit within a few seconds.
   await sleep(4000);
@@ -155,7 +165,7 @@ async function changed() {
   const waiting = view.projects.flatMap((p) =>
     p.links
       .filter((l) => l.state === "updateAvailable")
-      .map((l) => `${p.name}/${l.source.part_name}`),
+      .map((l) => `${p.name}/${l.source.part_name} ${l.source.configuration}`),
   );
   const states = view.projects.flatMap((p) =>
     p.links.map((l) => `${p.name}/${l.source.part_name}: ${l.state}`),
@@ -192,10 +202,8 @@ try {
   await step("export: the same part in another configuration", async (notes, check) => {
     const { configuration } = await send("Box", { Size: "Large" }, "box");
     notes.configuration = configuration;
-    notes.meshes = await meshes("box");
-    const [small, large] = notes.meshes;
-    check("not two parts", notes.meshes.length === 2);
-    check("both have the same size", !near(small.max, large.max));
+    notes.boxes = await boxes();
+    check("both have the same size", !near(notes.boxes.small.max, notes.boxes.large.max));
   });
   await step("export: several parts of one tab", async (notes, check) => {
     const { listed } = await send("Bodies", null, "bodies");
@@ -216,22 +224,23 @@ try {
 
   await ask('Scratch document, tab "Box": make the option Small 3 mm taller');
   await step("one edit: exactly the changed part, at the same origin", async (notes, check) => {
-    const before = await meshes("box");
+    const before = await boxes();
     Object.assign(notes, await changed());
+    const inBox = notes.waiting.filter((w) => w.startsWith("box/"));
     check(
-      "no update for the small box",
-      notes.waiting.some((w) => w.startsWith("box/")),
+      `not only the small box: ${inBox}`,
+      inBox.length === 1 && inBox[0].endsWith("Size=Small"),
     );
     check("an update for another tab", !notes.waiting.some((w) => w.startsWith("bodies/")));
     notes.update = await call("update_project", { path: paths.box, answers: {} });
     check(JSON.stringify(notes.update.outcome), notes.update.outcome.kind === "done");
-    const after = await meshes("box");
+    const after = await boxes();
     notes.before = before;
     notes.after = after;
-    check("the origin moved", near(before[0].min, after[0].min));
-    check("x or y changed", near(before[0].max.slice(0, 2), after[0].max.slice(0, 2)));
-    check("not taller", after[0].max[2] > before[0].max[2]);
-    check("the large box changed", near(before[1].max, after[1].max));
+    check("the origin moved", near(before.small.min, after.small.min));
+    check("x or y changed", near(before.small.max.slice(0, 2), after.small.max.slice(0, 2)));
+    check("not taller", after.small.max[2] > before.small.max[2]);
+    check("the large box changed", near(before.large.max, after.large.max));
   });
   await ask('Tab "Bodies": rename one part (right-click it in the list of parts)');
   await step("a new name is no update", async (notes, check) => {
@@ -242,12 +251,8 @@ try {
   await ask('Tab "Bodies": delete the last part in the list (right-click it, Delete part)');
   await step("a deleted part is said to be missing", async (notes, check) => {
     Object.assign(notes, await changed());
-    const others = notes.states.filter((s) => s.startsWith("bodies/"));
-    check("every part of the tab still counts as there", new Set(others).size > 1);
-    check(
-      "nothing is said",
-      others.some((s) => !/current|updateAvailable/.test(s)),
-    );
+    const missing = notes.states.filter((s) => /^bodies\/.*: sourceMissing$/.test(s));
+    check(`missing in "bodies": ${missing.length}, not 1`, missing.length === 1);
   });
   await ask('Take the last three changes back (Undo in "Bodies" and "Box")');
   await step("taken back: the parts are found again", async (notes, check) => {

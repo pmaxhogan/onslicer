@@ -9,6 +9,7 @@
 //!   cache/configs/<docId>-<elementId>.json   the inputs, per tab microversion
 
 use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 use std::sync::{LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -513,6 +514,22 @@ pub async fn configuration(
     })
 }
 
+/// What an export is asked for: `chosen`, or the spelled-out defaults if
+/// nothing was. Without any, Onshape takes what its browser page showed last.
+pub async fn named<D>(
+    chosen: Configuration,
+    defaults: impl FnOnce() -> D,
+) -> Result<Configuration, String>
+where
+    D: Future<Output = Result<Configuration, String>>,
+{
+    if chosen.value.is_empty() {
+        defaults().await
+    } else {
+        Ok(chosen)
+    }
+}
+
 async fn encode_remotely(
     app: &AppHandle,
     doc: &Doc,
@@ -654,6 +671,25 @@ mod tests {
             "List_a1=Default;lid=true;wall=0.0021+meter;tilt=1.5707963267948966+radian"
         );
         assert_eq!(resolve(&inputs(), &Picks::new()).unwrap().label, "");
+    }
+
+    #[tokio::test]
+    async fn an_export_without_a_choice_names_the_defaults() {
+        let defaults = || async {
+            let r = resolve(&inputs(), &Picks::new())?;
+            Ok(Configuration {
+                value: r.encoded().unwrap(),
+                label: r.label,
+            })
+        };
+        let nothing = named(Configuration::default(), defaults).await.unwrap();
+        assert_eq!(nothing.value, encoded(&[]));
+        let chosen = Configuration {
+            value: "List_a1=_XL".into(),
+            label: "Size Extra large".into(),
+        };
+        let kept = named(chosen, defaults).await.unwrap();
+        assert_eq!(kept.value, "List_a1=_XL");
     }
 
     #[test]

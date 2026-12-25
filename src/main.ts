@@ -15,7 +15,15 @@ import {
   usesDocument,
 } from "./projects";
 import { KeyedPool } from "./pool";
-import { appliedText, Taken, updatedText, updateKeys, question, type Question } from "./updates";
+import {
+  appliedText,
+  followsChanges,
+  Taken,
+  updatedText,
+  updateKeys,
+  question,
+  type Question,
+} from "./updates";
 import type {
   Answers,
   AddParts,
@@ -121,7 +129,7 @@ const openInHost = (path: string): boolean => Boolean(host) && hostProject.path 
 
 const SAVE_AND_CLOSE = "Save and close the project to update it.";
 
-let updatesTold = -1;
+let updatesTold = "";
 
 // The host shows the number where it is seen without this page.
 function tellUpdates(projects: ProjectView[]): void {
@@ -130,8 +138,9 @@ function tellUpdates(projects: ProjectView[]): void {
     .map((p) => ({ path: p.path, count: countState(p, "updateAvailable") }))
     .filter((p) => p.count > 0);
   const count = waiting.reduce((n, p) => n + p.count, 0);
-  if (count === updatesTold) return;
-  updatesTold = count;
+  const news = JSON.stringify(waiting);
+  if (news === updatesTold) return;
+  updatesTold = news;
   host.send("host.updatesAvailable", { count, projects: waiting }).catch(() => {});
 }
 
@@ -144,8 +153,8 @@ function showWebCheck(check: Pending["webCheck"]): void {
   status.textContent = "Onshape wants to check your browser before it exports.";
   const here = $<HTMLButtonElement>("#check-here");
   // A plain browser cannot pass the answer on: only a window of our own can.
-  here.hidden = host !== null;
-  $("#check-start").hidden = host === null;
+  here.hidden = Boolean(window.wx);
+  $("#check-start").hidden = !window.wx;
   $("#check-start").onclick = () => {
     if (!host) return;
     status.textContent = "Waiting for Onshape's check...";
@@ -184,9 +193,20 @@ async function openLink(text: string): Promise<void> {
 
 // Opens the send screen for a pick, or as much of the way as Onshape tells.
 async function openPick(pick: Pick): Promise<void> {
-  for (const id of ["#send", "#settings", "#question"]) $<HTMLDialogElement>(id).close();
+  // Any web page can cause a pick: it must not throw away what is typed here.
+  const busy = ["#settings", "#question"]
+    .map((id) => $<HTMLDialogElement>(id))
+    .find((dlg) => dlg.open);
+  if (busy) {
+    busy.addEventListener("close", () => void openPick(pick), { once: true });
+    toast("Close this first, then what you sent from Onshape opens.", false, 6000);
+    return;
+  }
+  $<HTMLDialogElement>("#send").close();
   try {
-    const doc = await api.findDoc(pick.documentId);
+    // As it is now, unless that uses up one of the limited calls.
+    const listed = authSettings?.mode === "apiKey" && docs.find((d) => d.id === pick.documentId);
+    const doc = listed || (await api.findDoc(pick.documentId));
     if (doc.workspaceId !== pick.workspaceId)
       throw new Error("That is a branch of the document. Only its main workspace can be used.");
     await openDoc(doc);
@@ -648,6 +668,7 @@ function showLibrary(next: LibraryView): void {
   badge.textContent = String(count);
   badge.title = `${plural(count, "project")} with updates`;
   tellUpdates(library.projects);
+  syncPoller();
   renderView();
 }
 
@@ -742,6 +763,7 @@ function askQuestion(p: ProjectView, asked: Question, answers: Answers): void {
       (part) => `<dt>${esc(part.name)}</dt>${part.lines.map((l) => `<dd>${esc(l)}</dd>`).join("")}`,
     )
     .join("")}</dl>`;
+  $("#question-1").hidden = asked.choices.length < 2;
   asked.choices.forEach((choice, i) => {
     const button = $(`#question-${i}`);
     button.textContent = choice.label;
@@ -794,6 +816,7 @@ let projectSettings: ProjectSettings | null = null;
 
 function showProjectSettings(s: ProjectSettings): void {
   projectSettings = s;
+  syncPoller();
   $<HTMLInputElement>("#set-library").value = s.library ?? library?.library ?? "";
   $<HTMLSelectElement>("#set-updates").value = s.updates;
   $<HTMLSelectElement>("#set-objects").value = s.objects;
@@ -907,12 +930,12 @@ function applyPace(p: CheckPace): void {
 
 // ---------- auto-save ----------
 
-// While on, stale targets are re-exported, and the poller runs unfocused too
-// where the pace allows it.
+// While on, stale targets are re-exported.
 let autoSave = false;
 
 function syncPoller(): void {
-  poller.setFocused(checksRun(windowFocused, autoSave, pace));
+  const waiting = autoSave || followsChanges(library?.projects ?? [], projectSettings?.updates);
+  poller.setFocused(checksRun(windowFocused, waiting, pace));
 }
 
 function onFocusChange(focused: boolean): void {
@@ -1900,7 +1923,10 @@ void (async () => {
   // For the "automatic" setting; the settings dialog reads them again.
   api
     .getProjectSettings()
-    .then((s) => (projectSettings = s))
+    .then((s) => {
+      projectSettings = s;
+      syncPoller();
+    })
     .catch(() => {});
   api
     .getAutoSave()
@@ -1917,6 +1943,7 @@ void (async () => {
     toast("Cannot read the sign-in settings: " + errMsg(e), true, 6000);
     return;
   }
+  authSettings = auth;
   applyPace(auth.checkPace);
   if (!authConfigured(auth)) {
     await openSettings();

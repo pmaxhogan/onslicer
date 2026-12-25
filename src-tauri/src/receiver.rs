@@ -2,9 +2,10 @@
 //! opens an address on this computer that says which tab, part and
 //! configuration it was used on. A pasted link of a tab says the same.
 //!
-//! Any web page can open that address, so it only fills in the send screen;
-//! nothing is written or fetched until the user confirms there. Onshape also
-//! adds who the user is, which is neither used nor logged.
+//! Any web page can open that address, so it only fills in the send screen:
+//! no project or export is written until the user confirms there. To show it,
+//! the page reads the document's tabs and parts, from the caches if it can.
+//! Onshape also adds who the user is, which is neither used nor logged.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;

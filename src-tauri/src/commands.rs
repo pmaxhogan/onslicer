@@ -354,11 +354,9 @@ pub async fn send_to_project(
             Some(tool)
         }
     };
-    // Onshape would take whatever its browser page shows last.
-    let configuration = match configuration.value.is_empty() {
-        true => configs::configuration(&app, &doc, &el, &Default::default()).await?,
-        false => configuration,
-    };
+    let none = configs::Picks::default();
+    let defaults = || configs::configuration(&app, &doc, &el, &none);
+    let configuration = configs::named(configuration, defaults).await?;
     let listed = data::get_configured_parts(&app, &doc, &el, &configuration.value, false).await?;
     let sources = source::part_sources(&doc, &el, &configuration, &listed.data.items, &picked)?;
     if sources.is_empty() {

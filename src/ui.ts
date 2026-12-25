@@ -158,9 +158,10 @@ export function parseCallLimit(text: string): number | null {
 }
 
 // Whether the change checks may run now: always while focused; unfocused only
-// for auto-save, and only where calls are not metered.
-export function checksRun(focused: boolean, autoSave: boolean, pace: CheckPace | null): boolean {
-  return focused || (autoSave && Boolean(pace?.unfocused));
+// if something waits for changes (auto-save, or projects to keep up to date),
+// and only where calls are not metered.
+export function checksRun(focused: boolean, waiting: boolean, pace: CheckPace | null): boolean {
+  return focused || (waiting && Boolean(pace?.unfocused));
 }
 
 // Placeholder of a secret input: blank when nothing is stored.
