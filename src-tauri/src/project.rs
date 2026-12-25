@@ -1590,9 +1590,13 @@ pub mod tests {
         let ids = || -> Vec<_> { linked(&project).links.into_iter().map(|l| l.id).collect() };
         let before = ids();
         tool.deleted = vec!["JHD.stl".into()];
+        std::fs::remove_file(project.with_file_name("JHD.stl")).unwrap();
         let staged = stage_add(&tool, &project, &new, PER_PART).await.unwrap();
         assert_eq!(staged.present, ["JFD"]);
         assert_eq!(staged.staged.links.len(), 1);
+        // The slicer refuses a name that any of its links has, also without
+        // the file beside the project.
+        assert_eq!(staged.staged.links[0]["mesh_file"], "JHD 2.stl");
         undo(&staged.staged.swaps).await;
         assert_eq!(ids(), before);
 
