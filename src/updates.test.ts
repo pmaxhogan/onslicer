@@ -9,6 +9,7 @@ import {
   notKept,
   question,
   readNotes,
+  toSend,
   updatedText,
   updateKeys,
   writeNotes,
@@ -330,6 +331,39 @@ describe("answers about parts of one file", () => {
       expect(notKept(asked, pick(first, /^No/, /^Decide later/))).toBeNull();
     }
     expect(notKept(asked, pick(/^Decide later/, /^Decide later/, /^Yes/))).toBeNull();
+  });
+  it("are taken when a cut from the same file can only be left as it is", () => {
+    const body = { part: "lid.stl_2", sizeBefore: [1, 1, 1], sizeAfter: [2, 2, 2] };
+    const lid = entry("lid", ["1"]);
+    const cuts: UnsurePart[] = [
+      { ...lid, unclear: true, stuck: "nobody knows" },
+      { ...lid, replaced: [body], replacedId: "0f" },
+    ];
+    for (const cut of cuts) {
+      const both = question({ kind: "unsure", parts: [cut, entry("pin", ["3"])] })!;
+      const say = (...chosen: RegExp[]) =>
+        chosen
+          .map((want, i) => both.parts[i].options?.find((o) => want.test(o.label))?.answers ?? {})
+          .reduce(addAnswers, {});
+      const left = /^(Leave this part|Not the same)/;
+      for (const [name, same] of [
+        [/^No/, false],
+        [/^Yes/, true],
+      ] as const) {
+        const picked = say(left, name, /^Decide later/);
+        expect(notKept(both, picked)).toBeNull();
+        const sent = toSend(picked);
+        expect(sent.sameName).toEqual([{ link: "l_lid", id: "1", same }]);
+        expect(sent.leave).toEqual(["l_pin"]);
+        expect(sent.whenUnsure).toBe("skip");
+        expect(sent).not.toHaveProperty("leaveCut");
+      }
+      // Nothing from that file goes to the tool, so the others are asked about as ever.
+      const picked = say(left, /^Decide later/, /^No/);
+      expect(notKept(both, picked)).toBeNull();
+      expect(toSend(picked).leave).toEqual(["l_lid"]);
+      expect(toSend(picked)).not.toHaveProperty("whenUnsure");
+    }
   });
   it("are said to be gone when a later question is closed", () => {
     expect(closedText(0, "box", {})).toBeNull();

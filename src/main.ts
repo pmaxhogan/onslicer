@@ -16,6 +16,7 @@ import {
   closedText,
   nextAnswers,
   notKept,
+  toSend,
   updatedText,
   updateKeys,
   question,
@@ -883,7 +884,7 @@ async function askQuestion(name: string, asked: Question): Promise<Answers | nul
       problem.hidden = !why;
       problem.textContent = why;
       if (why) return;
-      answer = given;
+      answer = toSend(given);
       dlg.close();
     };
   });

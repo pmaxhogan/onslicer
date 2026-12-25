@@ -16,9 +16,15 @@ export function updateKeys(projects: ProjectView[]): string[] {
   );
 }
 
+// What the user picked in one dialog. `leaveCut`: links of which only the pieces
+// stay as they are, while other parts from the same file have their own answers.
+interface Picked extends Answers {
+  leaveCut?: string[];
+}
+
 interface Option {
   label: string;
-  answers: Answers;
+  answers: Picked;
   // Chosen until the user takes another one.
   first: boolean;
 }
@@ -33,6 +39,9 @@ export interface Question {
 const partName = (file: string) => file.replace(/\.stl$/i, "");
 const size = (mm: number[]) =>
   mm.length ? `${mm.map((x) => Number(x.toFixed(2))).join(" x ")} mm` : "not known";
+
+const leaveCut = ({ link, sameName }: UnsurePart): Picked =>
+  sameName?.length ? { leaveCut: [link] } : { leave: [link] };
 
 // Where the old cut of a part was. Nobody knows, so what is not certain is only
 // proposed, and without a proposal the part stays as it is.
@@ -49,12 +58,13 @@ function readingOptions(part: UnsurePart): Option[] {
       answers: { readings: [{ link, n: r.n }] },
       first: r === likely,
     })),
-    { label: "Leave this part as it is", answers: { leave: [link] }, first: !likely },
+    { label: "Leave this part as it is", answers: leaveCut(part), first: !likely },
   ];
 }
 
 // Never proposes that it is the same: only the user can know.
-function sameOptions({ link, replaced, replacedId }: UnsurePart): Option[] {
+function sameOptions(part: UnsurePart): Option[] {
+  const { link, replaced, replacedId, sameName } = part;
   const many = (replaced?.length ?? 0) > 1;
   return [
     {
@@ -65,8 +75,8 @@ function sameOptions({ link, replaced, replacedId }: UnsurePart): Option[] {
       first: false,
     },
     {
-      label: "Not the same: leave all parts from this file as they are",
-      answers: { leave: [link] },
+      label: `Not the same: leave ${sameName?.length ? "the split parts" : "all parts from this file"} as they are`,
+      answers: leaveCut(part),
       first: true,
     },
   ];
@@ -99,9 +109,9 @@ function namedParts({ link, meshFile, sameName = [] }: UnsurePart): Question["pa
   });
 }
 
-// Why the answers cannot be taken like that, if so. The tool wants all answers
-// about one file together, so one part that waits would drop the others.
-export function notKept(asked: Question, picked: Answers): string | null {
+// Why the answers cannot be taken like that, if so. The tool wants the answers
+// about all names of one file together, so one that waits would drop the others.
+export function notKept(asked: Question, picked: Picked): string | null {
   const answered = new Set(picked.sameName?.map((s) => s.link));
   const waits = picked.leave?.filter((link) => answered.has(link)) ?? [];
   const parts = asked.parts.filter((p) => p.link && waits.includes(p.link));
@@ -112,7 +122,16 @@ export function notKept(asked: Question, picked: Answers): string | null {
     : null;
 }
 
-export function addAnswers(all: Answers, more: Answers): Answers {
+// The answers in the tool's words. It keeps what was said about the names also
+// when it skips the cut. "skip" holds for the whole update: another cut that
+// changed a lot is then left as it is, too, and asked about at the next one.
+export function toSend({ leaveCut = [], ...answers }: Picked): Answers {
+  const skips = leaveCut.some((link) => !answers.leave?.includes(link));
+  return skips ? { ...answers, whenUnsure: "skip" } : answers;
+}
+
+export function addAnswers(all: Picked, more: Picked): Picked {
+  const leaveCut = [...(all.leaveCut ?? []), ...(more.leaveCut ?? [])];
   return {
     ...all,
     ...more,
@@ -120,6 +139,7 @@ export function addAnswers(all: Answers, more: Answers): Answers {
     samePart: { ...all.samePart, ...more.samePart },
     sameName: [...(all.sameName ?? []), ...(more.sameName ?? [])],
     leave: [...(all.leave ?? []), ...(more.leave ?? [])],
+    ...(leaveCut.length ? { leaveCut } : {}),
   };
 }
 
@@ -127,7 +147,8 @@ export function addAnswers(all: Answers, more: Answers): Answers {
 // names again, the ones from before were for something that has changed.
 export function nextAnswers(all: Answers, more: Answers): Answers {
   const again = new Set(more.sameName?.map((s) => s.link));
-  return addAnswers({ ...all, sameName: all.sameName?.filter((s) => !again.has(s.link)) }, more);
+  const before = all.sameName?.filter((s) => !again.has(s.link));
+  return toSend(addAnswers({ ...all, sameName: before }, more));
 }
 
 // What the user has to decide before the update can go on, if anything. The
