@@ -3,8 +3,10 @@
 //! configuration it was used on. A pasted link of a tab says the same.
 //!
 //! Any web page can open that address, so it only fills in the send screen:
-//! no project or export is written until the user confirms there. To show it,
-//! the page reads the document's tabs and parts, from the caches if it can.
+//! no project or export is written until the user confirms there, and one at a
+//! time: what comes while another one is open is dropped. To show it, the page
+//! reads the document's tabs and parts; with API keys, whose calls are limited,
+//! only after a click.
 //! Onshape also adds who the user is, which is neither used nor logged.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -157,8 +159,17 @@ pub fn read_link(text: &str) -> Result<Pick, String> {
     Ok(out)
 }
 
-/// Takes a pick; says whether a page is there to show it.
-type Receive = Arc<dyn Fn(Pick) -> bool + Send + Sync>;
+/// What became of a pick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Received {
+    Shown,
+    /// No page is there yet to show it.
+    Waits,
+    /// An earlier one is not finished.
+    Dropped,
+}
+
+type Receive = Arc<dyn Fn(Pick) -> Received + Send + Sync>;
 
 fn answer(status: StatusCode, title: &str, text: &str) -> Response {
     // Fixed texts only: nothing of the address goes in here.
@@ -205,12 +216,21 @@ async fn send(State((receive, port)): State<(Receive, u16)>, request: Request) -
     }
     match read_query(request.uri().query().unwrap_or_default()) {
         Ok(pick) => {
-            let text = if receive(pick) {
-                "Go on in the app. You can close this tab."
-            } else {
-                "Open the Onshape tab in the app to go on. You can close this tab."
-            };
-            answer(StatusCode::OK, "Sent to Onslicer", text)
+            let sent = |text| answer(StatusCode::OK, "Sent to Onslicer", text);
+            match receive(pick) {
+                Received::Shown => sent("Go on in the app. You can close this tab."),
+                Received::Waits => {
+                    sent("Open the Onshape tab in the app to go on. You can close this tab.")
+                }
+                Received::Dropped => {
+                    eprintln!("dropped what the menu item sent: an earlier one is still open");
+                    refused(
+                        StatusCode::CONFLICT,
+                        "What you sent before is still open in the app. Finish or close it \
+                         there, then send this again.",
+                    )
+                }
+            }
         }
         Err(why) => refused(StatusCode::BAD_REQUEST, &why),
     }
@@ -230,7 +250,7 @@ async fn serve(listener: TcpListener, port: u16, receive: Receive) -> std::io::R
 
 /// Listens on both addresses "localhost" can mean, as soon as they are free.
 /// The rest of the app does not depend on it.
-pub fn start(receive: impl Fn(Pick) -> bool + Send + Sync + 'static) {
+pub fn start(receive: impl Fn(Pick) -> Received + Send + Sync + 'static) {
     let receive: Receive = Arc::new(receive);
     // Another port is for tests.
     let port = std::env::var("ONSLICER_SEND_PORT")
@@ -338,8 +358,12 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let to = got.clone();
         let receive: Receive = Arc::new(move |p| {
-            to.lock().unwrap().push(p);
-            true
+            let mut got = to.lock().unwrap();
+            if !got.is_empty() {
+                return Received::Dropped;
+            }
+            got.push(p);
+            Received::Shown
         });
         tokio::spawn(serve(listener, port, receive));
         let client = crate::onshape::http_client();
@@ -356,6 +380,9 @@ mod tests {
         assert_eq!(code, 200);
         assert!(text.contains("Sent to Onslicer"));
         assert_eq!(got.lock().unwrap().len(), 1);
+        let (code, text) = get(&send, "sec-fetch-mode", "navigate").await;
+        assert_eq!(code, 409);
+        assert!(!text.contains("Sent to Onslicer"));
         assert_eq!(get(&send, "host", "evil.example:47631").await.0, 403);
         assert_eq!(get(&send, "sec-fetch-mode", "no-cors").await.0, 403);
         let odd = format!("/send?{IDS}&p=%3Cscript%3E");

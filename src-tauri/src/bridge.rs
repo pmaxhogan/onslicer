@@ -119,6 +119,10 @@ pub async fn call(app: &AppHandle, command: &str, args: Value) -> Result<Answer,
             app.state::<Embedded>().take_picked();
             done(Ok(()))
         }
+        "pick_closed" => {
+            app.state::<Embedded>().pick_closed();
+            done(Ok(()))
+        }
         // For a host that cannot show the check: a window of our own.
         "web_check_here" => done(web_check_here(app).await),
         _ => Err(CallError::BadCall(format!("unknown command {command}"))),
@@ -170,6 +174,7 @@ mod tests {
         ];
         let embedded_only = [
             "cancel_web_check",
+            "pick_closed",
             "set_open_project",
             "take_picked",
             "web_check_here",

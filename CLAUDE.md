@@ -111,8 +111,9 @@ the_real_tool` - projects made, extended and updated by the real tool
   update. One link can own several slicer parts. A mesh beside a project is replaced before the tool runs and put back
   when it refuses, asks or skips (`project::Swap`).
 - What the host can do is what it lists in `methods`; never call `host.reloadLinked` or `host.addParts` without that.
-- The menu item's address can be opened by any web page: it only fills in the send screen. Never log its user or
-  company id.
+- The menu item's address can be opened by any web page: it only fills in the send screen, one at a time (the page ends
+  it with `pick_closed`), and with API keys nothing is read from Onshape before a click. Never log its user or company
+  id.
 - No settings or cache migration code: change the stored shape and move existing data by hand.
 - Secrets: never in `settings.json`; keyring service `com.pmaxhogan.onslicer`, long values
   chunked (see `auth.rs`).

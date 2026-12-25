@@ -84,6 +84,9 @@ export const webCheckHere = () => invoke<void>("web_check_here");
 // The page shows the pick now; only inside another program.
 export const takePicked = () => invoke<void>("take_picked");
 
+// Nothing the page took is open any more: the next one may come.
+export const pickClosed = () => invoke<void>("pick_closed");
+
 export const readLink = (text: string) => invoke<Pick>("read_link", { text });
 
 // Always 1 call: the document as it is now.

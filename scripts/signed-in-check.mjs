@@ -12,6 +12,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -33,11 +34,37 @@ mkdirSync(join(dir, "data"));
 mkdirSync(library);
 writeFileSync(join(dir, "data/settings.json"), JSON.stringify({ projects: { library } }));
 
+// The menu item's address: notes how the browser asks, for the record only, and
+// passes it on to the engine.
+const MENU_PORT = 47631;
+const ENGINE_MENU_PORT = 47632;
+const asked = [];
+const wanted = ["referer", "origin", "sec-fetch-site", "sec-fetch-dest", "sec-fetch-user"];
+const relay = (req, res) => {
+  asked.push(Object.fromEntries(wanted.map((h) => [h, req.headers[h] ?? null])));
+  const headers = { ...req.headers, host: `localhost:${ENGINE_MENU_PORT}` };
+  const options = { host: "127.0.0.1", port: ENGINE_MENU_PORT, path: req.url, headers };
+  const on = request(options, (answer) => {
+    res.writeHead(answer.statusCode, answer.headers);
+    answer.pipe(res);
+  });
+  on.on("error", () => res.writeHead(502).end("The engine does not answer."));
+  on.end();
+};
+const relays = ["127.0.0.1", "::1"].map((ip) => {
+  const server = createServer(relay).listen(MENU_PORT, ip);
+  server.on("error", (e) => console.log(`The menu item cannot reach this script: ${e.message}`));
+  return server;
+});
+
 const token = randomBytes(32).toString("hex");
 const engine = spawn(
   process.env.ONSLICER_BIN ?? "src-tauri/target/debug/onslicer",
   ["serve", "--port", "0", "--data-dir", join(dir, "data")],
-  { stdio: ["pipe", "pipe", "inherit"] },
+  {
+    stdio: ["pipe", "pipe", "inherit"],
+    env: { ...process.env, ONSLICER_SEND_PORT: String(ENGINE_MENU_PORT) },
+  },
 );
 engine.stdin.write(`${token}\n`);
 const { port } = await new Promise((resolve, reject) => {
@@ -288,9 +315,11 @@ try {
   ];
   for (const [where, shows] of menu) {
     await ask(`Onshape: right-click ${where} > Send to Onslicer. Then look at the onslicer page`);
-    await step(`menu item: ${where}`, async (_notes, check) => {
+    await step(`menu item: ${where}`, async (notes, check) => {
+      notes.headers = asked.splice(0);
       check("the page showed something else", await yes(`Is the send screen open for ${shows}?`));
     });
+    console.log("   Close the send screen now: the next one opens only after that.");
   }
 } catch (e) {
   console.log(`stopped: ${e.message}`);
@@ -304,6 +333,10 @@ try {
     (e) => console.log(`The sign-in of this run is still in the credential store: ${e.message}`),
   );
   keyboard.close();
+  for (const server of relays) {
+    server.close();
+    server.closeAllConnections();
+  }
   engine.removeAllListeners("exit");
   engine.stdin.end();
 }

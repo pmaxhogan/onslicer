@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { isLink, pickTarget } from "./pick";
-import type { Pick } from "./types";
+import { atMostEvery, isLink, pickTarget, readsAtOnce } from "./pick";
+import type { AuthMode, AuthSettings, Pick } from "./types";
 
 const part: Pick = {
   documentId: "d1",
@@ -33,5 +33,27 @@ describe("isLink", () => {
     expect(isLink(" https://cad.onshape.com/documents/d1/w/w1/e/e1 ")).toBe(true);
     expect(isLink("documents for https")).toBe(false);
     expect(isLink("https://cad.onshape.com/documents/d1 lid")).toBe(false);
+  });
+});
+
+describe("what any web page can cause", () => {
+  it("uses no limited calls without a click", () => {
+    const auth = (mode: AuthMode) => ({ mode }) as AuthSettings;
+    expect(readsAtOnce(auth("password"))).toBe(true);
+    expect(readsAtOnce(auth("session"))).toBe(true);
+    expect(readsAtOnce(auth("apiKey"))).toBe(false);
+    expect(readsAtOnce(null)).toBe(false);
+  });
+
+  it("does not bring the app to the front again and again", () => {
+    const front = atMostEvery(5000);
+    expect([0, 1000, 4999, 5000, 9999, 20000].map(front)).toEqual([
+      true,
+      false,
+      false,
+      true,
+      false,
+      true,
+    ]);
   });
 });

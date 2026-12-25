@@ -3,7 +3,7 @@ import { check } from "@tauri-apps/plugin-updater";
 import * as api from "./api";
 import { configFormHtml, picksFrom } from "./config";
 import { Host, type ApplyResult } from "./host";
-import { isLink, pickTarget } from "./pick";
+import { atMostEvery, isLink, pickTarget, readsAtOnce } from "./pick";
 import { problem, sendRows, sendTargets, sentText, type SendRow } from "./send";
 import { emptyText, filterProjects, projectHtml, updatable, usesDocument } from "./projects";
 import { appliedText, updatedText, updateKeys, question, type Question } from "./updates";
@@ -146,8 +146,54 @@ function onPending(p: Pending): void {
   webCheckShown = check;
   if (!p.picked) return;
   api.takePicked().catch(() => {});
-  host?.send("host.focus", {}).catch(() => {});
-  void openPick(p.picked);
+  if (mayFocus(Date.now())) host?.send("host.focus", {}).catch(() => {});
+  void showPicked(p.picked).finally(() => void api.pickClosed().catch(() => {}));
+}
+
+const mayFocus = atMostEvery(5000);
+
+const closed = (dlg: HTMLDialogElement): Promise<void> =>
+  new Promise((r) => {
+    if (dlg.open) dlg.addEventListener("close", () => r(), { once: true });
+    else r();
+  });
+
+// Until the user is done with it. Any web page can cause a pick, so it closes
+// nothing that is open here.
+async function showPicked(pick: Pick): Promise<void> {
+  const send = $<HTMLDialogElement>("#send");
+  const busy = () => document.querySelector("#settings[open], #question[open], #send[open]");
+  const drop = () =>
+    toast("Not opened: something else was open here. Close it, then send it again.", true, 8000);
+  if (busy()) return drop();
+  const auth = authSettings ?? (await api.getAuthSettings().catch(() => null));
+  if (!readsAtOnce(auth) && !(await confirmPicked(pick))) return;
+  if (busy()) return drop();
+  await openPick(pick);
+  await closed(send);
+}
+
+// Says what came, from its address alone. True if it may be read from Onshape.
+async function confirmPicked(pick: Pick): Promise<boolean> {
+  const dlg = $<HTMLDialogElement>("#picked");
+  const name = docs.find((d) => d.id === pick.documentId)?.name;
+  const rows = [
+    ["Document", name ?? pick.documentId],
+    ["Tab", pick.instance?.elementId ?? pick.elementId],
+    ["Part", pick.partId],
+  ];
+  $("#picked-what").innerHTML = rows
+    .filter(([, value]) => value)
+    .map(([what, value]) => `<dt>${what}</dt><dd>${esc(value)}</dd>`)
+    .join("");
+  let load = false;
+  $("#picked-load").onclick = () => {
+    load = true;
+    dlg.close();
+  };
+  dlg.showModal();
+  await closed(dlg);
+  return load;
 }
 
 async function openLink(text: string): Promise<void> {
@@ -160,16 +206,6 @@ async function openLink(text: string): Promise<void> {
 
 // Opens the send screen for a pick, or as much of the way as Onshape tells.
 async function openPick(pick: Pick): Promise<void> {
-  // Any web page can cause a pick: it must not throw away what is typed here.
-  const busy = ["#settings", "#question"]
-    .map((id) => $<HTMLDialogElement>(id))
-    .find((dlg) => dlg.open);
-  if (busy) {
-    busy.addEventListener("close", () => void openPick(pick), { once: true });
-    toast("Close this first, then what you sent from Onshape opens.", false, 6000);
-    return;
-  }
-  $<HTMLDialogElement>("#send").close();
   try {
     // As it is now, unless that uses up one of the limited calls.
     const listed = authSettings?.mode === "apiKey" && docs.find((d) => d.id === pick.documentId);
@@ -1734,6 +1770,7 @@ async function checkForUpdate(): Promise<void> {
 // In the projects view: look for changed parts.
 $("#refresh").onclick = (e) =>
   void (view === "projects" ? refreshProjects() : loadDocs(e.shiftKey ? "full" : "normal"));
+$("#picked-close").onclick = () => $<HTMLDialogElement>("#picked").close();
 $("#question-close").onclick = () => $<HTMLDialogElement>("#question").close();
 $("#dlg-refresh").onclick = (e) => {
   if (currentDoc) void openDoc(currentDoc, e.shiftKey ? "full" : "normal");
@@ -1786,7 +1823,11 @@ if (host) {
   $<HTMLInputElement>("#set-library").readOnly = false;
   window.onslicerHost = host;
   host.ready().catch(() => {});
-  api.onPending(onPending);
+  // What this page had open before it was loaded again is gone.
+  void api
+    .pickClosed()
+    .catch(() => {})
+    .then(() => api.onPending(onPending));
 }
 
 void (async () => {

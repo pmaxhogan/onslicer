@@ -313,10 +313,12 @@
         font-size: 13px;
         white-space: pre-line;
       }
+      #picked-what dt,
       #question-parts dt {
         margin-top: 8px;
         font-weight: 600;
       }
+      #picked-what dd,
       #question-parts dd {
         margin: 2px 0 0;
         color: var(--muted);
@@ -981,6 +983,22 @@
           <button id="send-only" type="button"></button>
         </div>
       </form>
+    </dialog>
+
+    <dialog id="picked" class="form">
+      <div class="dlg-head">
+        <h2>Sent from Onshape</h2>
+        <button id="picked-close" aria-label="Close">&#x2715;</button>
+      </div>
+      <div class="dlg-body">
+        <dl id="picked-what"></dl>
+        <div class="hint">
+          Nothing was read from Onshape yet. Reading it uses some of your API calls.
+        </div>
+        <div class="send-actions">
+          <button id="picked-load" class="primary">Load</button>
+        </div>
+      </div>
     </dialog>
 
     <dialog id="question" class="form">

@@ -5,7 +5,7 @@
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::Url;
 use serde_json::{json, Value};
@@ -13,12 +13,14 @@ use tauri::{AppHandle, Manager};
 use tokio::sync::{oneshot, watch};
 
 use crate::bridge;
-use crate::receiver::{self, Pick};
+use crate::receiver::{self, Pick, Received};
 use crate::server::{self, Answer, Backend, CallError, Passed, Pending, WebCheck};
 use crate::waf;
 
 /// How long an export waits for the user to pass Onshape's check.
 const WEB_CHECK_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long an unfinished pick holds up the next, should its page be lost.
+const PICK_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Options {
@@ -106,6 +108,8 @@ pub struct Embedded {
     options: Options,
     pending: watch::Sender<Pending>,
     waiting: Mutex<Option<Waiting>>,
+    /// Since when a pick is open that the user did not finish.
+    pick_open: Mutex<Option<Instant>>,
 }
 
 /// Withdraws the question when the wait ends in any way.
@@ -125,6 +129,7 @@ impl Embedded {
             options,
             pending: watch::channel(Pending::default()).0,
             waiting: Mutex::default(),
+            pick_open: Mutex::default(),
         }
     }
 
@@ -183,17 +188,35 @@ impl Embedded {
         }
     }
 
-    /// Shows what the user pointed at in Onshape. False: no page is there.
-    fn picked(&self, pick: Pick) -> bool {
+    /// Shows what the user pointed at in Onshape, one at a time.
+    fn picked(&self, pick: Pick, now: Instant) -> Received {
+        let mut open = self.pick_open.lock().unwrap_or_else(|e| e.into_inner());
+        if open.is_some_and(|since| now < since + PICK_TIMEOUT) {
+            return Received::Dropped;
+        }
+        *open = Some(now);
         // Before the change, which ends the page's request.
         let page = self.pending.receiver_count() > 0;
         self.show(|p| p.picked = Some(pick));
-        page
+        if page {
+            Received::Shown
+        } else {
+            Received::Waits
+        }
     }
 
     /// The page has it now; one that is loaded later must not show it again.
     pub fn take_picked(&self) {
         self.show(|p| p.picked = None);
+    }
+
+    /// The page is done with the pick it took, or was loaded again without it.
+    pub fn pick_closed(&self) {
+        let mut open = self.pick_open.lock().unwrap_or_else(|e| e.into_inner());
+        // One that no page took yet stays.
+        if self.pending.borrow().picked.is_none() {
+            *open = None;
+        }
     }
 
     /// The user does not want to do the check now.
@@ -261,7 +284,7 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
         .and_then(|()| out.flush())
         .map_err(|e| format!("cannot tell the host the port: {e}"))?;
     let picks = app.clone();
-    receiver::start(move |pick| picks.state::<Embedded>().picked(pick));
+    receiver::start(move |pick| picks.state::<Embedded>().picked(pick, Instant::now()));
     exit_with_host(app.clone());
     Ok(())
 }
@@ -325,12 +348,24 @@ mod tests {
         let e = embedded();
         let link = "https://cad.onshape.com/documents/d1/w/w1/e/e1";
         let pick = receiver::read_link(link).unwrap();
-        assert!(!e.picked(pick.clone()), "no page");
+        let now = Instant::now();
+        assert_eq!(e.picked(pick.clone(), now), Received::Waits, "no page");
         let page = e.pending.subscribe();
+        // A page that starts has nothing open, but did not take it yet.
+        e.pick_closed();
         assert_eq!(page.borrow().picked, Some(pick.clone()));
-        assert!(e.picked(pick));
+        assert_eq!(e.picked(pick.clone(), now), Received::Dropped);
         e.take_picked();
         assert_eq!(page.borrow().picked, None);
+
+        let other = receiver::read_link(&link.replace("e1", "e2")).unwrap();
+        assert_eq!(e.picked(other.clone(), now), Received::Dropped, "on screen");
+        assert_eq!(page.borrow().picked, None);
+        let late = now + PICK_TIMEOUT;
+        assert_eq!(e.picked(other, late), Received::Shown, "its page is lost");
+        e.take_picked();
+        e.pick_closed();
+        assert_eq!(e.picked(pick, late), Received::Shown);
     }
 
     fn passed(cookie: &str) -> Passed {
