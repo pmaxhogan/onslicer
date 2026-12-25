@@ -549,10 +549,10 @@ async fn act(app: AppHandle, view: LibraryView, due: Vec<String>) {
                 Ok(u) => {
                     let n = u.updated.updated;
                     if n > 0 {
+                        checks.look_at(path, name, &u.updated.warnings);
                         let s = if n == 1 { "" } else { "s" };
                         done.push(format!("{n} part{s} updated in {name}"));
                     }
-                    checks.look_at(path, name, &u.updated.warnings);
                     match not_done(&u.updated) {
                         None => continue,
                         Some(why) => why,

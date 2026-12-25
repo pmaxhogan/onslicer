@@ -526,7 +526,7 @@ pub async fn update(
 ) -> Result<Updated, String> {
     let _guard = WRITING.lock().await;
     let same = answers.project_state == project_state(project).await;
-    if !answers.readings.is_empty() && !same {
+    if answers.bound() && !same {
         return Ok(Updated::none(Outcome::Changed));
     }
     let left = |c: &&Change| answers.leave.contains(&c.link);
@@ -606,7 +606,7 @@ async fn update_again(
     answers: &Answers,
 ) -> Result<Updated, String> {
     let done = update_once(tool, project, changes, answers).await?;
-    if done.outcome != Outcome::Changed || !answers.readings.is_empty() {
+    if done.outcome != Outcome::Changed || answers.bound() {
         return Ok(done);
     }
     update_once(tool, project, changes, answers).await
@@ -675,10 +675,12 @@ async fn update_once(
             }
         }
         // For a part that is not in this call it would be an error.
-        for Chosen { link, n } in &answers.readings {
-            if swaps.iter().any(|swap| swap.link == *link) {
-                args.extend(["--reading".into(), format!("{link}={n}").into()]);
-            }
+        let here = |link: &str| swaps.iter().any(|swap| swap.link == link);
+        for Chosen { link, n } in answers.readings.iter().filter(|r| here(&r.link)) {
+            args.extend(["--reading".into(), format!("{link}={n}").into()]);
+        }
+        for link in answers.same_part.iter().filter(|link| here(link)) {
+            args.extend(["--same-part".into(), format!("{link}=yes").into()]);
         }
         let (code, answer) = tool.run(args).await?;
         Ok::<_, String>((outcome(code, &answer), skipped(&answer)))
@@ -1481,6 +1483,57 @@ pub mod tests {
         let done = update(&tool, &project, &both, &leave).await.unwrap();
         assert_eq!((done.updated, done.skipped), (0, 2));
         assert_eq!(tool.calls.lock().unwrap().len(), calls);
+    }
+
+    #[tokio::test]
+    async fn only_the_user_says_that_a_new_body_is_the_same_part() {
+        let dir = TempDir::new();
+        let tool = FakeTool::default();
+        let (project, first) = with_update(&dir.0, &tool).await;
+        let second = change(&linked(&project).links[1].id, &first.part);
+        let one = first.link.clone();
+        let both = [first, second];
+        let given = |flag: &str| {
+            let last = tool.calls.lock().unwrap().last().unwrap().clone();
+            let pairs = last.windows(2).filter(|a| a[0] == flag);
+            pairs.map(|a| a[1].clone()).collect::<Vec<_>>()
+        };
+        let body = json!({ "guid": "g", "part": "x.stl_2", "likely": true,
+            "size_before": [1, 2, 3], "size_after": [4, 5, 6] });
+        let question = json!({ "contract": 5, "decision": { "unsure": [{ "link": one,
+            "mesh_file": "x.stl", "reasons": ["cut-body-replaced"], "replaced": [body] }] } });
+        let left = json!({ "skipped": [{ "link": one }], "findings":
+            [{ "level": "warn", "code": "cut-skipped", "text": "left as it is" }] });
+
+        // Without the user it stays as it is, and that is said.
+        *tool.answers.lock().unwrap() = vec![(6, left)];
+        let careful = update(&tool, &project, &both, &Answers::careful()).await;
+        let careful = careful.unwrap();
+        assert_eq!((careful.updated, careful.skipped), (1, 1));
+        assert_eq!(careful.warnings, ["left as it is"]);
+        assert_eq!(given("--when-unsure"), ["skip"]);
+        assert!(given("--same-part").is_empty());
+
+        *tool.answers.lock().unwrap() = vec![(4, question)];
+        let asked = update(&tool, &project, &both, &Answers::default()).await;
+        let asked = asked.unwrap();
+        let Outcome::Unsure { parts } = &asked.outcome else {
+            panic!("{asked:?}");
+        };
+        assert_eq!(parts[0].replaced[0].part, "x.stl_2");
+        assert_eq!(parts[0].replaced[0].size_after, [4.0, 5.0, 6.0]);
+
+        let mut answers = Answers {
+            same_part: vec![one.clone()],
+            project_state: Some("other".into()),
+            ..Answers::default()
+        };
+        let done = update(&tool, &project, &both, &answers).await.unwrap();
+        assert_eq!(done.outcome, Outcome::Changed, "saved since the question");
+        answers.project_state = asked.project_state;
+        update(&tool, &project, &both, &answers).await.unwrap();
+        assert_eq!(given("--same-part"), [format!("{one}=yes")]);
+        assert!(given("--when-unsure").is_empty());
     }
 
     #[tokio::test]

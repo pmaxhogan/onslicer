@@ -299,6 +299,9 @@ export interface UnsurePart {
   readings: { n: number; text: string; likely: boolean; pieces: string[] }[];
   // Why there are none.
   stuck: string | null;
+  // Or whether these are the same parts after a large change. Also only for
+  // closed projects.
+  replaced?: { part: string; sizeBefore: number[]; sizeAfter: number[] }[];
   sizeBefore: number[];
   sizeAfter: number[];
   stayed: number | null;
@@ -386,6 +389,8 @@ export interface Answers {
   whenUnsure?: "apply" | "skip";
   // In the order of the questions; a part can be asked about twice.
   readings?: { link: string; n: number }[];
+  // Links of which all of `replaced` are the same parts.
+  samePart?: string[];
   // Links of parts that stay as they are.
   leave?: string[];
   projectState?: string | null;

@@ -86,8 +86,38 @@ describe("an old cut that can be read in several ways", () => {
         { link: "l_bar", n: 3 },
         { link: "l_bar", n: 1 },
       ],
+      samePart: [],
       leave: ["l_lid"],
     });
+  });
+});
+
+describe("a body of a split part that may be another one now", () => {
+  const body = (part: string) => ({ part, sizeBefore: [10, 15, 10], sizeAfter: [4, 4, 30] });
+  const lid = { ...unsure("lid"), replaced: [body("lid.stl_2")] };
+  const ask = (...parts: UnsurePart[]) => question({ kind: "unsure", parts });
+
+  it("is never proposed to be the same, and comes before updating anyway", () => {
+    const asked = ask(unsure("pin"), lid);
+    expect(asked?.parts).toHaveLength(1);
+    expect(asked?.parts[0].lines).toEqual(["lid.stl_2: 10 x 15 x 10 mm before, 4 x 4 x 30 mm now"]);
+    expect(asked?.choices.map((c) => c.answers)).toEqual([{}]);
+    const options = asked?.parts[0].options;
+    expect(options?.map((o) => o.first)).toEqual([false, true]);
+    expect(options?.map((o) => o.answers)).toEqual([{ samePart: ["l_lid"] }, { leave: ["l_lid"] }]);
+  });
+
+  it("is one answer for all bodies of a file", () => {
+    const two = ask({ ...lid, replaced: [body("lid.stl_2"), body("lid.stl_3")] });
+    expect(two?.parts[0].lines).toHaveLength(2);
+    expect(two?.parts[0].options?.[0].label).toContain("All");
+  });
+
+  it("is asked together with where an old cut was", () => {
+    const readings = [{ n: 1, text: "cut at x = 1", likely: false, pieces: [] }];
+    const both = ask({ ...lid, unclear: true, readings });
+    expect(both?.parts.map((p) => p.options?.length)).toEqual([2, 2]);
+    expect(both?.text).toMatch(/Where was it cut.*\n\n.*same part/s);
   });
 });
 
@@ -227,6 +257,8 @@ describe("appliedText", () => {
       return appliedText([r], names, "updated").text;
     };
     expect(refused("split-equal-bodies")).toMatch(/^lid: .*add the part again here/);
+    expect(refused("cut-body-replaced")).toMatch(/^lid: .*update again/);
+    expect(refused("cut-reading-undecided")).toMatch(/^lid: .*close the project/);
     expect(refused("split-not-recorded")).toBe("lid: Import the new file.");
   });
   it("gives the reason of the app, or at least the kind of failure", () => {

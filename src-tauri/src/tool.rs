@@ -89,6 +89,8 @@ pub struct Abilities {
     pub group: bool,
     /// Take an answer to how an old cut is to be read.
     pub reading: bool,
+    /// Take an answer to whether a new body is the same part as an old one.
+    pub same_part: bool,
 }
 
 const TOO_OLD: &str = "This build's project tool is older than the app expects";
@@ -98,12 +100,13 @@ impl Abilities {
         let contract = version["contract"]
             .as_u64()
             .ok_or("the project tool is too old for this version")?;
+        let features = version["features"].as_array();
+        let has = |name: &str| features.is_some_and(|all| all.contains(&name.into()));
         Ok(Self {
             add: contract >= 2,
             group: contract >= 2,
-            reading: version["features"]
-                .as_array()
-                .is_some_and(|all| all.contains(&"reading".into())),
+            reading: has("reading"),
+            same_part: has("same-part"),
         })
     }
 
@@ -115,6 +118,10 @@ impl Abilities {
             (
                 self.reading,
                 "update a part whose old cut can be read in several ways",
+            ),
+            (
+                self.same_part,
+                "update a split part of which one body changed a lot",
             ),
         ];
         let not: Vec<_> = all.iter().filter(|(can, _)| !can).map(|a| a.1).collect();
@@ -149,7 +156,8 @@ pub enum Outcome {
     },
     /// Cut parts that changed so much that nobody can say whether the cuts are
     /// still in the right place, asked again with `--when-unsure apply|skip`,
-    /// or whose old cut can be read in several ways (`Unsure::unclear`).
+    /// or whose old cut can be read in several ways (`Unsure::unclear`), or
+    /// that may be another part now (`Unsure::replaced`).
     Unsure {
         parts: Vec<Unsure>,
     },
@@ -184,11 +192,24 @@ pub struct Unsure {
     pub readings: Vec<Reading>,
     /// Why there is no answer.
     pub stuck: Option<String>,
+    /// It has to be said whether they are the same parts, with `--same-part`.
+    /// Before that `--when-unsure` must not be given: it would take the likely
+    /// ones.
+    pub replaced: Vec<Replaced>,
     /// In mm, along x, y and z.
     pub size_before: Vec<f64>,
     pub size_after: Vec<f64>,
     /// The share of the old surface that is still there, 0 to 1.
     pub stayed: Option<f64>,
+}
+
+/// A body of a split part that is gone, and the new one in its place.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Replaced {
+    pub part: String,
+    pub size_before: Vec<f64>,
+    pub size_after: Vec<f64>,
 }
 
 /// One way to read an old cut that nobody recorded.
@@ -217,10 +238,11 @@ pub struct Answers {
     pub when_unsure: Option<String>,
     /// In the order of the questions.
     pub readings: Vec<Chosen>,
+    /// The links of which all of `Unsure::replaced` are the same parts.
+    pub same_part: Vec<String>,
     /// The links of parts that stay as they are.
     pub leave: Vec<String>,
-    /// `Updated::project_state` of the question: `readings` are numbers in a
-    /// list, which can be another one after the project was saved.
+    /// `Updated::project_state` of the question, see `bound`.
     pub project_state: Option<String>,
 }
 
@@ -231,6 +253,12 @@ impl Answers {
             when_unsure: Some("skip".into()),
             ..Self::default()
         }
+    }
+
+    /// Some answers are about what was listed in the question, which can be
+    /// something else after the project was saved.
+    pub fn bound(&self) -> bool {
+        !self.readings.is_empty() || !self.same_part.is_empty()
     }
 }
 
@@ -323,6 +351,14 @@ fn unsure(u: &Value, current: bool) -> Unsure {
             })
         })
         .collect();
+    let replaced = list(&u["replaced"])
+        .iter()
+        .map(|r| Replaced {
+            part: text(&r["part"]),
+            size_before: sizes(&r["size_before"]),
+            size_after: sizes(&r["size_after"]),
+        })
+        .collect();
     let stuck = (unclear && readings.is_empty()).then(|| match current {
         true => {
             "It cannot be told how the part was turned, so its cut cannot be made again.".into()
@@ -335,6 +371,7 @@ fn unsure(u: &Value, current: bool) -> Unsure {
         unclear,
         readings,
         stuck,
+        replaced,
         size_before: sizes(&u["size_before"]),
         size_after: sizes(&u["size_after"]),
         stayed: u["stayed"].as_f64(),
@@ -375,7 +412,11 @@ pub fn outcome(code: i32, json: &Value) -> Outcome {
                 all.map(|u| unsure(u, current)).collect()
             };
             // Every part we name has a link, and the answer goes by it.
-            if parts.is_empty() || parts.iter().any(|p| p.unclear && p.link.is_empty()) {
+            if parts.is_empty()
+                || parts
+                    .iter()
+                    .any(|p| (p.unclear || !p.replaced.is_empty()) && p.link.is_empty())
+            {
                 let error = "the project tool asks something this version does not know".into();
                 return Outcome::Failed { error };
             }
@@ -477,7 +518,7 @@ mod tests {
             said.contains("old cut") && !said.contains("add parts"),
             "{said}"
         );
-        let new = of(json!({ "contract": 4, "features": ["add", "reading", "x"] }));
+        let new = of(json!({ "contract": 5, "features": ["reading", "same-part", "x"] }));
         assert_eq!(new.unwrap().lacks(), None);
     }
 
@@ -494,7 +535,7 @@ mod tests {
         };
         let old = says(r#"{"contract": 2}"#).await.unwrap();
         assert!(old.contains("older than the app expects"), "{old}");
-        let new = says(r#"{"contract": 3, "features": ["reading"]}"#).await;
+        let new = says(r#"{"contract": 5, "features": ["reading", "same-part"]}"#).await;
         assert_eq!(new, None);
         assert!(says("").await.is_some());
         assert_eq!(problem(Err("missing".into())).await, Some("missing".into()));

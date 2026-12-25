@@ -53,11 +53,31 @@ function readingOptions(part: UnsurePart): Option[] {
   ];
 }
 
+// Never proposes that it is the same: only the user can know.
+function sameOptions({ link, replaced }: UnsurePart): Option[] {
+  const many = (replaced?.length ?? 0) > 1;
+  return [
+    {
+      label: many
+        ? "All are the same parts: take the new shapes"
+        : "The same part: take its new shape",
+      answers: { samePart: [link] },
+      first: false,
+    },
+    {
+      label: "Not the same: leave all parts from this file as they are",
+      answers: { leave: [link] },
+      first: true,
+    },
+  ];
+}
+
 export function addAnswers(all: Answers, more: Answers): Answers {
   return {
     ...all,
     ...more,
     readings: [...(all.readings ?? []), ...(more.readings ?? [])],
+    samePart: [...(all.samePart ?? []), ...(more.samePart ?? [])],
     leave: [...(all.leave ?? []), ...(more.leave ?? [])],
   };
 }
@@ -79,17 +99,32 @@ export function question(outcome: Outcome): Question | null {
     };
   }
   // Before anything else about cuts: "Update anyway" would take the likely one.
-  const unclear = outcome.kind === "unsure" ? outcome.parts.filter((p) => p.unclear) : [];
-  if (unclear.length) {
+  const parts = outcome.kind === "unsure" ? outcome.parts : [];
+  const unclear = parts.filter((p) => p.unclear);
+  const replaced = parts.filter((p) => p.replaced?.length);
+  if (unclear.length || replaced.length) {
+    const where =
+      "This was cut in the slicer without a record of the cut, and the pieces fit more than " +
+      "one. Where was it cut? Positions are those in the Onshape part.";
+    const same =
+      "One body of a split part is gone in Onshape, and another one is new. Is it the same part " +
+      "after a large change? If not, delete the old one in the slicer and update again.";
     return {
-      text:
-        "This was cut in the slicer without a record of the cut, and the pieces fit more than " +
-        "one. Where was it cut? Positions are those in the Onshape part.",
-      parts: unclear.map((p) => ({
-        name: partName(p.meshFile),
-        lines: p.stuck ? [p.stuck] : [],
-        options: readingOptions(p),
-      })),
+      text: [...(unclear.length ? [where] : []), ...(replaced.length ? [same] : [])].join("\n\n"),
+      parts: [
+        ...unclear.map((p) => ({
+          name: partName(p.meshFile),
+          lines: p.stuck ? [p.stuck] : [],
+          options: readingOptions(p),
+        })),
+        ...replaced.map((p) => ({
+          name: partName(p.meshFile),
+          lines: (p.replaced ?? []).map(
+            (r) => `${r.part}: ${size(r.sizeBefore)} before, ${size(r.sizeAfter)} now`,
+          ),
+          options: sameOptions(p),
+        })),
+      ],
       choices: [{ label: "Continue", answers: {} }],
     };
   }
@@ -153,13 +188,20 @@ const NOT_TAKEN: Partial<Record<ApplyResult["status"], string>> = {
 };
 
 // The host advises to import the new file, but that has no link to Onshape.
-const EQUAL_BODIES =
-  "it is one of several equal bodies of its mesh, and nothing says which one. " +
-  "Delete it, save, and add the part again here.";
+// By code, where the text of the host sends the user to what cannot work here.
+const ADVICE: Record<string, string> = {
+  "split-equal-bodies":
+    "it is one of several equal bodies of its mesh, and nothing says which one. " +
+    "Delete it, save, and add the part again here.",
+  "cut-body-replaced":
+    "it changed so much that it may be another part now. " +
+    "Delete it in the slicer and update again.",
+  "cut-reading-undecided":
+    "it is not clear where it was cut. Save and close the project, then update it here.",
+};
 
 function notTaken(r: ApplyResult): string {
-  if (r.code === "split-equal-bodies") return EQUAL_BODIES;
-  return r.error || (NOT_TAKEN[r.status] ?? r.status);
+  return ADVICE[r.code ?? ""] ?? (r.error || (NOT_TAKEN[r.status] ?? r.status));
 }
 
 // What the host says about links it changed.
