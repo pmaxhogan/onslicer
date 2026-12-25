@@ -80,8 +80,14 @@ export function refreshSummary(changed: number | undefined, newCalls: number): s
 }
 
 // Identifies one Save button's target; matches model.rs export_key.
-export function exportKey(docId: string, elementId: string, partId: string | null): string {
-  return `${docId}/${elementId}/${partId ?? ""}`;
+export function exportKey(
+  docId: string,
+  elementId: string,
+  partId: string | null,
+  configuration = "",
+): string {
+  const key = `${docId}/${elementId}/${partId ?? ""}`;
+  return configuration ? `${key}?${configuration}` : key;
 }
 
 // The last segment of a Windows or POSIX path.

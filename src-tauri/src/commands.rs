@@ -5,6 +5,7 @@ use std::path::Path;
 use tauri::ipc::Response;
 use tauri::{AppHandle, State};
 
+use crate::configs;
 use crate::data;
 use crate::model::*;
 use crate::onshape::Onshape;
@@ -42,6 +43,45 @@ pub async fn get_parts(
     refresh: bool,
 ) -> Result<PartsResult, String> {
     data::get_parts(&app, &doc, &element_id, refresh).await
+}
+
+/// The cached configuration inputs of a tab, null when they were not fetched
+/// for its current microversion. No API call.
+#[tauri::command]
+pub async fn peek_inputs(
+    app: AppHandle,
+    doc: Doc,
+    el: Element,
+) -> Result<Option<configs::Inputs>, String> {
+    configs::peek(&app, &doc, &el).await
+}
+
+/// The configuration inputs of a tab (1 call, then cached).
+#[tauri::command]
+pub async fn get_inputs(app: AppHandle, doc: Doc, el: Element) -> Result<configs::Inputs, String> {
+    configs::inputs(&app, &doc, &el).await
+}
+
+/// The configuration that `picks` stand for.
+#[tauri::command]
+pub async fn encode_configuration(
+    app: AppHandle,
+    doc: Doc,
+    el: Element,
+    picks: configs::Picks,
+) -> Result<configs::Configuration, String> {
+    configs::configuration(&app, &doc, &el, &picks).await
+}
+
+/// The parts or instances of a tab in one configuration.
+#[tauri::command]
+pub async fn get_configured_parts(
+    app: AppHandle,
+    doc: Doc,
+    el: Element,
+    configuration: String,
+) -> Result<PartsResult, String> {
+    data::get_configured_parts(&app, &doc, &el, &configuration, false).await
 }
 
 /// The part instances of an assembly, shaped like a part list.

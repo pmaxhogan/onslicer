@@ -9,9 +9,12 @@
 //!   cache/thumbs/parts/<docId>-<elementId>-<partId>-<stamp>.png  part thumbnails
 //!   cache/exported.json                   tab microversion at each last export
 //!   cache/exported.json.bak               copy of it, read when it is damaged
+//!   cache/configured/<docId>-<elementId>-<hash>.json  part list of a tab in
+//!                                         one chosen configuration
+//!   cache/configured.json                 label of each configured export
 //!   exports/...                           exported models, see export_rel
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
@@ -24,6 +27,7 @@ use serde_json::json;
 use tauri::async_runtime::Mutex as AsyncMutex;
 use tauri::{AppHandle, Manager};
 
+use crate::configs::Configuration;
 use crate::files;
 use crate::model::*;
 use crate::onshape::{api_url, error_chain, Onshape, ANY, JSON_ACCEPT};
@@ -52,7 +56,7 @@ pub async fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_slice(&bytes).ok()
 }
 
-async fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+pub async fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
     files::write(path, bytes).await
 }
@@ -136,7 +140,7 @@ async fn body_json<T: DeserializeOwned>(what: &str, res: Response) -> Result<T, 
     serde_json::from_slice(&bytes).map_err(|e| format!("{what}: unexpected response: {e}"))
 }
 
-fn workspace(doc: &Doc) -> Result<&str, String> {
+pub fn workspace(doc: &Doc) -> Result<&str, String> {
     let ws = doc
         .workspace_id
         .as_deref()
@@ -484,21 +488,30 @@ pub async fn get_parts(
             });
         }
     }
+    let data = fetch_parts(app, doc, element_id, None).await?;
+    write_json(&path, &data).await?;
+    Ok(PartsResult {
+        data,
+        from_cache: false,
+    })
+}
+
+/// The part list of a part studio, in `configuration` if given.
+async fn fetch_parts(
+    app: &AppHandle,
+    doc: &Doc,
+    element_id: &str,
+    configuration: Option<&str>,
+) -> Result<PartsCache, String> {
     let ws = workspace(doc)?;
-    let res = fetch(
-        app,
-        &format!(
-            "/api/v6/parts/d/{}/w/{ws}/e/{element_id}?withThumbnails=true",
-            doc.id
-        ),
-        JSON_ACCEPT,
-    )
-    .await?;
-    if !res.status().is_success() {
-        return Err(http_error("parts", res).await);
-    }
-    let raw: Vec<RawPart> = body_json("parts", res).await?;
-    let data = PartsCache {
+    let mut url = api_url(&format!(
+        "/api/v6/parts/d/{}/w/{ws}/e/{element_id}?withThumbnails=true",
+        doc.id
+    ))?;
+    add_configuration(&mut url, configuration);
+    let res = onshape(app).get(app, url, JSON_ACCEPT).await?;
+    let raw: Vec<RawPart> = json_answer("parts", res).await?;
+    Ok(PartsCache {
         fetched_at: now_iso(),
         with_thumbs: true,
         items: raw
@@ -512,8 +525,83 @@ pub async fn get_parts(
                 thumb_href: pick_thumb(p.thumbnail_info),
             })
             .collect(),
+    })
+}
+
+/// The encoded string goes in as it is; the URL's own escaping is added here.
+fn add_configuration(url: &mut Url, configuration: Option<&str>) {
+    if let Some(c) = configuration.filter(|c| !c.is_empty()) {
+        url.query_pairs_mut().append_pair("configuration", c);
+    }
+}
+
+/// cache/configured/<docId>-<elementId>-<hash>.json
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConfiguredParts {
+    microversion: String,
+    configuration: String,
+    parts: PartsCache,
+}
+
+fn configured_path(
+    app: &AppHandle,
+    doc_id: &str,
+    element_id: &str,
+    configuration: &str,
+) -> Result<PathBuf, String> {
+    check_id("document", doc_id)?;
+    check_id("element", element_id)?;
+    let hash = text_hash(configuration);
+    data_path(
+        app,
+        &format!("cache/configured/{doc_id}-{element_id}-{hash:016x}.json"),
+    )
+}
+
+/// The parts of a part studio, or the instances of an assembly, in one
+/// configuration (part ids differ between configurations). 1 call per
+/// configuration and tab microversion.
+pub async fn get_configured_parts(
+    app: &AppHandle,
+    doc: &Doc,
+    el: &Element,
+    configuration: &str,
+    refresh: bool,
+) -> Result<PartsResult, String> {
+    let assembly = el.element_type == "ASSEMBLY";
+    if configuration.is_empty() {
+        return if assembly {
+            get_asm_items(app, doc, &el.id, refresh).await
+        } else {
+            get_parts(app, doc, &el.id, refresh).await
+        };
+    }
+    let path = configured_path(app, &doc.id, &el.id, configuration)?;
+    if !refresh {
+        let cached = read_json::<ConfiguredParts>(&path).await.filter(|c| {
+            c.configuration == configuration && Some(&c.microversion) == el.microversion_id.as_ref()
+        });
+        if let Some(c) = cached {
+            return Ok(PartsResult {
+                data: c.parts,
+                from_cache: true,
+            });
+        }
+    }
+    let data = if assembly {
+        fetch_asm_items(app, doc, &el.id, Some(configuration)).await?
+    } else {
+        fetch_parts(app, doc, &el.id, Some(configuration)).await?
     };
-    write_json(&path, &data).await?;
+    if let Some(microversion) = el.microversion_id.clone() {
+        let cache = ConfiguredParts {
+            microversion,
+            configuration: configuration.into(),
+            parts: data.clone(),
+        };
+        write_json(&path, &cache).await?;
+    }
     Ok(PartsResult {
         data,
         from_cache: false,
@@ -618,7 +706,13 @@ async fn cached_microversions(
 
 /// `save` against the cached element list, whatever its age.
 async fn save_as_listed(app: &AppHandle, target: &ExportTarget) -> Result<SaveResult, String> {
-    let ExportTarget { doc, el, part } = target;
+    let ExportTarget {
+        doc,
+        el,
+        part,
+        configuration,
+    } = target;
+    let chosen = target.configuration_value();
     check_id("document", &doc.id)?;
     check_id("element", &el.id)?;
     let ws = workspace(doc)?;
@@ -636,6 +730,7 @@ async fn save_as_listed(app: &AppHandle, target: &ExportTarget) -> Result<SaveRe
             if let Some(p) = part {
                 url.query_pairs_mut().append_pair("partIds", &p.part_id);
             }
+            add_configuration(&mut url, chosen);
             (get_stl(app, url).await?, ".stl")
         }
         "BLOB" => {
@@ -665,12 +760,12 @@ async fn save_as_listed(app: &AppHandle, target: &ExportTarget) -> Result<SaveRe
                 (export_instance(app, src).await?, ".stl")
             }
             None => {
-                let def = assembly_def(app, doc, ws, &el.id).await?;
+                let def = assembly_def(app, doc, ws, &el.id, chosen).await?;
                 if def.root_assembly.instances.is_empty() {
                     return Err("this assembly is empty".into());
                 }
                 deps = def.same_doc_deps(&doc.id, &el.id);
-                (export_assembly(app, doc, ws, el).await?, ".stl")
+                (export_assembly(app, doc, ws, el, chosen).await?, ".stl")
             }
         },
         other => return Err(format!("unsupported element type {other}")),
@@ -680,11 +775,24 @@ async fn save_as_listed(app: &AppHandle, target: &ExportTarget) -> Result<SaveRe
         Some(s) => item_file_stem(&p.name, &s.designator),
         None => p.name.clone(),
     });
-    let (_, rel) = export_rel(&doc.name, &el.name, part_name.as_deref(), ext);
+    // The configuration goes into the name of the file, not of its folder.
+    let stem = |name: &str| configured_stem(name, configuration.as_ref());
+    let (_, rel) = match &part_name {
+        Some(p) => export_rel(&doc.name, &el.name, Some(&stem(p)), ext),
+        None => export_rel(&doc.name, &stem(&el.name), None, ext),
+    };
     let path = data_path(app, &rel)?;
     let size = bytes.len();
     files::write(&path, bytes).await?;
-    let key = export_key(&doc.id, &el.id, part.as_ref().map(|p| p.part_id.as_str()));
+    let key = export_key(
+        &doc.id,
+        &el.id,
+        part.as_ref().map(|p| p.part_id.as_str()),
+        chosen,
+    );
+    if let (Some(c), Some(_)) = (configuration, chosen) {
+        remember_label(app, &key, &c.label).await?;
+    }
     let record = ExportRecord {
         doc_id: doc.id.clone(),
         element_id: el.id.clone(),
@@ -700,6 +808,41 @@ async fn save_as_listed(app: &AppHandle, target: &ExportTarget) -> Result<SaveRe
         file: path.to_string_lossy().into_owned(),
         bytes: size,
     })
+}
+
+static LABELS_LOCK: LazyLock<AsyncMutex<()>> = LazyLock::new(|| AsyncMutex::new(()));
+
+/// cache/configured.json: the label of each export of a chosen configuration,
+/// so that saving it again finds the same file name.
+async fn labels(app: &AppHandle) -> Result<BTreeMap<String, String>, String> {
+    let path = data_path(app, "cache/configured.json")?;
+    Ok(read_json(&path).await.unwrap_or_default())
+}
+
+async fn remember_label(app: &AppHandle, key: &str, label: &str) -> Result<(), String> {
+    let _guard = LABELS_LOCK.lock().await;
+    let mut all = labels(app).await?;
+    if all.get(key).map(String::as_str) == Some(label) {
+        return Ok(());
+    }
+    all.insert(key.into(), label.into());
+    write_json(&data_path(app, "cache/configured.json")?, &all).await
+}
+
+/// The configuration a tracked export was saved in. A lost label is made up
+/// from the encoded string, which always gives the same one.
+async fn key_target_configuration(
+    app: &AppHandle,
+    key: &str,
+) -> Result<Option<Configuration>, String> {
+    let Some(value) = key_configuration(key) else {
+        return Ok(None);
+    };
+    let label = labels(app).await?.remove(key);
+    Ok(Some(Configuration {
+        value: value.into(),
+        label: label.unwrap_or_else(|| config_label(value, &[value, ""])),
+    }))
 }
 
 /// The body of an STL export request.
@@ -740,17 +883,15 @@ async fn assembly_def(
     doc: &Doc,
     ws: &str,
     element_id: &str,
+    configuration: Option<&str>,
 ) -> Result<AssemblyDef, String> {
     check_id("element", element_id)?;
-    fetch_json(
-        app,
-        &format!(
-            "/api/v6/assemblies/d/{}/w/{ws}/e/{element_id}?includeNonSolids=true",
-            doc.id
-        ),
-        "assembly",
-    )
-    .await
+    let mut url = api_url(&format!(
+        "/api/v6/assemblies/d/{}/w/{ws}/e/{element_id}?includeNonSolids=true",
+        doc.id
+    ))?;
+    add_configuration(&mut url, configuration);
+    json_answer("assembly", onshape(app).get(app, url, JSON_ACCEPT).await?).await
 }
 
 /// The part instances of an assembly (see `assembly_items`), cached like a
@@ -773,8 +914,23 @@ pub async fn get_asm_items(
             });
         }
     }
+    let data = fetch_asm_items(app, doc, element_id, None).await?;
+    write_json(&path, &data).await?;
+    Ok(PartsResult {
+        data,
+        from_cache: false,
+    })
+}
+
+/// The instances of an assembly, in `configuration` if given.
+async fn fetch_asm_items(
+    app: &AppHandle,
+    doc: &Doc,
+    element_id: &str,
+    configuration: Option<&str>,
+) -> Result<PartsCache, String> {
     let ws = workspace(doc)?;
-    let def = assembly_def(app, doc, ws, element_id).await?;
+    let def = assembly_def(app, doc, ws, element_id, configuration).await?;
     let mut items = assembly_items(&def, &doc.id, ws);
     // Thumbnails: the source part's, from its part studio's part list.
     let studios: BTreeSet<String> = items
@@ -798,30 +954,27 @@ pub async fn get_asm_items(
             item.thumb_href = thumbs.get(&key).cloned().flatten();
         }
     }
-    let data = PartsCache {
+    Ok(PartsCache {
         fetched_at: now_iso(),
         with_thumbs: true,
         items,
-    };
-    write_json(&path, &data).await?;
-    Ok(PartsResult {
-        data,
-        from_cache: false,
     })
 }
 
-async fn fetch_json<T: DeserializeOwned>(
+pub async fn fetch_json<T: DeserializeOwned>(
     app: &AppHandle,
     path: &str,
     what: &str,
 ) -> Result<T, String> {
-    let res = fetch(app, path, JSON_ACCEPT).await?;
+    json_answer(what, fetch(app, path, JSON_ACCEPT).await?).await
+}
+
+/// The JSON body of a response, or its error.
+pub async fn json_answer<T: DeserializeOwned>(what: &str, res: Response) -> Result<T, String> {
     if !res.status().is_success() {
         return Err(http_error(what, res).await);
     }
-    res.json()
-        .await
-        .map_err(|e| format!("bad {what} response: {}", error_chain(&e)))
+    body_json(what, res).await
 }
 
 /// How long an assembly export may take before it is given up on.
@@ -836,18 +989,22 @@ async fn export_assembly(
     doc: &Doc,
     ws: &str,
     el: &Element,
+    configuration: Option<&str>,
 ) -> Result<Vec<u8>, String> {
     let url = api_url(&format!(
         "/api/v6/assemblies/d/{}/w/{ws}/e/{}/translations",
         doc.id, el.id
     ))?;
-    let body = json!({
+    let mut body = json!({
         "formatName": "STL",
         "storeInDocument": false,
         "grouping": true,
         "stlMode": "BINARY",
         "destinationName": el.name,
     });
+    if let Some(c) = configuration {
+        body["configuration"] = c.into();
+    }
     let res = onshape(app).post_json(app, url, &body).await?;
     if !res.status().is_success() {
         return Err(http_error("assembly export", res).await);
@@ -1012,7 +1169,12 @@ pub async fn list_tracked(app: &AppHandle) -> Result<Vec<Tracked>, String> {
     let mut out = Vec::with_capacity(records.items.len());
     for (key, rec) in &records.items {
         let tabs = raw_elements(app, &rec.doc_id).await?;
-        let parts = peek_parts(app, &rec.doc_id, &rec.element_id).await?;
+        // Part ids differ between configurations, so the plain list says
+        // nothing about a configured export.
+        let parts = match key_configuration(key) {
+            None => peek_parts(app, &rec.doc_id, &rec.element_id).await?,
+            Some(_) => None,
+        };
         out.push(tracked(
             key,
             rec,
@@ -1075,11 +1237,8 @@ async fn resave_record(
             let _guard = PART_LIST_LOCK.lock().await;
             let mut found = None;
             for refresh in [false, true] {
-                let list = if el.element_type == "ASSEMBLY" {
-                    get_asm_items(app, &doc, &el.id, refresh).await?
-                } else {
-                    get_parts(app, &doc, &el.id, refresh).await?
-                };
+                let chosen = key_configuration(key).unwrap_or("");
+                let list = get_configured_parts(app, &doc, &el, chosen, refresh).await?;
                 found = list.data.items.into_iter().find(|p| p.part_id == id);
                 if found.is_some() || !list.from_cache {
                     break;
@@ -1091,7 +1250,14 @@ async fn resave_record(
             })?)
         }
     };
-    Ok(save_as_listed(app, &ExportTarget { doc, el, part }).await?)
+    let configuration = key_target_configuration(app, key).await?;
+    let target = ExportTarget {
+        doc,
+        el,
+        part,
+        configuration,
+    };
+    Ok(save_as_listed(app, &target).await?)
 }
 
 /// Which exported targets changed in Onshape since their last save. Nothing

@@ -213,6 +213,8 @@ describe("exportKey", () => {
   it("matches the Rust export_key format", () => {
     expect(exportKey("d", "e", null)).toBe("d/e/");
     expect(exportKey("d", "e", "JHD")).toBe("d/e/JHD");
+    expect(exportKey("d", "e", "JHD", "")).toBe("d/e/JHD");
+    expect(exportKey("d", "e", "JHD", "a=1")).toBe("d/e/JHD?a=1");
   });
 });
 

@@ -1,5 +1,6 @@
 mod auth;
 mod commands;
+mod configs;
 mod data;
 mod files;
 mod model;
@@ -29,6 +30,10 @@ pub fn run() {
             commands::peek_parts,
             commands::get_parts,
             commands::get_asm_items,
+            commands::peek_inputs,
+            commands::get_inputs,
+            commands::encode_configuration,
+            commands::get_configured_parts,
             commands::get_thumb,
             commands::get_item_thumb,
             commands::save_export,

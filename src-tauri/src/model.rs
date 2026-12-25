@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
+use crate::configs::Configuration;
 use crate::quota::KeyUsage;
 
 /// How hard a fetch should try to bypass the disk cache.
@@ -228,6 +229,20 @@ pub struct ExportTarget {
     pub el: Element,
     #[serde(default)]
     pub part: Option<Part>,
+    /// Null when nobody chose one: Onshape then uses the configuration
+    /// selected in the browser.
+    #[serde(default)]
+    pub configuration: Option<Configuration>,
+}
+
+impl ExportTarget {
+    /// The encoded configuration to send, if any.
+    pub fn configuration_value(&self) -> Option<&str> {
+        self.configuration
+            .as_ref()
+            .map(|c| c.value.as_str())
+            .filter(|v| !v.is_empty())
+    }
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -434,11 +449,15 @@ pub fn part_file_id(part_id: &str) -> String {
     if check_id("part", part_id).is_ok() {
         return part_id.to_owned();
     }
-    // FNV-1a: stable across runs and builds, unlike std's DefaultHasher.
-    let hash = part_id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+    format!("x{:016x}", text_hash(part_id))
+}
+
+/// FNV-1a, for file names: stable across runs and builds, unlike std's
+/// DefaultHasher.
+pub fn text_hash(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    });
-    format!("x{hash:016x}")
+    })
 }
 
 /// Stable export path per (doc, element, part), relative to the app data dir
@@ -473,16 +492,42 @@ fn ends_with_ci(s: &str, suffix: &str) -> bool {
         && s[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
 }
 
-/// `<docId>/<elementId>/<partId or empty>`; src/ui.ts `exportKey` builds the
-/// same string for the Save buttons.
-pub fn export_key(doc_id: &str, element_id: &str, part_id: Option<&str>) -> String {
-    format!("{doc_id}/{element_id}/{}", part_id.unwrap_or(""))
+/// `<docId>/<elementId>/<partId or empty>`, then `?<configuration>` when one
+/// was chosen; src/ui.ts `exportKey` builds the same string for the Save
+/// buttons.
+pub fn export_key(
+    doc_id: &str,
+    element_id: &str,
+    part_id: Option<&str>,
+    configuration: Option<&str>,
+) -> String {
+    let key = format!("{doc_id}/{element_id}/{}", part_id.unwrap_or(""));
+    match configuration {
+        Some(c) if !c.is_empty() => format!("{key}?{c}"),
+        _ => key,
+    }
+}
+
+/// The encoded configuration in an `export_key`.
+pub fn key_configuration(key: &str) -> Option<&str> {
+    key.split_once('?').map(|(_, c)| c)
 }
 
 /// The part (or assembly instance) id in an `export_key`, None for a whole tab.
 pub fn key_part<'a>(key: &'a str, rec: &ExportRecord) -> Option<&'a str> {
-    key.strip_prefix(&format!("{}/{}/", rec.doc_id, rec.element_id))
+    key.split('?')
+        .next()?
+        .strip_prefix(&format!("{}/{}/", rec.doc_id, rec.element_id))
         .filter(|p| !p.is_empty())
+}
+
+/// The file name (before `sanitize`) of an export in a chosen configuration.
+pub fn configured_stem(stem: &str, configuration: Option<&Configuration>) -> String {
+    match configuration.filter(|c| !c.value.is_empty()) {
+        Some(c) if c.label.is_empty() => format!("{stem} - default"),
+        Some(c) => format!("{stem} - {}", c.label),
+        None => stem.to_string(),
+    }
 }
 
 /// How to list the export `key`. `docs`, `tabs` and `parts` are the cached
@@ -1445,8 +1490,33 @@ mod tests {
 
     #[test]
     fn export_key_leaves_the_part_empty_for_a_whole_tab() {
-        assert_eq!(export_key("d", "e", None), "d/e/");
-        assert_eq!(export_key("d", "e", Some("JHD")), "d/e/JHD");
+        assert_eq!(export_key("d", "e", None, None), "d/e/");
+        assert_eq!(export_key("d", "e", Some("JHD"), None), "d/e/JHD");
+    }
+
+    #[test]
+    fn a_chosen_configuration_is_part_of_the_export_key() {
+        let key = export_key("d", "e", Some("JHD"), Some("a=1;b=0.1+meter"));
+        assert_eq!(key, "d/e/JHD?a=1;b=0.1+meter");
+        let rec = record("e", None);
+        assert_eq!(key_part(&key, &rec), Some("JHD"));
+        assert_eq!(key_configuration(&key), Some("a=1;b=0.1+meter"));
+        let whole = export_key("d", "e", None, Some("a=1"));
+        assert_eq!(key_part(&whole, &rec), None);
+        assert_eq!(export_key("d", "e", None, Some("")), "d/e/");
+        assert_eq!(key_configuration("d/e/JHD"), None);
+    }
+
+    #[test]
+    fn a_configured_export_gets_its_own_file_name() {
+        let c = |value: &str, label: &str| Configuration {
+            value: value.into(),
+            label: label.into(),
+        };
+        assert_eq!(configured_stem("cap", None), "cap");
+        assert_eq!(configured_stem("cap", Some(&c("", ""))), "cap");
+        assert_eq!(configured_stem("cap", Some(&c("a=1", ""))), "cap - default");
+        assert_eq!(configured_stem("cap", Some(&c("a=2", "a 2"))), "cap - a 2");
     }
 
     #[test]

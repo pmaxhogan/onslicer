@@ -5,6 +5,8 @@ import type {
   AuthInput,
   AuthSettings,
   CallStats,
+  ConfigInputs,
+  Configuration,
   Doc,
   DocsResult,
   Element,
@@ -14,6 +16,7 @@ import type {
   Part,
   PartsCache,
   PartsResult,
+  Picks,
   Refresh,
   SaveResult,
   SlicerState,
@@ -35,6 +38,19 @@ export const getParts = (doc: Doc, elementId: string, refresh = false) =>
 // The part instances of an assembly, shaped like a part list (cached the same way).
 export const getAsmItems = (doc: Doc, elementId: string, refresh = false) =>
   invoke<PartsResult>("get_asm_items", { doc, elementId, refresh });
+
+// The tab's configuration inputs if cached, else null; never hits the API.
+export const peekInputs = (doc: Doc, el: Element) =>
+  invoke<ConfigInputs | null>("peek_inputs", { doc, el });
+
+export const getInputs = (doc: Doc, el: Element) => invoke<ConfigInputs>("get_inputs", { doc, el });
+
+export const encodeConfiguration = (doc: Doc, el: Element, picks: Picks) =>
+  invoke<Configuration>("encode_configuration", { doc, el, picks });
+
+// Parts of a part studio, or instances of an assembly, in one configuration.
+export const getConfiguredParts = (doc: Doc, el: Element, configuration: string) =>
+  invoke<PartsResult>("get_configured_parts", { doc, el, configuration });
 
 export const saveExport = (target: ExportTarget) => invoke<SaveResult>("save_export", { target });
 

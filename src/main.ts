@@ -3,16 +3,20 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check } from "@tauri-apps/plugin-updater";
 import * as api from "./api";
+import { configFormHtml, picksFrom } from "./config";
 import { FocusPoller } from "./poll";
 import { KeyedPool } from "./pool";
 import type {
   AuthMode,
   AuthSettings,
   CheckPace,
+  ConfigInputs,
+  Configuration,
   Doc,
   DocsResult,
   Element,
   Part,
+  Picks,
   Refresh,
   SaveResult,
   SlicerState,
@@ -401,6 +405,20 @@ interface Entry {
   autoExpanded: boolean;
   // The tab folders this tab is in, outermost first.
   folders: Folder[];
+  // The whole tab's Save and Print buttons, redrawn when `config` changes.
+  tabActions: HTMLElement | null;
+  config: EntryConfig | null;
+}
+
+// The configuration side of a tab card. `chosen` stays null until the user
+// opens the form: listing a tab's inputs costs a call.
+interface EntryConfig {
+  btn: HTMLButtonElement;
+  box: HTMLElement;
+  open: boolean;
+  inputs: ConfigInputs | null;
+  picks: Picks;
+  chosen: Configuration | null;
 }
 
 // A tab folder in the dialog, collapsible like in Onshape's tab manager.
@@ -567,6 +585,8 @@ function renderTabs(d: Doc, grid: HTMLElement, nodes: TabLayout[], folders: Fold
       expanded: false,
       autoExpanded: false,
       folders,
+      tabActions: null,
+      config: null,
     };
     const word = listWord(el.elementType);
     if (word) {
@@ -592,9 +612,15 @@ function renderTabs(d: Doc, grid: HTMLElement, nodes: TabLayout[], folders: Fold
     const spacer = document.createElement("span");
     spacer.className = "grow";
     actions.appendChild(spacer);
-    if (el.printable) addActions(actions, el, null, word ? "Print all" : "Print");
+    if (el.printable) {
+      entry.tabActions = document.createElement("span");
+      entry.tabActions.className = "pair";
+      actions.appendChild(entry.tabActions);
+      renderTabActions(entry);
+    }
     lazyThumb(card, () => api.getItemThumb(d, el, null));
     grid.appendChild(card);
+    if (word) addConfig(entry, grid);
     if (entry.box) grid.appendChild(entry.box);
     dlgEntries.push(entry);
     for (const f of folders) f.entries.push(entry);
@@ -625,7 +651,7 @@ function renderParts(entry: Entry, items: Part[]): void {
     const spacer = document.createElement("span");
     spacer.className = "grow";
     actions.appendChild(spacer);
-    addActions(actions, entry.el, p, "Print");
+    addActions(actions, entry, p, "Print");
     lazyThumb(card, () => api.getItemThumb(doc, entry.el, p));
     grid.appendChild(card);
     entry.partRows.push({ p, row: card });
@@ -638,11 +664,14 @@ async function loadParts(entry: Entry): Promise<boolean> {
   if (!box || !currentDoc) return false;
   box.innerHTML = '<div style="padding:8px 12px"><span class="spin"></span></div>';
   try {
-    const data =
-      entry.el.elementType === "ASSEMBLY"
+    const chosen = entry.config?.chosen ?? null;
+    const data = chosen?.value
+      ? await api.getConfiguredParts(currentDoc, entry.el, chosen.value)
+      : entry.el.elementType === "ASSEMBLY"
         ? await api.getAsmItems(currentDoc, entry.el.id)
         : await api.getParts(currentDoc, entry.el.id);
-    if (gen !== dlgGen) return false;
+    // Another configuration may have been applied meanwhile.
+    if (gen !== dlgGen || (entry.config?.chosen ?? null) !== chosen) return false;
     renderParts(entry, data.items);
     return true;
   } catch (e) {
@@ -658,6 +687,147 @@ async function togglePartList(entry: Entry): Promise<void> {
   entry.autoExpanded = false;
   applyDlgFilter();
   if (opening && !entry.parts) {
+    await loadParts(entry);
+    applyDlgFilter();
+  }
+}
+
+// ---------- configurations ----------
+
+function renderTabActions(entry: Entry): void {
+  if (!entry.tabActions) return;
+  entry.tabActions.innerHTML = "";
+  const label = listWord(entry.el.elementType) ? "Print all" : "Print";
+  addActions(entry.tabActions, entry, null, label);
+}
+
+// The Configure button of a tab card and the form row under the card.
+function addConfig(entry: Entry, grid: HTMLElement): void {
+  const doc = currentDoc;
+  if (!doc) return;
+  const btn = document.createElement("button");
+  btn.className = "configure";
+  btn.textContent = "Configure";
+  btn.title = "Choose the configuration to print (1 API call to list its inputs, then cached)";
+  const box = document.createElement("div");
+  box.className = "config";
+  box.hidden = true;
+  const config: EntryConfig = { btn, box, open: false, inputs: null, picks: {}, chosen: null };
+  entry.config = config;
+  btn.onclick = () => void toggleConfig(entry, config);
+  entry.row.querySelector(".info")?.appendChild(btn);
+  grid.appendChild(box);
+  // Known already to have no inputs: nothing to configure.
+  api
+    .peekInputs(doc, entry.el)
+    .then((inputs) => {
+      if (inputs && !inputs.items.length) btn.hidden = true;
+    })
+    .catch(() => {});
+}
+
+async function toggleConfig(entry: Entry, config: EntryConfig): Promise<void> {
+  const doc = currentDoc;
+  const gen = dlgGen;
+  if (!doc) return;
+  if (!config.inputs) {
+    config.btn.disabled = true;
+    try {
+      const inputs = await api.getInputs(doc, entry.el);
+      if (gen !== dlgGen) return;
+      if (!inputs.items.length) {
+        config.btn.hidden = true;
+        toast(`${entry.el.name} has no configuration`);
+        return;
+      }
+      config.inputs = inputs;
+      renderConfigForm(entry, config, inputs);
+      await applyConfig(entry, config, {});
+    } catch (e) {
+      toast("Cannot list the configuration: " + errMsg(e), true, 6000);
+      return;
+    } finally {
+      config.btn.disabled = false;
+      updateMeta().catch(() => {});
+    }
+  }
+  config.open = !config.open;
+  applyDlgFilter();
+}
+
+function renderConfigForm(entry: Entry, config: EntryConfig, inputs: ConfigInputs): void {
+  config.box.innerHTML = `<form class="config-form">${configFormHtml(inputs, config.picks)}
+    <div class="config-actions"><button type="submit" class="primary">Use this configuration</button>
+    <button type="button" class="reset">Defaults</button><span class="config-now"></span></div>
+    <div class="error" hidden></div></form>`;
+  const form = config.box.querySelector("form");
+  if (!form) return;
+  form.onsubmit = (ev) => {
+    ev.preventDefault();
+    void submitConfig(entry, config, picksFrom(inputs, formValues(form)));
+  };
+  const reset = form.querySelector<HTMLButtonElement>(".reset");
+  if (reset) {
+    reset.onclick = () => {
+      config.picks = {};
+      renderConfigForm(entry, config, inputs);
+      void submitConfig(entry, config, {});
+    };
+  }
+  showChosen(config);
+}
+
+function formValues(form: HTMLFormElement): Record<string, string> {
+  const values: Record<string, string> = {};
+  for (const el of form.querySelectorAll<HTMLInputElement | HTMLSelectElement>("[data-input]")) {
+    const checkbox = el instanceof HTMLInputElement && el.type === "checkbox";
+    values[el.dataset.input ?? ""] = checkbox ? String(el.checked) : el.value;
+  }
+  return values;
+}
+
+function showChosen(config: EntryConfig): void {
+  const label = config.chosen?.label;
+  const now = config.box.querySelector(".config-now");
+  if (now) now.textContent = config.chosen ? `In use: ${label || "defaults"}` : "";
+  config.btn.classList.toggle("on", Boolean(label));
+  config.btn.textContent = label || "Configure";
+}
+
+async function submitConfig(entry: Entry, config: EntryConfig, picks: Picks): Promise<void> {
+  const errBox = config.box.querySelector<HTMLElement>(".error");
+  const submit = config.box.querySelector<HTMLButtonElement>('button[type="submit"]');
+  if (submit) submit.disabled = true;
+  if (errBox) errBox.hidden = true;
+  try {
+    await applyConfig(entry, config, picks);
+  } catch (e) {
+    if (errBox) {
+      errBox.textContent = errMsg(e);
+      errBox.hidden = false;
+    }
+  } finally {
+    if (submit) submit.disabled = false;
+    updateMeta().catch(() => {});
+  }
+}
+
+// From here on this tab's prints, saves and part list use `picks`.
+async function applyConfig(entry: Entry, config: EntryConfig, picks: Picks): Promise<void> {
+  const doc = currentDoc;
+  const gen = dlgGen;
+  if (!doc) return;
+  const chosen = await api.encodeConfiguration(doc, entry.el, picks);
+  if (gen !== dlgGen || chosen.value === config.chosen?.value) return;
+  config.picks = picks;
+  config.chosen = chosen;
+  showChosen(config);
+  renderTabActions(entry);
+  // Part ids differ between configurations, so a shown list is out of date.
+  if (!entry.parts) return;
+  entry.parts = null;
+  entry.partRows = [];
+  if (!entry.box?.hidden) {
     await loadParts(entry);
     applyDlgFilter();
   }
@@ -680,6 +850,7 @@ function applyDlgFilter(fromInput = false): void {
     const partOnly = Boolean(q) && !nameHit && Boolean(e.parts?.some(partHit));
     e.row.hidden = !(nameHit || partOnly);
     if (!e.row.hidden) shown++;
+    if (e.config) e.config.box.hidden = e.row.hidden || !e.config.open;
     if (!e.box || !e.expandBtn) continue;
     if (q && !nameHit && !e.parts) unsearched.push(e);
     if (fromInput) e.autoExpanded = partOnly;
@@ -729,11 +900,13 @@ const SAVE_ICON =
   '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M2 1h9.6L15 4.4V14a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1zm2 1.5V6h7V2.5zM8 9a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg>';
 
 // Save (re-export in place, no slicer launch) + Print buttons for one target.
-function addActions(row: HTMLElement, el: Element, part: Part | null, label: string): void {
+function addActions(row: HTMLElement, entry: Entry, part: Part | null, label: string): void {
   const doc = currentDoc;
   if (!doc) return;
-  const target = { doc, el, part };
-  const key = exportKey(doc.id, el.id, part?.partId ?? null);
+  const el = entry.el;
+  const configuration = entry.config?.chosen ?? null;
+  const target = { doc, el, part, configuration };
+  const key = exportKey(doc.id, el.id, part?.partId ?? null, configuration?.value);
   const saved = (r: SaveResult) => {
     markSaved(key);
     return r;

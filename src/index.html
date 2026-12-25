@@ -406,6 +406,75 @@
         border-radius: 10px;
         padding: 12px;
       }
+      .card .actions .pair {
+        display: inline-flex;
+        gap: 6px;
+      }
+      .card .configure {
+        display: block;
+        max-width: 100%;
+        margin-top: 3px;
+        padding: 0;
+        border: 0;
+        background: none;
+        color: var(--muted);
+        font-size: 12px;
+        text-align: left;
+        text-decoration: underline;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .card .configure.on {
+        color: var(--accent-2);
+      }
+      .config {
+        grid-column: 1 / -1;
+        background: var(--bg);
+        border: 1px solid var(--accent);
+        border-radius: 10px;
+        padding: 12px;
+      }
+      .config-form {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+        gap: 10px 18px;
+        font-size: 13px;
+      }
+      .config-form .field {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        color: var(--muted);
+      }
+      .config-form .control {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-height: 34px;
+      }
+      .config-form select,
+      .config-form input[type="text"] {
+        flex: 1;
+        min-width: 0;
+        background: var(--panel-2);
+        border: 1px solid var(--border);
+        color: var(--text);
+        border-radius: 7px;
+        padding: 6px 10px;
+        font: inherit;
+      }
+      .config-form .hint,
+      .config-form .error,
+      .config-actions {
+        grid-column: 1 / -1;
+      }
+      .config-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        color: var(--muted);
+      }
       .parts .card {
         background: var(--panel);
       }

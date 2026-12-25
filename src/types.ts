@@ -101,6 +101,41 @@ export interface ExportTarget {
   doc: Doc;
   el: Element;
   part: Part | null;
+  // Null: whatever configuration is selected in the browser.
+  configuration: Configuration | null;
+}
+
+// One input of a tab's configuration. Defaults and limits are in `unit`.
+export type ConfigInput = { id: string; name: string } & (
+  | { kind: "list"; default: string; options: { value: string; name: string }[] }
+  | { kind: "boolean"; default: boolean }
+  | {
+      kind: "quantity";
+      default: number;
+      min: number | null;
+      max: number | null;
+      unit: string;
+      integer: boolean;
+    }
+  | { kind: "text"; default: string }
+);
+
+// invoke("peek_inputs" | "get_inputs", { doc, el })
+export interface ConfigInputs {
+  items: ConfigInput[];
+  // Names of inputs of a type onslicer does not know.
+  unknown: string[];
+}
+
+// By input id, what the user picked; an input left out is at its default.
+export type Picks = Record<string, string>;
+
+// invoke("encode_configuration", { doc, el, picks })
+export interface Configuration {
+  // As the API takes it; "" for a tab without inputs.
+  value: string;
+  // The inputs that are not at their defaults, "" for none.
+  label: string;
 }
 
 export interface SaveResult {

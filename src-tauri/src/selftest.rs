@@ -205,13 +205,19 @@ async fn steps(app: &AppHandle, out: &mut Vec<Step>) -> Result<(), String> {
         .find(|p| p.body_type == "solid")
         .or(parts.data.items.first())
         .cloned();
-    let key = export_key(&doc.id, &ps.id, solid.as_ref().map(|p| p.part_id.as_str()));
+    let key = export_key(
+        &doc.id,
+        &ps.id,
+        solid.as_ref().map(|p| p.part_id.as_str()),
+        None,
+    );
     let res = data::save(
         app,
         &ExportTarget {
             doc: doc.clone(),
             el: ps.clone(),
             part: solid,
+            configuration: None,
         },
     )
     .await?;
@@ -278,6 +284,7 @@ async fn steps(app: &AppHandle, out: &mut Vec<Step>) -> Result<(), String> {
                     doc: doc.clone(),
                     el,
                     part: None,
+                    configuration: None,
                 },
             )
             .await?;
@@ -315,12 +322,13 @@ async fn steps(app: &AppHandle, out: &mut Vec<Step>) -> Result<(), String> {
     let mut tried = vec![];
     let mut done = None;
     for (d, el) in candidates.into_iter().take(3) {
-        let key = export_key(&d.id, &el.id, None);
+        let key = export_key(&d.id, &el.id, None, None);
         let label = format!("{}/{}", d.name, el.name);
         let target = ExportTarget {
             doc: d,
             el,
             part: None,
+            configuration: None,
         };
         match data::save(app, &target).await {
             Ok(res) => {
@@ -398,11 +406,12 @@ async fn steps(app: &AppHandle, out: &mut Vec<Step>) -> Result<(), String> {
         }
     }
     let export = |d: Doc, el: Element, p: Part| async move {
-        let key = export_key(&d.id, &el.id, Some(&p.part_id));
+        let key = export_key(&d.id, &el.id, Some(&p.part_id), None);
         let target = ExportTarget {
             doc: d,
             el,
             part: Some(p),
+            configuration: None,
         };
         let res = data::save(app, &target).await?;
         let bytes = std::fs::read(&res.file).map_err(|e| e.to_string())?;
