@@ -238,15 +238,24 @@ fn text(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_string()
 }
 
+/// Refusals of what the slicer itself can do, in an open project.
+const ONLY_OPEN: [&str; 2] = ["cut-body-added", "split-part"];
+
 /// The findings of one of `levels`, with the part each is about.
 fn findings(json: &Value, levels: &[&str]) -> Vec<String> {
     let all = json["findings"].as_array();
     all.into_iter()
         .flatten()
         .filter(|f| levels.contains(&f["level"].as_str().unwrap_or_default()))
-        .map(|f| match f["name"].as_str() {
-            Some(part) => format!("{part}: {}", text(&f["text"])),
-            None => text(&f["text"]),
+        .map(|f| {
+            let mut said = text(&f["text"]);
+            if ONLY_OPEN.contains(&f["code"].as_str().unwrap_or_default()) {
+                said += " (This part was split. Open the project and update it there.)";
+            }
+            match f["name"].as_str() {
+                Some(part) => format!("{part}: {said}"),
+                None => said,
+            }
         })
         .collect()
 }
@@ -365,6 +374,22 @@ mod tests {
             Outcome::Failed { error }
         );
         assert!(matches!(outcome(-1, &json!({})), Outcome::Failed { .. }));
+    }
+
+    #[test]
+    fn a_split_part_is_sent_to_the_open_project() {
+        let why = |code: &str| {
+            let finding = json!({ "level": "refuse", "code": code, "text": "no", "name": "a.stl" });
+            match outcome(3, &json!({ "findings": [finding] })) {
+                Outcome::Refused { reasons } => reasons.join(""),
+                other => panic!("{other:?}"),
+            }
+        };
+        for code in ["cut-body-added", "split-part"] {
+            assert!(why(code).starts_with("a.stl: no"));
+            assert!(why(code).contains("Open the project"));
+        }
+        assert_eq!(why("cut-bodies-merged"), "a.stl: no");
     }
 
     #[test]
