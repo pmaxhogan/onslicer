@@ -1,12 +1,20 @@
 // Talking to the program around the page. The messages are those of
 // onslicer/bridge/protocol.json in that program's repo.
+import type { AddParts, ReloadLinked } from "./types";
+
+// What became of one link of host.reloadLinked or host.addParts.
+export interface ApplyResult {
+  linkId: string;
+  ok: boolean;
+  status: "updated" | "unchanged" | "declined" | "refused" | "notFound" | "failed";
+  error?: string;
+}
+
 export interface HostMessages {
   "host.ready": Record<string, never>;
   "host.openProject": { path: string };
-  "host.reloadLinked": {
-    projectPath: string;
-    updates: { linkId: string; oldFile: string; newFile: string }[];
-  };
+  "host.reloadLinked": ReloadLinked;
+  "host.addParts": AddParts;
   "host.notify": { level: "info" | "warning" | "error"; title: string; text: string };
   "host.focus": Record<string, never>;
   // Writes a project without parts, with the settings selected now.
@@ -16,18 +24,20 @@ export interface HostMessages {
 }
 
 export interface HostEvents {
-  "host.projectChanged": { path: string | null; dirty: boolean };
-  "host.applyResult": {
-    projectPath: string;
-    results: { linkId: string; ok: boolean; status: string; error?: string }[];
-  };
+  // What is open; null when that has no file yet.
+  "host.projectChanged": { path: string | null; dirty: boolean; projectId?: string | null };
+  "host.applyResult": { projectPath: string; results: ApplyResult[] };
 }
 
-type Handlers = { [K in keyof HostEvents]?: (payload: HostEvents[K]) => void };
+type Handlers = {
+  "host.projectChanged"?: (payload: HostEvents["host.projectChanged"]) => void;
+};
 
 export class Host {
   private next = 1;
   private readonly waiting = new Map<string, (error: string | null) => void>();
+  private readonly applying = new Map<string, (results: ApplyResult[]) => void>();
+  private methods = new Set<string>();
 
   constructor(
     private readonly post: (message: string) => void,
@@ -47,6 +57,33 @@ export class Host {
     });
   }
 
+  // Says that the page listens, and learns what this version of the host does.
+  async ready(): Promise<void> {
+    await this.send("host.ready", {});
+  }
+
+  // Only for messages that came after the first version of the contract.
+  can(type: "host.reloadLinked" | "host.addParts"): boolean {
+    return this.methods.has(type);
+  }
+
+  // Changes the open project. The host may ask the user first, so its answer
+  // can take a while.
+  async apply<K extends "host.reloadLinked" | "host.addParts">(
+    type: K,
+    payload: HostMessages[K],
+  ): Promise<ApplyResult[]> {
+    const path = payload.projectPath;
+    const results = new Promise<ApplyResult[]>((resolve) => this.applying.set(path, resolve));
+    try {
+      await this.send(type, payload);
+    } catch (e) {
+      this.applying.delete(path);
+      throw e;
+    }
+    return results;
+  }
+
   receive(message: unknown): void {
     if (typeof message !== "object" || message === null) return;
     const m = message as {
@@ -54,13 +91,18 @@ export class Host {
       id?: string;
       ok?: boolean;
       error?: string;
+      methods?: unknown;
       payload?: unknown;
     };
     if (m.type === "host.result") {
+      if (Array.isArray(m.methods)) this.methods = new Set(m.methods.map(String));
       this.settle(String(m.id), m.ok ? null : m.error || "The app could not do that");
-    } else if (m.type === "host.projectChanged" || m.type === "host.applyResult") {
-      const handler = this.handlers[m.type] as ((payload: unknown) => void) | undefined;
-      handler?.(m.payload);
+    } else if (m.type === "host.projectChanged") {
+      this.handlers[m.type]?.(m.payload as HostEvents["host.projectChanged"]);
+    } else if (m.type === "host.applyResult") {
+      const { projectPath, results } = m.payload as HostEvents["host.applyResult"];
+      this.applying.get(projectPath)?.(results ?? []);
+      this.applying.delete(projectPath);
     }
   }
 

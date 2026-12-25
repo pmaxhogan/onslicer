@@ -1,24 +1,27 @@
 //! Tauri commands for the document browser. JSON shapes: src/types.ts.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tauri::ipc::Response;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::configs;
 use crate::data;
-use crate::library::{self, ObjectLayout};
+use crate::library::{self, ObjectLayout, UpdatePolicy};
 use crate::link;
 use crate::model::*;
 use crate::onshape::Onshape;
 use crate::pinned;
-use crate::project::{self, NewPart};
+use crate::project::{self, NewPart, Swap};
 use crate::settings;
 use crate::slicers::{self, Slicers};
 use crate::source;
-use crate::tool::{Abilities, Cli};
+use crate::tool::{Cli, Outcome};
+use crate::updates;
 
 #[tauri::command]
 pub async fn get_docs(app: AppHandle, refresh: Refresh) -> Result<DocsResult, String> {
@@ -105,6 +108,11 @@ pub enum SendTo {
     Existing {
         path: PathBuf,
     },
+    /// The program around the page has the project open: it gets the files
+    /// and puts them in (`Sent::staged`).
+    Open {
+        path: PathBuf,
+    },
 }
 
 #[derive(Serialize)]
@@ -114,6 +122,181 @@ pub struct Sent {
     written: project::Written,
     /// Parts Onshape did not export, and why.
     failed: Vec<String>,
+    /// For the host; its answer goes to `finish_staged`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    staged: Option<AddParts>,
+}
+
+/// The payload of `host.addParts`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddParts {
+    project_path: PathBuf,
+    parts: Vec<AddedPart>,
+    one_object: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct AddedPart {
+    file: PathBuf,
+    copies: usize,
+    link: Value,
+}
+
+/// The payload of `host.reloadLinked`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReloadLinked {
+    project_path: PathBuf,
+    updates: Vec<ReloadedLink>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReloadedLink {
+    link_id: String,
+    old_file: Option<PathBuf>,
+    new_file: PathBuf,
+    link: Value,
+}
+
+/// Files that wait for the host's answer, with their projects. Lost with the
+/// program; the files are then newer than the project, which an update copes
+/// with (`project::swap`).
+static STAGED: Mutex<Vec<(PathBuf, Swap)>> = Mutex::new(vec![]);
+
+fn staged() -> MutexGuard<'static, Vec<(PathBuf, Swap)>> {
+    STAGED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn remember_staged(project: &Path, swaps: &[Swap]) {
+    let mut all = staged();
+    all.retain(|(p, s)| p != project || !swaps.iter().any(|n| n.link == s.link));
+    all.extend(swaps.iter().map(|s| (project.to_path_buf(), s.clone())));
+}
+
+/// What the host said about each link: the files of those it did not take are
+/// put back.
+#[tauri::command]
+pub async fn finish_staged(path: PathBuf, taken: Vec<String>, refused: Vec<String>) {
+    let mut back = vec![];
+    staged().retain(|(project, swap)| {
+        if *project != path {
+            return true;
+        }
+        let no = refused.contains(&swap.link);
+        if no {
+            back.push(swap.clone());
+        }
+        !no && !taken.contains(&swap.link)
+    });
+    project::undo(&back).await;
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectCheck {
+    library: library::LibraryView,
+    /// Parts that could not be looked at or fetched, and why.
+    problems: Vec<String>,
+}
+
+/// Looks for changed parts in Onshape and fetches their meshes. `docs`: the
+/// list of documents if it was just read. In the background only as far as the
+/// settings and the budget of API calls allow.
+#[tauri::command]
+pub async fn check_projects(
+    app: AppHandle,
+    docs: Option<Vec<Doc>>,
+    background: bool,
+) -> Result<ProjectCheck, String> {
+    let manual = library::project_settings(&app)?.updates == UpdatePolicy::Manual;
+    let links = library::links(&app, None).await?;
+    let mut links: Vec<_> = links.into_iter().map(|(_, l)| l).collect();
+    links.retain(|l| !l.detached);
+    let mut problems = vec![];
+    if !links.is_empty() && !(background && manual) {
+        let onshape = app.state::<Onshape>();
+        if background {
+            onshape.background_allowed(&app)?;
+        }
+        if let Some(left) = onshape.paused() {
+            let left = left.as_secs();
+            return Err(format!("Onshape asked for a pause ({left} s left)"));
+        }
+        let docs = match docs {
+            Some(docs) => docs,
+            None => data::get_docs(&app, Refresh::Normal).await?.data.items,
+        };
+        let dir = pinned::cache_dir(&app)?;
+        problems = updates::fetch(&pinned::Live(&app), &dir, &links, &docs, background).await;
+    }
+    Ok(ProjectCheck {
+        library: library::list(&app).await?,
+        problems,
+    })
+}
+
+/// The changes of a project that are ready to go in.
+async fn ready(
+    app: &AppHandle,
+    path: &Path,
+) -> Result<(PathBuf, Vec<project::Change>, Vec<String>), String> {
+    let path = library::known_project(app, path).await?;
+    let links = library::links(app, Some(&path)).await?;
+    let links: Vec<_> = links.into_iter().map(|(_, l)| l).collect();
+    let dir = pinned::cache_dir(app)?;
+    let (changes, problems) = updates::changes(&pinned::Live(app), &dir, &links).await;
+    if changes.is_empty() {
+        let why = match problems.is_empty() {
+            true => "nothing to update".into(),
+            false => problems.join("; "),
+        };
+        return Err(why);
+    }
+    Ok((path, changes, problems))
+}
+
+#[derive(Serialize)]
+pub struct ProjectUpdate {
+    #[serde(flatten)]
+    updated: project::Updated,
+    problems: Vec<String>,
+}
+
+/// Puts the fetched meshes into a closed project. `when_moved`: "stay" or
+/// "follow", the answer to the outcome "moved".
+#[tauri::command]
+pub async fn update_project(
+    app: AppHandle,
+    path: PathBuf,
+    when_moved: Option<String>,
+) -> Result<ProjectUpdate, String> {
+    let tool = Cli::find()?;
+    let (path, changes, problems) = ready(&app, &path).await?;
+    let updated = project::update(&tool, &path, &changes, when_moved.as_deref()).await?;
+    Ok(ProjectUpdate { updated, problems })
+}
+
+/// The same for a project that is open in the host: what to send there.
+#[tauri::command]
+pub async fn stage_update(app: AppHandle, path: PathBuf) -> Result<ReloadLinked, String> {
+    let (path, changes, _) = ready(&app, &path).await?;
+    let project::Staged { swaps, links } = project::stage_update(&path, &changes).await?;
+    remember_staged(&path, &swaps);
+    let updates = swaps
+        .into_iter()
+        .zip(links)
+        .map(|(swap, link)| ReloadedLink {
+            link_id: swap.link,
+            old_file: swap.old,
+            new_file: swap.file,
+            link,
+        });
+    Ok(ReloadLinked {
+        updates: updates.collect(),
+        project_path: path,
+    })
 }
 
 /// Puts `picked` (parts of a studio, or instances of an assembly) into a
@@ -129,18 +312,22 @@ pub async fn send_to_project(
     to: SendTo,
 ) -> Result<Sent, String> {
     // Everything that can fail without Onshape goes first.
-    let tool = Cli::find()?;
-    let can = Abilities::of(&tool.help().await?);
-    let layout = match library::project_settings(&app)?.objects {
-        ObjectLayout::OneObject if can.group => ObjectLayout::OneObject,
-        _ => ObjectLayout::PerPart,
-    };
-    let project = match &to {
-        SendTo::New { template, .. } => {
-            library::check_template(template)?;
-            None
+    let mut layout = library::project_settings(&app)?.objects;
+    match &to {
+        SendTo::New { template, .. } => library::check_template(template)?,
+        SendTo::Existing { path } | SendTo::Open { path } => {
+            library::known_project(&app, path).await?;
         }
-        SendTo::Existing { path } => Some(library::known_project(&app, path).await?),
+    }
+    let tool = match &to {
+        SendTo::Open { .. } => None,
+        _ => {
+            let tool = Cli::find()?;
+            if !tool.abilities().await?.group {
+                layout = ObjectLayout::PerPart;
+            }
+            Some(tool)
+        }
     };
     let listed = data::get_configured_parts(&app, &doc, &el, &configuration.value, false).await?;
     let sources = source::part_sources(&doc, &el, &configuration, &listed.data.items, &picked)?;
@@ -162,15 +349,43 @@ pub async fn send_to_project(
     if parts.is_empty() {
         return Err(failed.join("; "));
     }
-    let written = match (&to, project) {
-        (SendTo::New { name, template }, _) => {
+    let mut staged = None;
+    let written = match (&to, &tool) {
+        (SendTo::New { name, template }, Some(tool)) => {
             let library = library::library_dir(&app)?;
-            project::create(&tool, &library, name, template, &parts, layout).await?
+            project::create(tool, &library, name, template, &parts, layout).await?
         }
-        (_, Some(path)) => project::add(&tool, &path, &parts, layout).await?,
-        (_, None) => return Err("no project to add to".into()),
+        (SendTo::Existing { path }, Some(tool)) => project::add(tool, path, &parts, layout).await?,
+        (SendTo::Open { path }, _) => {
+            let new = project::stage_add(path, &parts, layout).await?;
+            remember_staged(path, &new.staged.swaps);
+            let added = new.staged.swaps.len();
+            let swaps = new.staged.swaps.into_iter();
+            let parts = swaps.zip(new.copies).zip(new.staged.links);
+            let parts = parts.map(|((swap, copies), link)| AddedPart {
+                file: swap.file,
+                copies,
+                link,
+            });
+            staged = (added > 0).then(|| AddParts {
+                project_path: path.clone(),
+                parts: parts.collect(),
+                one_object: new.one_object,
+            });
+            project::Written {
+                path: Some(path.clone()),
+                added,
+                present: new.present,
+                outcome: Outcome::Done { warnings: vec![] },
+            }
+        }
+        (_, None) => return Err("the project tool is missing".into()),
     };
-    Ok(Sent { written, failed })
+    Ok(Sent {
+        written,
+        failed,
+        staged,
+    })
 }
 
 /// What the project tool at hand can do, and where the program around the page
@@ -193,14 +408,12 @@ pub async fn get_project_tool(app: AppHandle) -> Result<ProjectTool, String> {
         std::fs::create_dir_all(folder)
             .map_err(|e| format!("cannot make {}: {e}", folder.display()))?;
     }
-    let (missing, help) = match Cli::find() {
-        Ok(cli) => match cli.help().await {
-            Ok(help) => (None, help),
-            Err(e) => (Some(e), String::new()),
-        },
-        Err(e) => (Some(e), String::new()),
+    let can = match Cli::find() {
+        Ok(cli) => cli.abilities().await,
+        Err(e) => Err(e),
     };
-    let can = Abilities::of(&help);
+    let missing = can.as_ref().err().cloned();
+    let can = can.unwrap_or_default();
     Ok(ProjectTool {
         missing,
         can_add: can.add,

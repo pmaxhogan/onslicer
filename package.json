@@ -7,7 +7,7 @@
   "license": "MIT",
   "scripts": {
     "tauri": "tauri",
-    "dev": "tauri dev",
+    "dev": "tauri dev -- -- window",
     "build": "tauri build",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",

@@ -2,7 +2,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { check } from "@tauri-apps/plugin-updater";
 import * as api from "./api";
 import { configFormHtml, picksFrom } from "./config";
-import { Host } from "./host";
+import { Host, type ApplyResult } from "./host";
 import { FocusPoller } from "./poll";
 import { problem, sendRows, sendTargets, sentText, type SendRow } from "./send";
 import {
@@ -14,7 +14,9 @@ import {
   usesDocument,
 } from "./projects";
 import { KeyedPool } from "./pool";
+import { appliedText, Taken, updatedText, updateKeys } from "./updates";
 import type {
+  AddParts,
   AuthMode,
   AuthSettings,
   CheckPace,
@@ -27,12 +29,15 @@ import type {
   Pending,
   Picks,
   LibraryView,
+  Outcome,
   ProjectSettings,
   ProjectTool,
   ProjectView,
   Refresh,
+  ReloadLinked,
   SaveResult,
   SendTo,
+  Sent,
   SlicerState,
 } from "./types";
 import {
@@ -96,9 +101,23 @@ const host = api.embedded
         if (!window.wx) throw new Error("no host");
         window.wx.postMessage(message);
       },
-      { "host.projectChanged": () => void loadProjects() },
+      {
+        "host.projectChanged": (now) => {
+          hostProject = now;
+          taken.keepOnly(now);
+          void loadProjects();
+        },
+      },
     )
   : null;
+
+// What the host has open, and which updates it took without having saved them.
+let hostProject: { path: string | null; dirty: boolean } = { path: null, dirty: false };
+const taken = new Taken();
+
+const openInHost = (path: string): boolean => Boolean(host) && hostProject.path === path;
+
+const SAVE_AND_CLOSE = "Save and close the project to update it.";
 
 let updatesTold = -1;
 
@@ -227,7 +246,20 @@ function fillSendTargets(doc: Doc): void {
   const targets = sendTargets(library?.projects ?? [], doc.id);
   const target = $<HTMLSelectElement>("#send-target");
   target.replaceChildren(option("", "New project"));
-  if (projectTool?.canAdd) target.append(...targets.map((p) => option(p.path, `Add to ${p.name}`)));
+  // The open one first: that is most likely the one being worked on.
+  const open = targets.filter((p) => openInHost(p.path));
+  if (host?.can("host.addParts"))
+    target.append(...open.map((p) => option(p.path, `Add to ${p.name} (open now)`)));
+  else if (projectTool?.canAdd)
+    for (const p of open) {
+      const o = option(p.path, `Add to ${p.name} (save and close it first)`);
+      o.disabled = true;
+      target.append(o);
+    }
+  if (projectTool?.canAdd)
+    target.append(
+      ...targets.filter((p) => !openInHost(p.path)).map((p) => option(p.path, `Add to ${p.name}`)),
+    );
   target.value = "";
   $<HTMLInputElement>("#send-name").value = doc.name;
   const template = $<HTMLSelectElement>("#send-template");
@@ -264,6 +296,39 @@ async function chosenTemplate(): Promise<string> {
   return select.value;
 }
 
+// The host answered for some links, or for none at all: files of the ones it
+// did not take go away again.
+async function applyToOpen(
+  type: "host.addParts" | "host.reloadLinked",
+  payload: AddParts | ReloadLinked,
+  ids: string[],
+): Promise<ApplyResult[]> {
+  if (!host) throw new Error("no host");
+  const path = payload.projectPath;
+  try {
+    const results = await host.apply(type, payload as AddParts & ReloadLinked);
+    const of = (ok: boolean) => results.filter((r) => r.ok === ok).map((r) => r.linkId);
+    await api.finishStaged(path, of(true), of(false));
+    return results;
+  } catch (e) {
+    await api.finishStaged(path, [], ids);
+    throw e;
+  }
+}
+
+async function addToOpen(sent: Sent, staged: AddParts): Promise<void> {
+  const names = new Map(
+    staged.parts.map((p) => [String(p.link.id), fileName(p.file).replace(/\.stl$/i, "")]),
+  );
+  const results = await applyToOpen("host.addParts", staged, [...names.keys()]);
+  const { text, bad } = appliedText(results, names, "added");
+  const rest = [
+    ...sent.present.map((p) => `${p}: already there`),
+    ...sent.failed.map((f) => `Not exported: ${f}`),
+  ];
+  toast([text, ...rest].join("\n"), bad || sent.failed.length > 0, 8000);
+}
+
 const openProject = (path: string): Promise<void> =>
   host ? host.send("host.openProject", { path }) : api.openProject(path);
 
@@ -281,7 +346,7 @@ async function send(thenOpen: boolean): Promise<void> {
   button.innerHTML = '<span class="spin"></span>';
   try {
     const to: SendTo = existing
-      ? { kind: "existing", path: existing }
+      ? { kind: openInHost(existing) ? "open" : "existing", path: existing }
       : {
           kind: "new",
           name: $<HTMLInputElement>("#send-name").value.trim() || s.doc.name,
@@ -295,6 +360,11 @@ async function send(thenOpen: boolean): Promise<void> {
       return;
     }
     if (sending === s) $<HTMLDialogElement>("#send").close();
+    if (to.kind === "open") {
+      if (sent.staged) await addToOpen(sent, sent.staged);
+      else toast(sentText(sent, "the open project"), sent.failed.length > 0, 6000);
+      return;
+    }
     const name = fileName(sent.path).replace(/\.3mf$/i, "");
     const text = sentText(sent, name);
     toast(text, sent.failed.length > 0, text.includes("\n") ? 12000 : 5000);
@@ -397,6 +467,21 @@ function showDocs(data: DocsResult): void {
   renderView();
 }
 
+async function refreshProjects(): Promise<void> {
+  const btn = $<HTMLButtonElement>("#refresh");
+  btn.disabled = true;
+  try {
+    await checkProjects(null, false);
+    const count = updateKeys(library?.projects ?? []).length;
+    toast(count ? `${plural(count, "update")} available` : "Everything is up to date");
+  } catch (e) {
+    toast("Cannot check the projects: " + errMsg(e), true, 6000);
+  } finally {
+    btn.disabled = false;
+    updateMeta().catch(() => {});
+  }
+}
+
 async function loadDocs(refresh: Refresh = "none"): Promise<void> {
   const btn = $<HTMLButtonElement>("#refresh");
   btn.disabled = true;
@@ -470,11 +555,14 @@ function renderView(): void {
 // Reads the library folder; free, so also after anything that may change it.
 async function loadProjects(): Promise<void> {
   try {
-    library = await api.listProjects();
+    showLibrary(await api.listProjects());
   } catch (e) {
     toast("Cannot read the project library: " + errMsg(e), true, 6000);
-    return;
   }
+}
+
+function showLibrary(next: LibraryView): void {
+  library = { ...next, projects: taken.shown(next.projects) };
   const count = updatable(library.projects);
   const badge = $("#update-count");
   badge.hidden = count === 0;
@@ -482,6 +570,113 @@ async function loadProjects(): Promise<void> {
   badge.title = `${plural(count, "project")} with updates`;
   tellUpdates(library.projects);
   renderView();
+}
+
+// ---------- updating projects ----------
+
+// Updates the user was told about, or that were there at the start.
+let seenUpdates: Set<string> | null = null;
+// Updates the "automatic" setting tried: a refusal is not tried again until
+// the part changes once more.
+const triedUpdates = new Set<string>();
+const updating = new Set<string>();
+
+// Asks Onshape what changed. True if there is anything new.
+async function checkProjects(fresh: Doc[] | null, background: boolean): Promise<boolean> {
+  seenUpdates ??= new Set(updateKeys(library?.projects ?? []));
+  const res = await api.checkProjects(fresh, background);
+  showLibrary(res.library);
+  const box = $("#project-problems");
+  box.hidden = !res.problems.length;
+  box.textContent = res.problems.join("\n");
+  const seen = seenUpdates;
+  const news = updateKeys(library?.projects ?? []).filter((k) => !seen.has(k));
+  news.forEach((k) => seen.add(k));
+  if (projectSettings?.updates === "automatic") await updateClosed();
+  else if (news.length && background) tellNews(news.length);
+  return news.length > 0;
+}
+
+function tellNews(count: number): void {
+  const text = `${plural(count, "part")} in your projects changed in Onshape`;
+  if (host)
+    host
+      .send("host.notify", { level: "info", title: "Update available", text })
+      .catch(() => toast(text, false, 6000));
+  else toast(text, false, 6000);
+}
+
+// The "automatic" setting. Not for the open project: it would change under the
+// user's hands.
+async function updateClosed(): Promise<void> {
+  for (const p of library?.projects ?? []) {
+    const keys = updateKeys([p]);
+    if (openInHost(p.path) || !keys.some((k) => !triedUpdates.has(k))) continue;
+    keys.forEach((k) => triedUpdates.add(k));
+    await updateProject(p, null, true).catch((e) => toast(`${p.name}: ${errMsg(e)}`, true, 8000));
+  }
+}
+
+// `quiet`: nobody asked, so no question either; the update stays available.
+async function updateProject(
+  p: ProjectView,
+  whenMoved: "stay" | "follow" | null = null,
+  quiet = false,
+): Promise<void> {
+  if (updating.has(p.path)) return;
+  updating.add(p.path);
+  renderView();
+  try {
+    if (openInHost(p.path)) return await updateOpen(p);
+    const done = await api.updateProject(p.path, whenMoved);
+    if (done.outcome.kind === "moved") {
+      if (!quiet) askMoved(p, done.outcome.parts);
+      else toast(`${p.name}: a part was moved in Onshape. Update it to decide.`, false, 8000);
+      return;
+    }
+    const { text, bad } = updatedText(done, p.name);
+    toast(text, bad, text.includes("\n") ? 12000 : 5000);
+  } finally {
+    updating.delete(p.path);
+    await loadProjects();
+  }
+}
+
+// The host reloads the parts itself, and asks its own questions.
+async function updateOpen(p: ProjectView): Promise<void> {
+  if (!host?.can("host.reloadLinked")) throw new Error(SAVE_AND_CLOSE);
+  const staged = await api.stageUpdate(p.path);
+  const ids = staged.updates.map((u) => u.linkId);
+  const results = await applyToOpen("host.reloadLinked", staged, ids);
+  taken.add(
+    p,
+    results.filter((r) => r.ok).map((r) => r.linkId),
+  );
+  const names = new Map(p.links.map((l) => [l.id, l.source.part_name]));
+  const { text, bad } = appliedText(results, names, "updated");
+  toast(text, bad, 8000);
+}
+
+type MovedParts = Extract<Outcome, { kind: "moved" }>["parts"];
+
+function askMoved(p: ProjectView, parts: MovedParts): void {
+  const dlg = $<HTMLDialogElement>("#moved");
+  $("#moved-title").textContent = `Update ${p.name}`;
+  $("#moved-parts").innerHTML = `<dl>${parts
+    .map(
+      (m) => `<dt>${esc(m.meshFile.replace(/\.stl$/i, ""))}</dt>
+        <dd>Keep: ${esc(m.stay)}</dd><dd>Move: ${esc(m.follow)}</dd>`,
+    )
+    .join("")}</dl>`;
+  const answer = (button: string, choice: "stay" | "follow") => {
+    $(button).onclick = () => {
+      dlg.close();
+      updateProject(p, choice).catch((e) => toast(errMsg(e), true, 8000));
+    };
+  };
+  answer("#moved-stay", "stay");
+  answer("#moved-follow", "follow");
+  dlg.showModal();
 }
 
 function renderProjects(): void {
@@ -498,12 +693,13 @@ function renderProjects(): void {
   for (const p of shown) {
     const row = document.createElement("div");
     row.className = "project";
-    row.innerHTML = projectHtml(p, REVEAL);
+    row.innerHTML = projectHtml(p, REVEAL, updating.has(p.path));
     fillThumb(row, () => api.getProjectThumb(p.path, p.modifiedMs));
     const act = (selector: string, run: () => Promise<void>) => {
       const btn = row.querySelector<HTMLButtonElement>(selector);
       if (btn) btn.onclick = () => void run().catch((e) => toast(errMsg(e), true, 6000));
     };
+    act(".update", () => updateProject(p));
     act(".open", () => openProject(p.path));
     act(".reveal", () => api.revealProject(p.path));
     for (const btn of row.querySelectorAll<HTMLButtonElement>("[data-doc]")) {
@@ -602,7 +798,8 @@ async function checkExports(): Promise<boolean> {
     applyStale();
     if (res.docs?.changed) showDocs(res.docs);
     if (autoSave) void autoSaveStale(res.due);
-    return Boolean(res.docs?.changed);
+    const news = await checkProjects(res.docs?.items ?? null, true);
+    return news || Boolean(res.docs?.changed);
   } catch (e) {
     if (!checkFailing) toast("Not checking for changes: " + errMsg(e), true, 6000);
     checkFailing = true;
@@ -1561,7 +1758,10 @@ async function checkForUpdate(): Promise<void> {
 // ---------- init ----------
 
 // Click = incremental refresh (cheap); Shift+click = full re-list.
-$("#refresh").onclick = (e) => void loadDocs(e.shiftKey ? "full" : "normal");
+// In the projects view: look for changed parts.
+$("#refresh").onclick = (e) =>
+  void (view === "projects" ? refreshProjects() : loadDocs(e.shiftKey ? "full" : "normal"));
+$("#moved-close").onclick = () => $<HTMLDialogElement>("#moved").close();
 $("#dlg-refresh").onclick = (e) => {
   if (currentDoc) void openDoc(currentDoc, e.shiftKey ? "full" : "normal");
 };
@@ -1605,7 +1805,7 @@ if (host) {
   // No folder dialog from a hidden process: the path can be typed.
   $<HTMLInputElement>("#set-library").readOnly = false;
   window.onslicerHost = host;
-  host.send("host.ready", {}).catch(() => {});
+  host.ready().catch(() => {});
   api.onPending((p) => showWebCheck(p.webCheck));
 }
 
@@ -1613,6 +1813,11 @@ void (async () => {
   void checkForUpdate();
   void refreshSlicers();
   void loadProjects();
+  // For the "automatic" setting; the settings dialog reads them again.
+  api
+    .getProjectSettings()
+    .then((s) => (projectSettings = s))
+    .catch(() => {});
   api
     .getAutoSave()
     .then((on) => {

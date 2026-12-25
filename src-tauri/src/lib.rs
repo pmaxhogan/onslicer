@@ -1,5 +1,7 @@
 mod auth;
 mod bridge;
+#[cfg(test)]
+mod captures;
 mod commands;
 mod configs;
 mod data;
@@ -19,14 +21,24 @@ mod settings;
 mod slicers;
 mod source;
 mod tool;
+mod updates;
 mod waf;
 
+use embedded::{Start, USAGE};
 use tauri::WebviewWindowBuilder;
 
-/// The token comes first, before anything that takes time.
+/// The token comes first, before anything that takes time. None: a window.
 fn embedded_mode() -> Result<Option<embedded::Embedded>, String> {
-    let Some(options) = embedded::options(std::env::args())? else {
-        return Ok(None);
+    let options = match embedded::start_as(std::env::args()) {
+        Ok(Start::Serve(options)) => options,
+        Ok(Start::Window) => return Ok(None),
+        Ok(Start::Print(text)) => {
+            println!("{text}");
+            std::process::exit(0);
+        }
+        // Started without arguments, see CLAUDE.md.
+        Err(_) if selftest::requested() => return Ok(None),
+        Err(e) => return Err(format!("{e}\n{USAGE}")),
     };
     if let Some(dir) = &options.data_dir {
         auth::separate_secrets(dir);
@@ -71,6 +83,10 @@ pub fn run() {
             commands::get_project_tool,
             commands::pick_template,
             commands::list_projects,
+            commands::check_projects,
+            commands::update_project,
+            commands::stage_update,
+            commands::finish_staged,
             commands::get_project_settings,
             commands::set_project_settings,
             commands::pick_library,

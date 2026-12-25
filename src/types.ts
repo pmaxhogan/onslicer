@@ -208,7 +208,14 @@ export interface LinkSource {
 }
 
 export type LinkState =
-  "current" | "tabChanged" | "updateAvailable" | "sourceMissing" | "notChecked" | "detached";
+  | "current"
+  | "tabChanged"
+  | "updateAvailable"
+  | "sourceMissing"
+  | "notChecked"
+  | "detached"
+  // Only in this page: the open project has it and is not saved yet.
+  | "inOpenProject";
 
 export interface LinkView {
   id: string;
@@ -217,6 +224,8 @@ export interface LinkView {
   // Cut or split-off bodies made from this part in the slicer.
   pieces: number;
   state: LinkState;
+  // The newest state known of the source, to tell one update from the next.
+  newest: string | null;
 }
 
 export interface ProjectView {
@@ -258,7 +267,10 @@ export interface Pending {
 // ---------- sending parts to a project ----------
 
 export type SendTo =
-  { kind: "new"; name: string; template: string } | { kind: "existing"; path: string };
+  | { kind: "new"; name: string; template: string }
+  | { kind: "existing"; path: string }
+  // It is open around this page, which passes on what the backend prepares.
+  | { kind: "open"; path: string };
 
 // What came of a write to a project; only "done" has written anything.
 export type Outcome =
@@ -277,6 +289,39 @@ export interface Sent {
   outcome: Outcome;
   // Parts Onshape did not export, and why.
   failed: string[];
+  // To "open" only: for the host.
+  staged?: AddParts;
+}
+
+export interface AddParts {
+  projectPath: string;
+  parts: { file: string; copies: number; link: Record<string, unknown> }[];
+  oneObject: string | null;
+}
+
+// invoke("stage_update")
+export interface ReloadLinked {
+  projectPath: string;
+  updates: {
+    linkId: string;
+    oldFile: string | null;
+    newFile: string;
+    link: Record<string, unknown>;
+  }[];
+}
+
+// invoke("check_projects")
+export interface ProjectCheck {
+  library: LibraryView;
+  // Parts that could not be looked at, and why.
+  problems: string[];
+}
+
+// invoke("update_project")
+export interface ProjectUpdate {
+  updated: number;
+  outcome: Outcome;
+  problems: string[];
 }
 
 export interface ProjectTool {

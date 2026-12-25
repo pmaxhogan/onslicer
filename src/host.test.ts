@@ -35,12 +35,38 @@ describe("Host", () => {
     await expect(alone.send("host.focus", {})).rejects.toContain("does not answer");
   });
 
+  it("knows what the host can do only from the host", async () => {
+    const { h, sent } = host();
+    const ready = h.ready();
+    expect(sent[0].type).toBe("host.ready");
+    h.receive({ type: "host.result", id: "1", ok: true });
+    await ready;
+    expect(h.can("host.reloadLinked")).toBe(false);
+    h.receive({ type: "host.result", id: "1", ok: true, methods: ["host.reloadLinked"] });
+    expect(h.can("host.reloadLinked")).toBe(true);
+    expect(h.can("host.addParts")).toBe(false);
+  });
+
+  it("waits for the result of a change, not only for its receipt", async () => {
+    const { h } = host();
+    const change = h.apply("host.reloadLinked", { projectPath: "/a.3mf", updates: [] });
+    h.receive({ type: "host.result", id: "1", ok: true });
+    h.receive({ type: "host.applyResult", payload: { projectPath: "/b.3mf", results: [] } });
+    const results = [{ linkId: "l_1", ok: true, status: "updated" }];
+    h.receive({ type: "host.applyResult", payload: { projectPath: "/a.3mf", results } });
+    await expect(change).resolves.toEqual(results);
+
+    const add = h.apply("host.addParts", { projectPath: "/a.3mf", parts: [], oneObject: null });
+    h.receive({ type: "host.result", id: "2", ok: false, error: "not open" });
+    await expect(add).rejects.toBe("not open");
+  });
+
   it("hands events on and ignores what it does not know", () => {
     const changed = vi.fn();
     const { h } = host({ "host.projectChanged": changed });
     h.receive({ type: "host.projectChanged", payload: { path: "/a", dirty: true } });
     expect(changed).toHaveBeenCalledWith({ path: "/a", dirty: true });
-    h.receive({ type: "host.applyResult", payload: {} });
+    h.receive({ type: "host.applyResult", payload: { projectPath: "/a" } });
     h.receive({ type: "host.theme", payload: { dark: true } });
     h.receive({ type: "host.result", id: "77", ok: true });
     h.receive(null);

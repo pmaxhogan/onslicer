@@ -51,14 +51,14 @@ impl Cli {
         command
     }
 
-    /// Its option list, which tells what this version can do.
-    pub async fn help(&self) -> Result<String, String> {
-        let run = self.command().arg("--help").output();
+    pub async fn abilities(&self) -> Result<Abilities, String> {
+        let run = self.command().arg("--version").output();
         let out = tokio::time::timeout(Duration::from_secs(10), run)
             .await
             .map_err(|_| "the project tool does not answer")?
             .map_err(|e| format!("cannot start the project tool: {e}"))?;
-        Ok(String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned())
+        let version: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        Abilities::of(&version)
     }
 }
 
@@ -80,7 +80,7 @@ impl Tool for Cli {
     }
 }
 
-/// What a version of the tool can do, by its `help` text.
+/// What a version of the tool can do. Its contract only ever grows.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Abilities {
     /// Put new parts into an existing project.
@@ -90,11 +90,14 @@ pub struct Abilities {
 }
 
 impl Abilities {
-    pub fn of(help: &str) -> Self {
-        Self {
-            add: help.contains("--add "),
-            group: help.contains("--one-object "),
-        }
+    pub fn of(version: &Value) -> Result<Self, String> {
+        let contract = version["contract"]
+            .as_u64()
+            .ok_or("the project tool is too old for this version")?;
+        Ok(Self {
+            add: contract >= 2,
+            group: contract >= 2,
+        })
     }
 }
 
@@ -216,8 +219,10 @@ mod tests {
 
     #[test]
     fn older_tools_can_do_less() {
-        assert_eq!(Abilities::of("--mesh <file>"), Abilities::default());
-        let new = Abilities::of("--add <file>  x\n--one-object <name>");
+        let of = |v: Value| Abilities::of(&v);
+        assert!(of(json!({})).is_err());
+        assert_eq!(of(json!({ "contract": 1 })), Ok(Abilities::default()));
+        let new = of(json!({ "contract": 3 })).unwrap();
         assert!(new.add && new.group);
     }
 

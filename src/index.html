@@ -307,6 +307,21 @@
         font-size: 12.5px;
         text-decoration: underline;
       }
+      #project-problems {
+        margin-bottom: 12px;
+        color: #e74c3c;
+        font-size: 13px;
+        white-space: pre-line;
+      }
+      #moved-parts dt {
+        margin-top: 8px;
+        font-weight: 600;
+      }
+      #moved-parts dd {
+        margin: 2px 0 0;
+        color: var(--muted);
+        font-size: 13px;
+      }
       .project-actions {
         display: flex;
         flex-direction: column;
@@ -899,6 +914,7 @@
         <span></span>
         <button aria-label="Show all projects">&#x2715;</button>
       </div>
+      <div id="project-problems" class="error" hidden></div>
       <div id="project-list"></div>
       <div id="no-projects" hidden></div>
     </div>
@@ -960,6 +976,23 @@
           <button id="send-only" type="button"></button>
         </div>
       </form>
+    </dialog>
+
+    <dialog id="moved" class="form">
+      <div class="dlg-head">
+        <h2 id="moved-title"></h2>
+        <button id="moved-close" aria-label="Close">&#x2715;</button>
+      </div>
+      <div class="dlg-body">
+        <div>
+          The whole part was moved inside its Onshape tab. Should it move on the plate as well?
+        </div>
+        <div id="moved-parts"></div>
+        <div class="send-actions">
+          <button id="moved-stay" class="primary">Keep its place</button>
+          <button id="moved-follow">Move it along</button>
+        </div>
+      </div>
     </dialog>
 
     <dialog id="settings" class="form">

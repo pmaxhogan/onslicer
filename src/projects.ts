@@ -15,6 +15,10 @@ const STATES: Record<LinkState, { text: string; title: string }> = {
     title: "The tab it was made from is no longer in the Onshape document",
   },
   notChecked: { text: "not checked yet", title: "Onshape was not asked about this part yet" },
+  inOpenProject: {
+    text: "updated, not saved",
+    title: "The project open in the slicer has the new part; save it there to keep it",
+  },
   detached: { text: "not followed", title: "Kept as it is; changes in Onshape are ignored" },
 };
 
@@ -94,7 +98,9 @@ function projectChips(p: ProjectView): string {
   return chips.join("");
 }
 
-export function projectHtml(p: ProjectView, revealLabel: string): string {
+// `busy`: an update of it is running.
+export function projectHtml(p: ProjectView, revealLabel: string, busy = false): string {
+  const updates = countState(p, "updateAvailable");
   const unreadable = p.unreadable
     ? `<div class="error">${esc(plural(p.unreadable, "link"))} made by a newer version of onslicer</div>`
     : "";
@@ -109,7 +115,8 @@ export function projectHtml(p: ProjectView, revealLabel: string): string {
       ${body}
     </div>
     <div class="project-actions">
-      <button class="primary open">Open</button>
+      ${updates ? `<button class="primary update"${busy ? " disabled" : ""}>${busy ? '<span class="spin"></span>' : "Update"}</button>` : ""}
+      <button class="${updates ? "open" : "primary open"}">Open</button>
       <button class="reveal">${esc(revealLabel)}</button>
     </div>`;
 }

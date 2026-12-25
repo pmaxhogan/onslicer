@@ -16,7 +16,8 @@ use crate::data;
 use crate::link::{self, Link, LinkedProject};
 use crate::pinned::{self, Snapshots};
 use crate::settings;
-use crate::source::is_gone;
+use crate::source::{is_gone, sig16};
+use crate::updates;
 
 /// `<Library>/<Project>/<project>.3mf`, and room for the owner's own folders.
 const MAX_DEPTH: usize = 5;
@@ -209,7 +210,7 @@ pub enum LinkState {
     TabChanged,
     /// A newer mesh that differs is in the cache.
     UpdateAvailable,
-    /// The tab, or the assembly it was picked from, is gone in Onshape.
+    /// The part, its tab, or the assembly it was picked from is gone in Onshape.
     SourceMissing,
     /// Onshape was not asked since the mesh was exported.
     NotChecked,
@@ -222,6 +223,8 @@ pub struct Known {
     /// Its revision in Onshape, and when that was read.
     pub sig: Option<String>,
     pub read_at: Option<String>,
+    /// The part, its tab or its assembly is not there any more.
+    pub gone: bool,
     /// The mesh hash of the cached export of that revision.
     pub fp_cad: Option<String>,
 }
@@ -233,11 +236,11 @@ pub fn link_state(link: &Link, known: &Known) -> LinkState {
     let Some(sig) = &known.sig else {
         return LinkState::NotChecked;
     };
-    if is_gone(sig) {
-        return LinkState::SourceMissing;
-    }
-    if link.sig.as_ref() == Some(sig) {
+    if link.sig.as_ref() == Some(sig) && !is_gone(sig) {
         return LinkState::Current;
+    }
+    if known.gone {
+        return LinkState::SourceMissing;
     }
     // A project from another computer can be ahead of what this one has seen.
     if link.exported_at > known.read_at {
@@ -258,6 +261,8 @@ pub struct LinkView {
     #[serde(flatten)]
     link: Link,
     state: LinkState,
+    /// The newest state known of its source; tells one update from the next.
+    newest: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -304,6 +309,7 @@ async fn cached_snapshots(cache: &Path, index: &Index) -> Snapshots {
 
 async fn view(root: &Path, cache: &Path, index: Index) -> LibraryView {
     let snapshots = cached_snapshots(cache, &index).await;
+    let found = updates::found_parts(cache).await;
     let mut projects = vec![];
     for (path, row) in index {
         // Without links and readable: some other project in the folder.
@@ -314,9 +320,10 @@ async fn view(root: &Path, cache: &Path, index: Index) -> LibraryView {
         };
         let mut shown = vec![];
         for link in links {
-            let known = pinned::known(cache, &link.source, &snapshots).await;
+            let known = pinned::known(cache, &link.source, &snapshots, &found).await;
             shown.push(LinkView {
                 state: link_state(&link, &known),
+                newest: known.sig.as_deref().map(sig16),
                 link,
             });
         }
@@ -347,6 +354,19 @@ async fn view(root: &Path, cache: &Path, index: Index) -> LibraryView {
 pub async fn list(app: &AppHandle) -> Result<LibraryView, String> {
     let index = current_index(app).await?;
     Ok(view(&library_dir(app)?, &pinned::cache_dir(app)?, index).await)
+}
+
+/// What the library knows of one project, or of all.
+pub async fn links(app: &AppHandle, only: Option<&Path>) -> Result<Vec<(PathBuf, Link)>, String> {
+    let index = current_index(app).await?;
+    Ok(index
+        .into_iter()
+        .filter(|(path, _)| only.is_none_or(|o| o == path))
+        .flat_map(|(path, row)| {
+            let links = row.project.map(|p| p.links).unwrap_or_default();
+            links.into_iter().map(move |l| (path.clone(), l))
+        })
+        .collect())
 }
 
 /// `path` if it is a project in the library. Paths come from the UI, and the
@@ -501,6 +521,7 @@ mod tests {
         assert_eq!(link_state(&link, &Known::default()), LinkState::NotChecked);
         let old = Known {
             sig: Some("e:t0".into()),
+            gone: false,
             read_at: Some("2026-11-01T00:00:00.000Z".into()),
             fp_cad: Some("other".into()),
         };

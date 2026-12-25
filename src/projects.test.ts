@@ -15,6 +15,7 @@ function link(source: Partial<LinkSource>, state: LinkState = "current", pieces 
     meshFile: "x.stl",
     pieces,
     state,
+    newest: null,
     source: {
       kind: "part",
       document_id: "d1",

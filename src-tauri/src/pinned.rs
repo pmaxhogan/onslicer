@@ -22,6 +22,7 @@ use crate::model::{check_id, Doc};
 use crate::onshape::api_url;
 use crate::settings::now_iso;
 use crate::source::{is_gone, mesh_signature, request_key, sig16, signature, Route, Source};
+use crate::updates::{found_source, FoundParts};
 
 /// Exports of one part that are kept: the one in use and what it can go back to.
 const KEEP: usize = 3;
@@ -76,16 +77,26 @@ pub async fn cached_snapshot(dir: &Path, doc_id: &str) -> Option<Snapshot> {
     data::read_json(&snapshot_path(dir, doc_id)).await
 }
 
-/// What the caches say about the newest state of a link's part.
-pub async fn known(dir: &Path, source: &Source, snapshots: &Snapshots) -> Known {
+/// What the caches say about the newest state of a link's part. `found`: see
+/// updates.rs.
+pub async fn known(
+    dir: &Path,
+    source: &Source,
+    snapshots: &Snapshots,
+    found: &FoundParts,
+) -> Known {
     let Some(sig) = current_signature(source, snapshots) else {
         return Known::default();
     };
+    let place = found_source(source, &sig, found);
+    let gone = is_gone(&sig) || place == Some(None);
+    let source = place.flatten().unwrap_or_else(|| source.clone());
     // Not the key in the project file: that text would become a path.
-    let folder = dir.join(request_key(source, &Route::current()));
+    let folder = dir.join(request_key(&source, &Route::current()));
     let hit = cached(&folder, mesh_signature(&sig)).await;
     Known {
         sig: Some(sig),
+        gone,
         read_at: snapshots
             .get(&source.document_id)
             .map(|s| s.read_at.clone()),
@@ -231,6 +242,12 @@ pub async fn export(
     })
 }
 
+/// Whether the mesh of `source` at `sig` is here already.
+pub async fn is_cached(dir: &Path, source: &Source, sig: &str) -> bool {
+    let folder = dir.join(request_key(source, &Route::current()));
+    cached(&folder, mesh_signature(sig)).await.is_some()
+}
+
 /// Drops all but the newest `KEEP` exports of a part, never `current`. A
 /// leftover only costs space, so failures are ignored.
 async fn prune(folder: &Path, current: &str) {
@@ -290,6 +307,8 @@ pub mod tests {
         pub mid: Mutex<String>,
         pub tabs: Mutex<Vec<(&'static str, String)>>,
         pub size: Mutex<f32>,
+        /// Id and name of the parts in every tab.
+        pub parts: Mutex<Vec<(&'static str, &'static str)>>,
         pub broken: bool,
     }
 
@@ -297,6 +316,7 @@ pub mod tests {
         pub fn new() -> Self {
             let fake = Self::default();
             fake.change("mid1", &[("e1", "t1"), ("e2", "t1")], 5.0);
+            *fake.parts.lock().unwrap() = vec![("JHD", "JHD"), ("JFD", "JFD")];
             fake
         }
 
@@ -317,6 +337,10 @@ pub mod tests {
             if url.path().ends_with("/currentmicroversion") {
                 return Ok(serde_json::json!({ "microversion": *self.mid.lock().unwrap() }));
             }
+            if url.path().starts_with("/api/v6/parts/") {
+                let part = |(id, name): &(&str, &str)| serde_json::json!({ "partId": id, "name": name, "bodyType": "solid" });
+                return Ok(self.parts.lock().unwrap().iter().map(part).collect());
+            }
             let tabs = self.tabs.lock().unwrap();
             Ok(tabs
                 .iter()
@@ -335,7 +359,7 @@ pub mod tests {
         }
     }
 
-    fn at(modified_at: &str) -> Doc {
+    pub fn at(modified_at: &str) -> Doc {
         Doc {
             modified_at: Some(modified_at.into()),
             ..doc()

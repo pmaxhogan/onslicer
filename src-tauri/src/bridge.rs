@@ -86,6 +86,18 @@ pub async fn call(app: &AppHandle, command: &str, args: Value) -> Result<Answer,
             .await,
         ),
         "list_projects" => done(commands::list_projects(h).await),
+        "check_projects" => {
+            done(commands::check_projects(h, a.get("docs")?, a.get("background")?).await)
+        }
+        "update_project" => {
+            done(commands::update_project(h, a.get("path")?, a.get("whenMoved")?).await)
+        }
+        "stage_update" => done(commands::stage_update(h, a.get("path")?).await),
+        "finish_staged" => {
+            let (taken, refused) = (a.get("taken")?, a.get("refused")?);
+            commands::finish_staged(a.get("path")?, taken, refused).await;
+            done(Ok(()))
+        }
         "reveal_project" => done(commands::reveal_project(h, a.get("path")?).await),
         "get_project_thumb" => done(commands::get_project_thumb(h, a.get("path")?).await),
         "get_project_settings" => done(commands::get_project_settings(h)),

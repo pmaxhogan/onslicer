@@ -26,12 +26,40 @@ pub struct Options {
     pub data_dir: Option<PathBuf>,
 }
 
-/// None: started as a normal app.
-pub fn options(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
-    let mut args = args.skip(1);
-    if args.next().as_deref() != Some("serve") {
-        return Ok(None);
+pub const USAGE: &str = "\
+usage: onslicer serve [--port <n>] [--data-dir <full path>]
+         run inside another program: a token of 64 hex digits is the first
+         line on stdin, the port is printed, and it ends when stdin does
+       onslicer window
+         the app in its own window
+       onslicer --help | --version";
+
+/// What the program was started for. A wrong call must never end in a window
+/// that nobody asked for.
+#[derive(Debug, PartialEq)]
+pub enum Start {
+    Serve(Options),
+    Window,
+    /// Print this and end.
+    Print(String),
+}
+
+pub fn start_as(args: impl Iterator<Item = String>) -> Result<Start, String> {
+    let args: Vec<String> = args.skip(1).collect();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        return Ok(Start::Print(USAGE.into()));
     }
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["--version"] => Ok(Start::Print(env!("CARGO_PKG_VERSION").into())),
+        ["window"] => Ok(Start::Window),
+        ["serve", ..] => options(args.into_iter().skip(1)).map(Start::Serve),
+        [] => Err("nothing to do".into()),
+        [other, ..] => Err(format!("unknown argument {other}")),
+    }
+}
+
+/// The options after `serve`.
+fn options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut options = Options::default();
     while let Some(name) = args.next() {
         let value = args.next().ok_or(format!("{name} needs a value"))?;
@@ -47,7 +75,7 @@ pub fn options(args: impl Iterator<Item = String>) -> Result<Option<Options>, St
             _ => return Err(format!("unknown option {name}")),
         }
     }
-    Ok(Some(options))
+    Ok(options)
 }
 
 /// The first line the host writes: 32 random bytes in hex.
@@ -236,8 +264,8 @@ fn exit_with_host(app: AppHandle) {
 mod tests {
     use super::*;
 
-    fn parse(line: &str) -> Result<Option<Options>, String> {
-        options(line.split(' ').map(String::from))
+    fn parse(line: &str) -> Result<Start, String> {
+        start_as(line.split(' ').map(String::from))
     }
 
     fn embedded() -> Embedded {
@@ -245,18 +273,24 @@ mod tests {
     }
 
     #[test]
-    fn only_serve_starts_the_embedded_mode() {
-        assert_eq!(parse("onslicer"), Ok(None));
-        assert_eq!(parse("onslicer file.3mf"), Ok(None));
-        assert_eq!(parse("onslicer serve"), Ok(Some(Options::default())));
-        let dir = std::env::temp_dir();
-        let full = parse(&format!(
+    fn only_a_right_call_starts_something() {
+        assert_eq!(parse("onslicer window"), Ok(Start::Window));
+        assert_eq!(
+            parse("onslicer serve"),
+            Ok(Start::Serve(Options::default()))
+        );
+        let data_dir = Some(std::env::temp_dir());
+        let full = format!(
             "onslicer serve --port 0 --data-dir {}",
-            dir.display()
-        ));
-        assert_eq!(full.unwrap().unwrap().data_dir, Some(dir));
+            std::env::temp_dir().display()
+        );
+        let options = Options { port: 0, data_dir };
+        assert_eq!(parse(&full), Ok(Start::Serve(options)));
         for bad in ["--port", "--port x", "--data-dir rel", "--else 1"] {
             assert!(parse(&format!("onslicer serve {bad}")).is_err(), "{bad}");
+        }
+        for bad in ["onslicer", "onslicer file.3mf", "onslicer window x"] {
+            assert!(parse(bad).is_err(), "{bad}");
         }
     }
 

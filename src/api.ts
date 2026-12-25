@@ -24,9 +24,12 @@ import type {
   PartsResult,
   Pending,
   Picks,
+  ProjectCheck,
   ProjectSettings,
   ProjectTool,
+  ProjectUpdate,
   Refresh,
+  ReloadLinked,
   SaveResult,
   SendTo,
   Sent,
@@ -99,6 +102,20 @@ export const getConfiguredParts = (doc: Doc, el: Element, configuration: string)
 
 // The projects in the library; never hits the API.
 export const listProjects = () => invoke<LibraryView>("list_projects");
+
+// Asks Onshape what changed and fetches it. `docs`: the list if just read.
+export const checkProjects = (docs: Doc[] | null, background: boolean) =>
+  invoke<ProjectCheck>("check_projects", { docs, background });
+
+// Puts what was fetched into a closed project; `whenMoved` answers "moved".
+export const updateProject = (path: string, whenMoved: "stay" | "follow" | null) =>
+  invoke<ProjectUpdate>("update_project", { path, whenMoved });
+
+// The same for the project open in the host. Its answer goes to finishStaged.
+export const stageUpdate = (path: string) => invoke<ReloadLinked>("stage_update", { path });
+
+export const finishStaged = (path: string, taken: string[], refused: string[]) =>
+  invoke<void>("finish_staged", { path, taken, refused });
 
 // Costs calls only for a document or part that changed since the last send.
 export const sendToProject = (
