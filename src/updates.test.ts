@@ -358,6 +358,16 @@ describe("updatedText", () => {
   });
 });
 
+it("says that a yes is kept, and does not count its part as updated", () => {
+  const kept = 'lid.stl: your "Yes" is kept. The next update comes back to this file.';
+  const done = { kind: "done" as const, warnings: [kept] };
+  const said = updatedText(
+    { updated: 0, skipped: 1, outcome: done, warnings: [kept], problems: [], projectState: null },
+    "box",
+  );
+  expect(said).toEqual({ text: `Nothing updated in box, 1 left as before\n${kept}`, bad: false });
+});
+
 it("shows a refusal in full, with its way out", () => {
   const reason =
     "lid.stl: Nothing says where it was. Delete it in the slicer, save, and update again.";

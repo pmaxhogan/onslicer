@@ -924,7 +924,7 @@ async fn update_once(
             kept_yes.extend(files.map(|file| {
                 format!(
                     "{file}: your \"Yes\" is kept, but no part from this file was changed, \
-                     because its cut was left as it is. The next update asks about the cut again."
+                     because its cut was left as it is. The next update comes back to this file."
                 )
             }));
             let is_left = |swap: &Swap| skipped.iter().any(|s| s.link == swap.link);
@@ -1988,8 +1988,11 @@ pub mod tests {
             let done = update(&tool, &project, &[first], &answers).await.unwrap();
             let counts = (done.updated, done.skipped);
             assert_eq!(counts, if skips { (0, 1) } else { (1, 0) });
-            let told = "JHD.stl: your \"Yes\" is kept, but no part";
-            let is_told = done.warnings.iter().any(|w| w.starts_with(told));
+            // Not that it asks about the cut: it can also be refused, when the part
+            // does not fit, and the tool does not say so yet.
+            let told = "JHD.stl: your \"Yes\" is kept, but no part from this file was changed, \
+                        because its cut was left as it is. The next update comes back to this file.";
+            let is_told = done.warnings.iter().any(|w| w == told);
             assert_eq!(is_told, same && skips, "{done:?}");
         }
     }
