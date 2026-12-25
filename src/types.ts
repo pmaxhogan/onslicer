@@ -283,15 +283,21 @@ export type SendTo =
 export type Undecided =
   | { kind: "moved"; parts: { meshFile: string; cut: boolean; stay: string; follow: string }[] }
   | {
-      // Cut parts that changed a lot. Sizes in mm; `stayed` 0 to 1.
       kind: "unsure";
-      parts: {
-        meshFile: string;
-        sizeBefore: number[];
-        sizeAfter: number[];
-        stayed: number | null;
-      }[];
+      parts: UnsurePart[];
     };
+
+// A cut part that changed a lot. Sizes in mm; `stayed` 0 to 1.
+export interface UnsurePart {
+  link: string;
+  meshFile: string;
+  // First of all it has to be said where the old cut was: one of `readings`.
+  unclear: boolean;
+  readings: { n: number; text: string; likely: boolean; pieces: string[] }[];
+  sizeBefore: number[];
+  sizeAfter: number[];
+  stayed: number | null;
+}
 
 export type Outcome =
   | Undecided
@@ -359,12 +365,19 @@ export interface ProjectUpdate {
   skipped: number;
   outcome: Outcome;
   problems: string[];
+  // To give back with the answers.
+  projectState: string | null;
 }
 
 // To the outcomes "moved" and "unsure".
 export interface Answers {
   whenMoved?: "stay" | "follow";
   whenUnsure?: "apply" | "skip";
+  // In the order of the questions; a part can be asked about twice.
+  readings?: { link: string; n: number }[];
+  // Links of parts that stay as they are.
+  leave?: string[];
+  projectState?: string | null;
 }
 
 export interface ProjectTool {

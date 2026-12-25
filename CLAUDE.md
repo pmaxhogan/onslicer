@@ -116,6 +116,9 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
 - `onslicer-cli` names parts by guid, and the slicer gives new guids to cut pieces: ask `inspect` right before every
   update. One link can own several slicer parts. A mesh beside a project is replaced before the tool runs and put back
   when it refuses, asks or skips (`project::Swap`).
+- An old cut that can be read in several ways is asked about before anything else, and `--when-unsure` is not sent
+  while that is open: with "apply" the tool takes the likely reading without asking. The numbers of the readings hold
+  only for the project they were listed for (`Answers::project_state`). Without a user it is `Answers::careful`.
 - What the host can do is what it lists in `methods`; never call `host.reloadLinked` or `host.addParts` without that.
 - The menu item's address can be opened by any web page: it only fills in the send screen, one at a time (the page ends
   it with `pick_closed`), and with API keys nothing is read from Onshape before a click. Never log its user or company

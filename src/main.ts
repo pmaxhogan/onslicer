@@ -6,7 +6,14 @@ import { Host, type ApplyResult } from "./host";
 import { ifFree, isLink, pickTarget, readsAtOnce } from "./pick";
 import { problem, sendRows, sendTargets, sentText, type SendRow } from "./send";
 import { emptyText, filterProjects, projectHtml, updatable, usesDocument } from "./projects";
-import { appliedText, updatedText, updateKeys, question, type Question } from "./updates";
+import {
+  addAnswers,
+  appliedText,
+  updatedText,
+  updateKeys,
+  question,
+  type Question,
+} from "./updates";
 import type {
   Answers,
   AddParts,
@@ -752,14 +759,16 @@ async function updateProject(p: ProjectView): Promise<void> {
     if (openInHost(p.path)) return await updateOpen(p);
     let answers: Answers = {};
     let done = await api.updateProject(p.path, answers);
-    // There can be a second question; the tool wants all answers together.
+    // There can be more questions; the tool wants all answers together.
+    let { updated } = done;
     for (let asked; (asked = question(done.outcome));) {
       const answer = await askQuestion(p.name, asked);
       if (!answer) return;
-      answers = { ...answers, ...answer };
+      answers = { ...addAnswers(answers, answer), projectState: done.projectState };
       done = await api.updateProject(p.path, answers);
+      updated += done.updated;
     }
-    const { text, bad } = updatedText(done, p.name);
+    const { text, bad } = updatedText({ ...done, updated }, p.name);
     toast(text, bad, text.includes("\n") ? 12000 : 5000);
   } finally {
     updating.delete(p.path);
@@ -786,7 +795,14 @@ async function askQuestion(name: string, asked: Question): Promise<Answers | nul
   $("#question-text").textContent = asked.text;
   $("#question-parts").innerHTML = `<dl>${asked.parts
     .map(
-      (part) => `<dt>${esc(part.name)}</dt>${part.lines.map((l) => `<dd>${esc(l)}</dd>`).join("")}`,
+      (part, i) =>
+        `<dt>${esc(part.name)}</dt>${part.lines.map((l) => `<dd>${esc(l)}</dd>`).join("")}` +
+        (part.options ?? [])
+          .map(
+            (o, j) =>
+              `<dd><label><input type="radio" name="question-part-${i}" value="${j}"${o.first ? " checked" : ""} /> ${esc(o.label)}</label></dd>`,
+          )
+          .join(""),
     )
     .join("")}</dl>`;
   let answer: Answers | null = null;
@@ -795,7 +811,11 @@ async function askQuestion(name: string, asked: Question): Promise<Answers | nul
     const button = $(`#question-${i}`);
     button.textContent = choice.label;
     button.onclick = () => {
-      answer = choice.answers;
+      const picked = [...dlg.querySelectorAll<HTMLInputElement>("#question-parts input:checked")];
+      const options = asked.parts.filter((part) => part.options);
+      answer = options
+        .map((part, at) => part.options?.[Number(picked[at].value)].answers ?? {})
+        .reduce(addAnswers, choice.answers);
       dlg.close();
     };
   });

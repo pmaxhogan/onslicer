@@ -118,7 +118,8 @@ pub enum Outcome {
         parts: Vec<Moved>,
     },
     /// Cut parts that changed so much that nobody can say whether the cuts are
-    /// still in the right place. Asked again with `--when-unsure apply|skip`.
+    /// still in the right place, asked again with `--when-unsure apply|skip`,
+    /// or whose old cut can be read in several ways (`Unsure::unclear`).
     Unsure {
         parts: Vec<Unsure>,
     },
@@ -144,7 +145,13 @@ pub struct Moved {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Unsure {
+    pub link: String,
     pub mesh_file: String,
+    /// It has to be said where the old cut was, with `--reading`. Before that
+    /// `--when-unsure` must not be given: it would take the likely one.
+    pub unclear: bool,
+    /// What can be answered to that. None: the part cannot be updated.
+    pub readings: Vec<Reading>,
     /// In mm, along x, y and z.
     pub size_before: Vec<f64>,
     pub size_after: Vec<f64>,
@@ -152,12 +159,47 @@ pub struct Unsure {
     pub stayed: Option<f64>,
 }
 
+/// One way to read an old cut that nobody recorded.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Reading {
+    pub n: u64,
+    /// "cut at x = 18.00 mm, part turned by 180 degrees"
+    pub text: String,
+    pub likely: bool,
+    /// The names of the pieces it is about.
+    pub pieces: Vec<String>,
+}
+
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct Chosen {
+    pub link: String,
+    pub n: u64,
+}
+
 /// The user's answers to the questions, in the tool's words.
 #[derive(Deserialize, Clone, Debug, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct Answers {
     pub when_moved: Option<String>,
     pub when_unsure: Option<String>,
+    /// In the order of the questions.
+    pub readings: Vec<Chosen>,
+    /// The links of parts that stay as they are.
+    pub leave: Vec<String>,
+    /// `Updated::project_state` of the question: `readings` are numbers in a
+    /// list, which can be another one after the project was saved.
+    pub project_state: Option<String>,
+}
+
+impl Answers {
+    /// Without anybody to ask.
+    pub fn careful() -> Self {
+        Self {
+            when_unsure: Some("skip".into()),
+            ..Self::default()
+        }
+    }
 }
 
 fn text(v: &Value) -> String {
@@ -181,6 +223,32 @@ fn findings(json: &Value, levels: &[&str]) -> Vec<String> {
 pub fn skipped(json: &Value) -> Vec<String> {
     let all = json["skipped"].as_array().into_iter().flatten();
     all.map(|s| text(&s["link"])).collect()
+}
+
+fn unsure(u: &Value) -> Unsure {
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let sizes = |v: &Value| list(v).iter().filter_map(Value::as_f64).collect();
+    let readings = list(&u["readings"]);
+    Unsure {
+        link: text(&u["link"]),
+        mesh_file: text(&u["mesh_file"]),
+        unclear: list(&u["reasons"]).contains(&"cut-inferred-ambiguous".into()),
+        readings: readings
+            .iter()
+            .filter(|r| r["selectable"] == true)
+            .filter_map(|r| {
+                Some(Reading {
+                    n: r["n"].as_u64()?,
+                    text: text(&r["text"]),
+                    likely: r["used"] == true,
+                    pieces: list(&r["pieces"]).iter().map(text).collect(),
+                })
+            })
+            .collect(),
+        size_before: sizes(&u["size_before"]),
+        size_after: sizes(&u["size_after"]),
+        stayed: u["stayed"].as_f64(),
+    }
 }
 
 pub fn outcome(code: i32, json: &Value) -> Outcome {
@@ -210,22 +278,10 @@ pub fn outcome(code: i32, json: &Value) -> Outcome {
             if !parts.is_empty() {
                 return Outcome::Moved { parts };
             }
-            let sizes = |v: &Value| -> Vec<f64> {
-                let all = v.as_array().into_iter().flatten();
-                all.filter_map(Value::as_f64).collect()
-            };
-            let unsure = json["decision"]["unsure"].as_array();
-            let parts: Vec<_> = unsure
-                .into_iter()
-                .flatten()
-                .map(|u| Unsure {
-                    mesh_file: text(&u["mesh_file"]),
-                    size_before: sizes(&u["size_before"]),
-                    size_after: sizes(&u["size_after"]),
-                    stayed: u["stayed"].as_f64(),
-                })
-                .collect();
-            if parts.is_empty() {
+            let all = json["decision"]["unsure"].as_array();
+            let parts: Vec<_> = all.into_iter().flatten().map(unsure).collect();
+            // Every part we name has a link, and the answer goes by it.
+            if parts.is_empty() || parts.iter().any(|p| p.unclear && p.link.is_empty()) {
                 let error = "the project tool asks something this version does not know".into();
                 return Outcome::Failed { error };
             }
@@ -294,5 +350,34 @@ mod tests {
         };
         assert_eq!(parts[0].size_before, [30.0, 20.0, 5.5]);
         assert_eq!(parts[0].stayed, Some(0.4));
+        assert!(!parts[0].unclear);
+    }
+
+    #[test]
+    fn only_readings_that_can_be_chosen_are_offered() {
+        let reading = |n: u64, selectable: Value| {
+            json!({ "n": n, "text": "cut at x = 1.00 mm", "used": n == 3,
+                "selectable": selectable, "pieces": ["bar_A", "bar_B"] })
+        };
+        let asked = |link: Value| {
+            let readings = [
+                reading(1, json!(false)),
+                reading(2, json!(true)),
+                reading(3, json!(true)),
+                reading(4, Value::Null),
+            ];
+            let unsure = json!({ "link": link, "mesh_file": "bar.stl", "readings": readings,
+                "reasons": ["cut-large-change", "cut-inferred-ambiguous"] });
+            outcome(4, &json!({ "decision": { "unsure": [unsure] } }))
+        };
+        let Outcome::Unsure { parts } = asked(json!("l_0")) else {
+            panic!("not a question")
+        };
+        assert!(parts[0].unclear);
+        let offered: Vec<_> = parts[0].readings.iter().map(|r| (r.n, r.likely)).collect();
+        assert_eq!(offered, [(2, false), (3, true)]);
+        assert_eq!(parts[0].readings[0].pieces, ["bar_A", "bar_B"]);
+        // The answer could not say for which part it is.
+        assert!(matches!(asked(Value::Null), Outcome::Failed { .. }));
     }
 }

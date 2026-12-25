@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { LinkState, LinkView, ProjectView } from "./types";
-import { appliedText, question, updatedText, updateKeys } from "./updates";
+import type { LinkState, LinkView, ProjectView, UnsurePart } from "./types";
+import { addAnswers, appliedText, question, updatedText, updateKeys } from "./updates";
 
 function project(name: string, states: LinkState[], newest = "s1"): ProjectView {
   const links = states.map((state, i) => ({ id: `l_${i}`, state, newest }) as LinkView);
@@ -17,6 +17,70 @@ describe("updateKeys", () => {
   });
 });
 
+const unsure = (name: string): UnsurePart => ({
+  link: `l_${name}`,
+  meshFile: `${name}.stl`,
+  unclear: false,
+  readings: [],
+  sizeBefore: [],
+  sizeAfter: [1, 2, 3],
+  stayed: null,
+});
+
+describe("an old cut that can be read in several ways", () => {
+  const reading = (n: number, likely = false, pieces = ["bar_A", "bar_B"]) => ({
+    n,
+    text: `cut at x = ${n}`,
+    likely,
+    pieces,
+  });
+  const bar = { ...unsure("bar"), unclear: true, readings: [reading(1, true), reading(3)] };
+  const ask = (...parts: UnsurePart[]) => question({ kind: "unsure", parts });
+
+  it("is asked about before anything can be updated anyway", () => {
+    const asked = ask(unsure("lid"), bar);
+    expect(asked?.parts.map((p) => p.name)).toEqual(["bar"]);
+    expect(asked?.choices.map((c) => c.answers)).toEqual([{}]);
+  });
+
+  it("proposes the likely one, and else nothing", () => {
+    const options = ask(bar)?.parts[0].options;
+    expect(options?.map((o) => o.first)).toEqual([true, false, false]);
+    expect(options?.map((o) => o.label)).toEqual([
+      "cut at x = 1 - the likely one",
+      "cut at x = 3",
+      "Leave this part as it is",
+    ]);
+    expect(options?.map((o) => o.answers)).toEqual([
+      { readings: [{ link: "l_bar", n: 1 }] },
+      { readings: [{ link: "l_bar", n: 3 }] },
+      { leave: ["l_bar"] },
+    ]);
+    const open = ask({ ...bar, readings: [reading(1), reading(2, false, ["bar_C"])] });
+    expect(open?.parts[0].options?.map((o) => o.first)).toEqual([false, false, true]);
+    expect(open?.parts[0].options?.[1].label).toBe("cut at x = 2 (bar_C)");
+  });
+
+  it("cannot be answered when nobody can tell", () => {
+    const [part] = ask({ ...bar, readings: [] })?.parts ?? [];
+    expect(part.options).toHaveLength(1);
+    expect(part.lines[0]).toContain("cannot be made again");
+  });
+
+  it("keeps the answers in the order of the questions", () => {
+    const one = addAnswers({ whenMoved: "stay" }, { readings: [{ link: "l_bar", n: 3 }] });
+    const two = addAnswers(one, { readings: [{ link: "l_bar", n: 1 }], leave: ["l_lid"] });
+    expect(two).toEqual({
+      whenMoved: "stay",
+      readings: [
+        { link: "l_bar", n: 3 },
+        { link: "l_bar", n: 1 },
+      ],
+      leave: ["l_lid"],
+    });
+  });
+});
+
 describe("question", () => {
   it("asks where a moved part belongs", () => {
     const parts = [{ meshFile: "lid.stl", cut: false, stay: "s", follow: "f" }];
@@ -26,7 +90,7 @@ describe("question", () => {
   });
 
   it("shows how much a cut part changed", () => {
-    const part = { meshFile: "a.stl", sizeBefore: [30, 20, 5.001], sizeAfter: [30, 20, 9] };
+    const part = { ...unsure("a"), sizeBefore: [30, 20, 5.001], sizeAfter: [30, 20, 9] };
     const parts = [{ ...part, stayed: 0.412 }];
     const asked = question({ kind: "unsure", parts });
     expect(asked?.parts[0].lines).toEqual([
@@ -54,24 +118,31 @@ describe("question", () => {
 describe("updatedText", () => {
   it("counts the parts the user left out", () => {
     const outcome = { kind: "done" as const, warnings: [] };
-    const done = { updated: 1, skipped: 2, outcome, problems: [] };
+    const done = { updated: 1, skipped: 2, outcome, problems: [], projectState: null };
     expect(updatedText(done, "box").text).toBe("1 part updated in box, 2 left as before");
+    const none = updatedText({ ...done, updated: 0 }, "box");
+    expect(none.text).toBe("Nothing updated in box, 2 left as before");
   });
 
   it("says what was done and what was not", () => {
     const done = { kind: "done" as const, warnings: ["lid: paint lost"] };
-    expect(updatedText({ updated: 2, skipped: 0, outcome: done, problems: [] }, "box")).toEqual({
+    expect(
+      updatedText(
+        { updated: 2, skipped: 0, outcome: done, problems: [], projectState: null },
+        "box",
+      ),
+    ).toEqual({
       text: "2 parts updated in box\nlid: paint lost",
       bad: false,
     });
     const partly = updatedText(
-      { updated: 1, skipped: 0, outcome: done, problems: ["pin: offline"] },
+      { updated: 1, skipped: 0, outcome: done, problems: ["pin: offline"], projectState: null },
       "box",
     );
     expect(partly.bad).toBe(true);
     expect(partly.text).toContain("pin: offline");
     const open = updatedText(
-      { updated: 0, skipped: 0, outcome: { kind: "open" }, problems: [] },
+      { updated: 0, skipped: 0, outcome: { kind: "open" }, problems: [], projectState: null },
       "box",
     );
     expect(open.bad).toBe(true);
