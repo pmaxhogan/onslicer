@@ -3,8 +3,16 @@
 //! which needs no sign-in): prints one JSON line to stdout, writes
 //! selftest-result.json in the app data dir, exits 0 on success and 1 on
 //! failure. Never launches a slicer.
+//!
+//! It exports for real, but into a throwaway folder that starts as a copy of
+//! the caches (see `data::data_dir`). Of the user's own files only the result
+//! file and the call counter in settings.json change; the last step checks
+//! that.
 
-use std::io::Write;
+use std::collections::BTreeMap;
+use std::io::{self, ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
@@ -16,6 +24,8 @@ use crate::settings;
 use crate::waf;
 
 pub const ENV_VAR: &str = "ONSLICER_SELFTEST";
+/// Documents to look through (2 calls each) for an assembly to export.
+const MAX_LOOKUPS: usize = 10;
 
 pub fn requested() -> bool {
     matches!(std::env::var(ENV_VAR).as_deref(), Ok("1" | "waf"))
@@ -23,6 +33,91 @@ pub fn requested() -> bool {
 
 fn waf_only() -> bool {
     std::env::var(ENV_VAR).as_deref() == Ok("waf")
+}
+
+/// The folder this process's selftest keeps its caches and exports in.
+pub fn scratch_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("onslicer-selftest-{}", std::process::id()))
+}
+
+/// Starts `scratch` with a copy of the caches in `real`, which is where the
+/// selftest finds tabs to export. The exports stay behind.
+fn seed_scratch(real: &Path, scratch: &Path) -> io::Result<()> {
+    remove_dir(scratch)?;
+    std::fs::create_dir_all(scratch)?;
+    let from = real.join("cache");
+    for rel in files_in(&from)?.into_keys() {
+        let to = scratch.join("cache").join(&rel);
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(from.join(&rel), to)?;
+    }
+    Ok(())
+}
+
+fn remove_dir(dir: &Path) -> io::Result<()> {
+    match std::fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+type Files = BTreeMap<PathBuf, (u64, SystemTime)>;
+
+/// Size and time of every file under `root`, by its path in there. Nothing
+/// when there is no `root`.
+fn files_in(root: &Path) -> io::Result<Files> {
+    let mut out = Files::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Err(e) if e.kind() == ErrorKind::NotFound && dir == root => return Ok(out),
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            if meta.is_dir() {
+                dirs.push(entry.path());
+            } else if let Ok(rel) = entry.path().strip_prefix(root) {
+                out.insert(rel.to_path_buf(), (meta.len(), meta.modified()?));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The user's caches and exports.
+fn user_files(real: &Path) -> io::Result<[Files; 2]> {
+    Ok([
+        files_in(&real.join("cache"))?,
+        files_in(&real.join("exports"))?,
+    ])
+}
+
+/// Runs the steps in the throwaway folder and checks that the user's own
+/// files stayed as they were.
+async fn isolated_steps(app: &AppHandle, out: &mut Vec<Step>) -> Result<(), String> {
+    let real = data::app_data_dir(app)?;
+    let scratch = scratch_dir();
+    let before = user_files(&real).map_err(|e| format!("cannot read {}: {e}", real.display()))?;
+    seed_scratch(&real, &scratch)
+        .map_err(|e| format!("cannot prepare {}: {e}", scratch.display()))?;
+    let res = steps(app, out).await;
+    if let Err(e) = remove_dir(&scratch) {
+        eprintln!("selftest: cannot remove {}: {e}", scratch.display());
+    }
+    let after = user_files(&real).map_err(|e| format!("cannot read {}: {e}", real.display()))?;
+    out.push(Step {
+        name: "user-files-untouched",
+        ok: before == after,
+        detail: format!(
+            "{} files (expect a failure if onslicer itself ran meanwhile)",
+            before.iter().map(BTreeMap::len).sum::<usize>()
+        ),
+    });
+    res
 }
 
 #[derive(Serialize, Debug)]
@@ -55,7 +150,13 @@ pub async fn run_and_exit(app: AppHandle) {
         api_calls: 0,
         finished_at: String::new(),
     };
-    match steps(&app, &mut report.steps).await {
+    let res = if waf_only() {
+        waf_steps(&app, &mut report.steps).await;
+        Ok(())
+    } else {
+        isolated_steps(&app, &mut report.steps).await
+    };
+    match res {
         Ok(()) => report.ok = report.steps.iter().all(|s| s.ok),
         Err(e) => report.error = Some(e),
     }
@@ -82,7 +183,7 @@ pub async fn run_and_exit(app: AppHandle) {
 }
 
 fn write_result(app: &AppHandle, report: &Report) -> Result<(), String> {
-    let path = data::data_path(app, "selftest-result.json")?;
+    let path = data::app_data_dir(app)?.join("selftest-result.json");
     let json = serde_json::to_vec_pretty(report).map_err(|e| e.to_string())?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -90,18 +191,52 @@ fn write_result(app: &AppHandle, report: &Report) -> Result<(), String> {
     std::fs::write(&path, json).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
+async fn waf_steps(app: &AppHandle, out: &mut Vec<Step>) {
+    let mut step = |name: &'static str, res: Result<String, String>| {
+        let ok = res.is_ok();
+        let detail = res.unwrap_or_else(|e| e);
+        out.push(Step { name, ok, detail });
+    };
+    step("waf-cookie", waf::cookie_selfcheck(app).await);
+    let client = app.state::<Onshape>();
+    step("waf", waf::selfcheck(app, client.client()).await);
+}
+
+/// The assemblies in the cached tab lists, those of `first` first. When there
+/// are none (a fresh install), looks through a few more documents.
+async fn assemblies(
+    app: &AppHandle,
+    first: &Doc,
+    docs: &[Doc],
+) -> Result<Vec<(Doc, Element)>, String> {
+    let mut out = vec![];
+    let ordered = || std::iter::once(first).chain(docs.iter().filter(|d| d.id != first.id));
+    let mut add = |d: &Doc, tabs: Vec<Element>| {
+        let found = tabs.into_iter().filter(|e| e.element_type == "ASSEMBLY");
+        out.extend(found.map(|e| (d.clone(), e)));
+        !out.is_empty()
+    };
+    let mut any = false;
+    for d in ordered() {
+        if let Some(els) = data::raw_elements(app, &d.id).await? {
+            any |= add(d, els.items);
+        }
+    }
+    if !any {
+        for d in ordered().take(MAX_LOOKUPS) {
+            let els = data::get_elements(app, d, Refresh::None).await?;
+            if add(d, els.data.items) {
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
 async fn steps(app: &AppHandle, out: &mut Vec<Step>) -> Result<(), String> {
     let mut step = |name: &'static str, ok: bool, detail: String| {
         out.push(Step { name, ok, detail });
     };
-
-    if waf_only() {
-        let res = waf::cookie_selfcheck(app).await;
-        step("waf-cookie", res.is_ok(), res.unwrap_or_else(|e| e));
-        let res = waf::selfcheck(app, app.state::<Onshape>().client()).await;
-        step("waf", res.is_ok(), res.unwrap_or_else(|e| e));
-        return Ok(());
-    }
 
     let docs = data::get_docs(app, Refresh::Normal).await?;
     let n = docs.data.items.len();
@@ -227,7 +362,7 @@ async fn steps(app: &AppHandle, out: &mut Vec<Step>) -> Result<(), String> {
         format!("{} bytes -> {}", res.bytes, res.file),
     );
     // Nothing changed since that export, so its Save button must not be yellow.
-    let check = data::check_exports(app).await?;
+    let check = data::check_exports(app, false).await?;
     step(
         "change-check",
         check.docs.is_some() && !check.stale.contains(&key),
@@ -304,24 +439,10 @@ async fn steps(app: &AppHandle, out: &mut Vec<Step>) -> Result<(), String> {
     // Assembly export (translation: start, poll, download). Candidates come
     // from cached element lists, test document first; an empty assembly fails
     // after 1 call, so try a few.
-    let mut candidates = vec![];
-    for d in std::iter::once(&doc).chain(docs.data.items.iter().filter(|d| d.id != doc.id)) {
-        if let Some(els) = data::raw_elements(app, &d.id).await? {
-            for e in els
-                .items
-                .into_iter()
-                .filter(|e| e.element_type == "ASSEMBLY")
-            {
-                candidates.push((d.clone(), e));
-            }
-        }
-        if candidates.len() >= 3 {
-            break;
-        }
-    }
+    let assemblies = assemblies(app, &doc, &docs.data.items).await?;
     let mut tried = vec![];
     let mut done = None;
-    for (d, el) in candidates.into_iter().take(3) {
+    for (d, el) in assemblies.iter().take(3).cloned() {
         let key = export_key(&d.id, &el.id, None, None);
         let label = format!("{}/{}", d.name, el.name);
         let target = ExportTarget {
@@ -350,7 +471,7 @@ async fn steps(app: &AppHandle, out: &mut Vec<Step>) -> Result<(), String> {
                     res.bytes, res.file
                 ),
             );
-            let check = data::check_exports(app).await?;
+            let check = data::check_exports(app, false).await?;
             step(
                 "assembly-change-check",
                 !check.stale.contains(&key),
@@ -360,25 +481,17 @@ async fn steps(app: &AppHandle, out: &mut Vec<Step>) -> Result<(), String> {
         None => step(
             "assembly-export",
             tried.is_empty(),
-            format!("no assembly exported: {tried:?}"),
+            if tried.is_empty() {
+                "SKIPPED: no assembly found".into()
+            } else {
+                format!("no assembly exported: {tried:?}")
+            },
         ),
     }
 
     // Single assembly instances: two instances of one part in different
     // configurations must export different geometry (proves the configuration
     // reaches Onshape). Else any one instance. Lists cost 1+ call each.
-    let mut assemblies = vec![];
-    for d in std::iter::once(&doc).chain(docs.data.items.iter().filter(|d| d.id != doc.id)) {
-        if let Some(els) = data::raw_elements(app, &d.id).await? {
-            for e in els
-                .items
-                .into_iter()
-                .filter(|e| e.element_type == "ASSEMBLY")
-            {
-                assemblies.push((d.clone(), e));
-            }
-        }
-    }
     let mut any = None;
     let mut pair = None;
     for (d, el) in assemblies.into_iter().take(8) {
@@ -438,7 +551,7 @@ async fn steps(app: &AppHandle, out: &mut Vec<Step>) -> Result<(), String> {
                     ra.file, rb.file
                 ),
             );
-            let check = data::check_exports(app).await?;
+            let check = data::check_exports(app, false).await?;
             step(
                 "instance-change-check",
                 !check.stale.contains(&key),
@@ -511,4 +624,70 @@ fn describe_tree(nodes: &[TabNode], items: &[Element]) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::tests::TempDir;
+
+    fn put(root: &Path, rel: &str, text: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn read(root: &Path, rel: &str) -> String {
+        std::fs::read_to_string(root.join(rel)).unwrap()
+    }
+
+    #[test]
+    fn writes_in_the_scratch_folder_leave_the_users_files_alone() {
+        let (real, tmp) = (TempDir::new(), TempDir::new());
+        let scratch = tmp.0.join("scratch");
+        put(&real.0, "cache/exported.json", "tracked");
+        put(&real.0, "cache/thumbs/parts/a.png", "png");
+        put(&real.0, "exports/doc/part.stl", "mesh");
+        put(&real.0, "settings.json", "{}");
+        put(&scratch, "exports/old.stl", "left by a crashed run");
+        let before = user_files(&real.0).unwrap();
+        assert_eq!(before.iter().map(BTreeMap::len).sum::<usize>(), 3);
+
+        seed_scratch(&real.0, &scratch).unwrap();
+        assert_eq!(read(&scratch, "cache/exported.json"), "tracked");
+        assert_eq!(read(&scratch, "cache/thumbs/parts/a.png"), "png");
+        assert!(!scratch.join("exports").exists());
+        assert!(!scratch.join("settings.json").exists());
+
+        put(&scratch, "cache/exported.json", "changed");
+        put(&scratch, "exports/doc/part.stl", "new mesh");
+        remove_dir(&scratch).unwrap();
+        assert!(!scratch.exists());
+        assert_eq!(user_files(&real.0).unwrap(), before);
+        assert_eq!(read(&real.0, "exports/doc/part.stl"), "mesh");
+    }
+
+    #[test]
+    fn a_changed_added_or_removed_user_file_is_noticed() {
+        let real = TempDir::new();
+        put(&real.0, "exports/a.stl", "mesh");
+        let before = user_files(&real.0).unwrap();
+        put(&real.0, "exports/a.stl", "other mesh");
+        assert_ne!(user_files(&real.0).unwrap(), before);
+        put(&real.0, "exports/a.stl", "mesh");
+        put(&real.0, "cache/new.json", "x");
+        assert_ne!(user_files(&real.0).unwrap(), before);
+        std::fs::remove_file(real.0.join("exports/a.stl")).unwrap();
+        std::fs::remove_file(real.0.join("cache/new.json")).unwrap();
+        assert_ne!(user_files(&real.0).unwrap(), before);
+    }
+
+    #[test]
+    fn a_fresh_install_has_nothing_to_copy() {
+        let (real, tmp) = (TempDir::new(), TempDir::new());
+        let scratch = tmp.0.join("scratch");
+        seed_scratch(&real.0.join("missing"), &scratch).unwrap();
+        assert!(scratch.is_dir());
+        assert!(user_files(&real.0).unwrap().iter().all(BTreeMap::is_empty));
+    }
 }

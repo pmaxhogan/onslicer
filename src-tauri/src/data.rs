@@ -31,19 +31,30 @@ use crate::configs::Configuration;
 use crate::files;
 use crate::model::*;
 use crate::onshape::{api_url, error_chain, Onshape, ANY, JSON_ACCEPT};
+use crate::selftest;
 use crate::settings::now_iso;
 
 const MAX_DOCS: usize = 200;
 
 // ---------- paths and file helpers ----------
 
+/// Where the caches and exports live: the app data dir, or for the selftest a
+/// throwaway folder, so that it can never overwrite a real export.
 pub fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    if selftest::requested() {
+        return Ok(selftest::scratch_dir());
+    }
+    app_data_dir(app)
+}
+
+/// The real app data dir, also in a selftest.
+pub fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_data_dir()
         .map_err(|e| format!("no app data dir: {e}"))
 }
 
-/// `rel` ('/'-separated) under the app data dir.
+/// `rel` ('/'-separated) under `data_dir`.
 pub fn data_path(app: &AppHandle, rel: &str) -> Result<PathBuf, String> {
     let mut path = data_dir(app)?;
     path.extend(rel.split('/'));
@@ -1265,8 +1276,9 @@ async fn resave_record(
 /// call), then each exported-from document's element list only when that
 /// document changed (`get_elements` refetches on a new modifiedAt).
 ///
-/// While a pause Onshape asked for lasts, this fails without a call.
-pub async fn check_exports(app: &AppHandle) -> Result<ExportCheck, String> {
+/// While a pause Onshape asked for lasts, this fails without a call; with
+/// `background` also when API calls have to be saved (quota.rs).
+pub async fn check_exports(app: &AppHandle, background: bool) -> Result<ExportCheck, String> {
     let path = records_path(app)?;
     let records = read_records(&path).await?;
     if records.items.is_empty() {
@@ -1275,6 +1287,9 @@ pub async fn check_exports(app: &AppHandle) -> Result<ExportCheck, String> {
             due: vec![],
             docs: None,
         });
+    }
+    if background {
+        onshape(app).background_allowed(app)?;
     }
     if let Some(left) = onshape(app).paused() {
         return Err(format!(
