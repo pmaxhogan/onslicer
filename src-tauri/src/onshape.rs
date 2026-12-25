@@ -67,7 +67,7 @@ fn retry_after(headers: &HeaderMap) -> Option<Duration> {
 }
 
 /// "45 s", "12 min", rounded up.
-fn human(d: Duration) -> String {
+pub(crate) fn human(d: Duration) -> String {
     let secs = d.as_secs_f64().ceil() as u64;
     if secs < 120 {
         format!("{secs} s")
@@ -75,6 +75,10 @@ fn human(d: Duration) -> String {
         format!("{} min", secs.div_ceil(60))
     }
 }
+
+/// How many times one request may be retried after a 401 or 403: with a
+/// session that has changed since, then after a new sign-in.
+pub(crate) const AUTH_TRIES: usize = 2;
 
 /// How many times one request may go through the WAF check. Two, because
 /// the first token picked up can be a stale one left in the webview.
@@ -187,8 +191,8 @@ impl Onshape {
     /// sibling *.onshape.com host; an automatic redirect would drop the auth
     /// headers on that cross-origin hop, so redirects are followed here (at
     /// most 5) and auth is re-attached while the URL stays on onshape.com.
-    /// On a 401/403 from Onshape, auth gets one chance to refresh its
-    /// credentials, after which the request starts over once.
+    /// On a 401/403 from Onshape, auth gets a chance to refresh its
+    /// credentials, after which the request starts over (`AUTH_TRIES`).
     pub async fn get(&self, app: &AppHandle, start: Url, accept: &str) -> Result<Response, String> {
         self.send(app, Method::GET, start, accept, None).await
     }
@@ -216,7 +220,7 @@ impl Onshape {
         let auth = app.state::<Auth>();
         let mut url = start.clone();
         let mut hops = 0;
-        let mut retried = false;
+        let mut auth_tries = 0;
         let mut waf_tries = 0;
         let mut waited = false;
         while hops < MAX_HOPS {
@@ -232,8 +236,10 @@ impl Onshape {
                 req = req.timeout(SMALL_TIMEOUT);
             }
             let waf_token = if onshape { self.waf_token() } else { None };
+            let mut sent = None;
             if onshape {
-                let mut headers = auth.headers_for(app, &url).await?;
+                let mut headers;
+                (headers, sent) = auth.headers_for(app, &url).await?;
                 if let Some(t) = &waf_token {
                     add_cookie(&mut headers, waf::TOKEN_COOKIE, t)?;
                 }
@@ -285,17 +291,17 @@ impl Onshape {
             }
             if onshape && status.as_u16() < 400 {
                 self.count_call(app);
-                auth.note_response_cookies(res.headers());
+                auth.note_response_cookies(sent.as_ref(), res.headers());
                 if let Some(t) = waf::token_from_response(res.headers()) {
                     self.set_waf_token(t);
                 }
             }
             if onshape
-                && !retried
+                && auth_tries < AUTH_TRIES
                 && (status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN)
             {
-                retried = true;
-                if auth.handle_auth_failure(app).await? {
+                auth_tries += 1;
+                if auth.handle_auth_failure(app, status, sent.as_ref()).await? {
                     url = start.clone();
                     hops = 0;
                     continue;
