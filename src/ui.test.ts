@@ -287,9 +287,13 @@ describe("tabLayout", () => {
 
 describe("metered API calls", () => {
   it("sums up the calls against the plan's limit", () => {
-    expect(keyUsageSummary({ today: 12, year: 1340, limit: 5000, dayBudget: 13 })).toBe(
+    const usage = { today: 12, year: 1340, limit: 5000, dayBudget: 13, refused: false };
+    expect(keyUsageSummary(usage)).toBe(
       "1,340 of 5,000 API calls used in the last 365 days, 12 today. " +
         "Change checks and auto-save stop for the day at 13.",
+    );
+    expect(keyUsageSummary({ ...usage, refused: true })).toMatch(
+      /^1,340 of .* used up \(402\).*paused/,
     );
   });
 

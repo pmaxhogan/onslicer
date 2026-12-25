@@ -137,7 +137,9 @@ export function keyUsageSummary(u: KeyUsage): string {
   const n = (x: number) => x.toLocaleString("en-US");
   return (
     `${n(u.year)} of ${n(u.limit)} API calls used in the last 365 days, ${n(u.today)} today. ` +
-    `Change checks and auto-save stop for the day at ${n(u.dayBudget)}.`
+    (u.refused
+      ? "Onshape says the limit is used up (402): change checks and auto-save are paused for today."
+      : `Change checks and auto-save stop for the day at ${n(u.dayBudget)}.`)
   );
 }
 

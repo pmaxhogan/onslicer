@@ -292,6 +292,14 @@ impl Onshape {
                 ));
             }
             if onshape && status == StatusCode::PAYMENT_REQUIRED {
+                if metered {
+                    self.note_limit_hit(app);
+                    return Err(
+                        "Onshape says this account's yearly API call limit is used up (402). \
+                         Signing in without API keys (Settings) is not limited"
+                            .into(),
+                    );
+                }
                 self.pause(MAX_PAUSE);
                 return Err(
                     "this Onshape account has used up its API call allocation (402)".into(),
@@ -358,18 +366,30 @@ impl Onshape {
             if let Ok(v) = serde_json::to_value(&log) {
                 store.set(settings::API_KEY_CALLS, v);
             }
+            store.delete(settings::API_LIMIT_HIT_ON);
+        }
+    }
+
+    /// Onshape refused a key call with 402. That goes over our own count and
+    /// holds until a key call gets through, or the day ends.
+    fn note_limit_hit(&self, app: &AppHandle) {
+        let _guard = self.count_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(store) = settings::store(app) {
+            store.set(settings::API_LIMIT_HIT_ON, quota::day(SystemTime::now()));
         }
     }
 
     fn key_usage(&self, app: &AppHandle) -> KeyUsage {
         let store = settings::store(app).ok();
         let log = store.as_deref().map(call_log).unwrap_or_default();
-        let limit = store
-            .and_then(|s| s.get(settings::API_CALL_LIMIT))
+        let get = |key: &str| store.as_ref().and_then(|s| s.get(key));
+        let limit = get(settings::API_CALL_LIMIT)
             .and_then(|v| v.as_u64())
             .filter(|n| *n > 0)
             .unwrap_or(quota::DEFAULT_LIMIT);
-        log.usage(limit, SystemTime::now())
+        let hit_on = get(settings::API_LIMIT_HIT_ON);
+        let hit_on = hit_on.as_ref().and_then(|v| v.as_str());
+        log.usage(limit, hit_on, SystemTime::now())
     }
 
     /// Fails when background work (change checks, auto-save) has to leave the
