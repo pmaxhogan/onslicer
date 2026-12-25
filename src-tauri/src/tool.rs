@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::sync::watch;
+use tokio::sync::{watch, OnceCell};
 
 const TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -130,6 +130,12 @@ impl Tool for Cli {
         }
         let mut command = self.command();
         command.args(args);
+        // Ours ends it, too (`end`), but not when it is killed itself.
+        static ABLE: OnceCell<Abilities> = OnceCell::const_new();
+        let able = ABLE.get_or_try_init(|| self.abilities()).await;
+        if able.is_ok_and(|a| a.parent_pid) {
+            command.args(["--parent-pid", &std::process::id().to_string()]);
+        }
         let out = output(command, TIMEOUT, ending()).await?;
         let code = out.status.code().unwrap_or(-1);
         match serde_json::from_slice(&out.stdout) {
@@ -154,6 +160,8 @@ pub struct Abilities {
     pub reading: bool,
     /// Take an answer to whether a new body is the same part as an old one.
     pub same_part: bool,
+    /// End when the program that started it is gone.
+    pub parent_pid: bool,
 }
 
 const TOO_OLD: &str = "This build's project tool is older than the app expects";
@@ -170,6 +178,7 @@ impl Abilities {
             group: contract >= 2,
             reading: has("reading"),
             same_part: has("same-part"),
+            parent_pid: has("parent-pid"),
         })
     }
 
@@ -261,6 +270,8 @@ pub struct Unsure {
     pub replaced: Vec<Replaced>,
     /// Which question about `replaced` this is, to be named with a yes.
     pub replaced_id: String,
+    /// How many of the projects from before an update are kept.
+    pub backups: Option<u64>,
     /// In mm, along x, y and z.
     pub size_before: Vec<f64>,
     pub size_after: Vec<f64>,
@@ -351,6 +362,12 @@ fn refusal(finding: &Value, said: String) -> String {
         (Some("split-part"), Some("equal-bodies")) => {
             "It is one of several equal bodies of its mesh, and nothing says which one"
         }
+        // Only for a part without a guid, as an older version of the slicer saves it.
+        (Some("different-part"), _) => {
+            return "It changed a lot, and the project does not say for certain that it is this \
+                    part. Open the project, save it, close it, and update again."
+                .into();
+        }
         // Tools before contract 4 give no reason.
         (Some("split-part"), _) => {
             "It was split off from its mesh, and nothing says which body of it this is"
@@ -409,9 +426,10 @@ pub fn skipped(json: &Value) -> Vec<String> {
     all.map(|s| text(&s["link"])).collect()
 }
 
-/// `current`: the tool says its contract in each result, as it does since
-/// it takes an answer to the question.
-fn unsure(u: &Value, current: bool) -> Unsure {
+/// `json`: the whole result. The tool says its contract in it since it takes an
+/// answer to the question.
+fn unsure(u: &Value, json: &Value) -> Unsure {
+    let current = json["contract"].is_u64();
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
     let sizes = |v: &Value| list(v).iter().filter_map(Value::as_f64).collect();
     let unclear = list(&u["reasons"]).contains(&"cut-inferred-ambiguous".into());
@@ -449,6 +467,7 @@ fn unsure(u: &Value, current: bool) -> Unsure {
         stuck,
         replaced,
         replaced_id: text(&u["replaced_id"]),
+        backups: json["policy"]["keep_backups"].as_u64(),
         size_before: sizes(&u["size_before"]),
         size_after: sizes(&u["size_after"]),
         stayed: u["stayed"].as_f64(),
@@ -483,11 +502,8 @@ pub fn outcome(code: i32, json: &Value) -> Outcome {
                 return Outcome::Moved { parts };
             }
             let all = json["decision"]["unsure"].as_array();
-            let parts: Vec<_> = {
-                let current = json["contract"].is_u64();
-                let all = all.into_iter().flatten();
-                all.map(|u| unsure(u, current)).collect()
-            };
+            let all = all.into_iter().flatten();
+            let parts: Vec<_> = all.map(|u| unsure(u, json)).collect();
             // Every part we name has a link, and the answer goes by it.
             let mute = |p: &Unsure| {
                 let replaced = !p.replaced.is_empty();
@@ -542,6 +558,33 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
             assert_eq!(size(), before);
         }
+    }
+
+    #[test]
+    fn a_question_says_how_many_projects_are_kept() {
+        let body = json!({ "part": "a_2", "size_before": [], "size_after": [] });
+        let asked =
+            json!({ "link": "l_1", "mesh_file": "a.stl", "replaced_id": "0f", "replaced": [body] });
+        let mut answer = json!({ "contract": 5, "decision": { "unsure": [asked] } });
+        for (policy, kept) in [(json!(null), None), (json!({ "keep_backups": 3 }), Some(3))] {
+            answer["policy"] = policy;
+            let Outcome::Unsure { parts } = outcome(4, &answer) else {
+                panic!("not a question");
+            };
+            assert_eq!(parts[0].backups, kept);
+        }
+    }
+
+    #[test]
+    fn a_part_that_is_not_named_for_certain_is_refused_with_a_way_out() {
+        let text = "name the part with --part guid:<guid>";
+        let no =
+            json!({ "level": "refuse", "code": "different-part", "name": "a.stl", "text": text });
+        let Outcome::Refused { reasons } = outcome(3, &json!({ "findings": [no] })) else {
+            panic!("not refused");
+        };
+        assert!(reasons[0].starts_with("a.stl: It changed a lot"));
+        assert!(reasons[0].contains("Open the project, save it"));
     }
 
     #[test]

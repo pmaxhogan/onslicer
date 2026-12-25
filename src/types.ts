@@ -303,6 +303,8 @@ export interface UnsurePart {
   // closed projects.
   replaced?: { part: string; sizeBefore: number[]; sizeAfter: number[] }[];
   replacedId?: string;
+  // How many of the projects from before an update are kept.
+  backups?: number | null;
   sizeBefore: number[];
   sizeAfter: number[];
   stayed: number | null;

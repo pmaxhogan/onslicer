@@ -125,6 +125,9 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   to that very question (`replaced_id`), never by itself.
 - Every answer of the user holds only for what was asked about (`Answers::project_state`: the saved project, and the new
   version of each part); anything else in the call gives "changed", and the user is asked again.
+- An update must not change link data that nothing else changes (no new time in it): the tool would write the project, and
+  only the last few backups are kept.
+- A part without a guid, from an older version of the slicer, goes to the tool as `part:<object>/<index>` (`project::target`).
 - What an open project has and its file does not is in `Checks::unsaved` / `added`: go by it, not only by the file.
 - Whether a project is ahead of this computer is decided by Onshape's own time of the document (`doc_modified_at`), not
   by a clock of ours.

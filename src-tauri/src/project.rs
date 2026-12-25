@@ -468,7 +468,8 @@ async fn swap_all(
         }
         change_entry(entry, change, &now);
     }
-    sign(data, &now);
+    // Not signed: when the user skips all of them, the tool must find nothing
+    // new in `data`, or it writes the project and spends a backup on it.
     Ok(swaps)
 }
 
@@ -524,7 +525,9 @@ fn was_asked(asked: Option<&str>, now: Option<&str>) -> bool {
 /// finds now, since the app gives new guids to the pieces of a cut.
 #[derive(Default, Debug, PartialEq)]
 struct Target {
-    guids: Vec<String>,
+    /// `guid:<guid>`, or `part:<object>/<index>` for one without a guid, as an
+    /// older app saves them.
+    parts: Vec<String>,
     /// The project keeps no mesh for the link, so the tool gets the old one.
     /// Given in place of a kept one, it can stop the update.
     need_old: bool,
@@ -540,22 +543,28 @@ fn target(seen: &Value, link: &str) -> Target {
     let find = |at: &Value| {
         let object = objects.iter().find(|o| o["id"] == at["object_id"])?;
         let parts = object["parts"].as_array()?;
-        parts.iter().find(|p| p["index"] == at["part"]).cloned()
+        let part = parts.iter().find(|p| p["index"] == at["part"])?;
+        let name = match part["guid"].as_str() {
+            Some(guid) if !guid.is_empty() => format!("guid:{guid}"),
+            _ => format!("part:{}/{}", at["object_id"], at["part"]),
+        };
+        Some((name, part.clone()))
     };
-    let whole: Vec<Value> = list(&entry["parts"]).iter().filter_map(find).collect();
-    let pieces: Vec<Value> = list(&entry["pieces"]).iter().filter_map(find).collect();
-    let cut = pieces.iter().filter(|p| !p["source"]["cut_from"].is_null());
-    let mut parts: Vec<&Value> = whole.iter().chain(cut).collect();
+    let whole: Vec<_> = list(&entry["parts"]).iter().filter_map(find).collect();
+    let pieces: Vec<_> = list(&entry["pieces"]).iter().filter_map(find).collect();
+    let cut = pieces
+        .iter()
+        .filter(|(_, p)| !p["source"]["cut_from"].is_null());
+    let mut parts: Vec<_> = whole.iter().chain(cut).collect();
     if parts.is_empty() {
         // Split off: the tool says what it cannot do with them.
         parts = pieces.iter().collect();
     }
-    let guid = |p: &&Value| p["guid"].as_str().map(String::from);
     let data = list(&seen["link_data"]["links"]);
     let kept = data.iter().filter(|l| l["id"] == link);
     let mut kept = kept.filter_map(|l| l["applied"]["src_entry"].as_str());
     Target {
-        guids: parts.iter().filter_map(guid).collect(),
+        parts: parts.into_iter().map(|(name, _)| name.clone()).collect(),
         need_old: !kept.any(|entry| !entry.is_empty()),
     }
 }
@@ -659,8 +668,8 @@ async fn update_again(
     update_once(tool, project, changes, answers).await
 }
 
-fn part_arg(guid: &str, file: &Path) -> OsString {
-    let mut arg = OsString::from(format!("guid:{guid}="));
+fn part_arg(part: &str, file: &Path) -> OsString {
+    let mut arg = OsString::from(format!("{part}="));
     arg.push(file);
     arg
 }
@@ -679,7 +688,7 @@ async fn update_once(
     let (here, away): (Vec<_>, Vec<_>) = changes
         .iter()
         .cloned()
-        .partition(|c| !target(&seen, &c.link).guids.is_empty());
+        .partition(|c| !target(&seen, &c.link).parts.is_empty());
     let away: Vec<_> = away
         .iter()
         .map(|c| {
@@ -706,10 +715,10 @@ async fn update_once(
         ];
         for swap in &swaps {
             let to = target(&seen, &swap.link);
-            for guid in &to.guids {
-                args.extend(["--part".into(), part_arg(guid, &swap.file)]);
+            for part in &to.parts {
+                args.extend(["--part".into(), part_arg(part, &swap.file)]);
                 if let Some(old) = swap.old.as_ref().filter(|_| to.need_old) {
-                    args.extend(["--old-part".into(), part_arg(guid, old)]);
+                    args.extend(["--old-part".into(), part_arg(part, old)]);
                 }
             }
         }
@@ -1729,16 +1738,19 @@ pub mod tests {
                 part(0, "a", json!(null), ""),
                 part(1, "b", json!("lid.stl"), ""),
                 part(2, "c", json!(null), "name"),
-                part(3, "d", json!(null), "mesh"),
+                part(3, "", json!(null), "mesh"),
             ];
             let seen = json!({ "links": [link], "objects": [{ "id": 7, "parts": parts }] });
-            target(&seen, "l_1").guids.join(",")
+            target(&seen, "l_1").parts.join(",")
         };
-        assert_eq!(of(link("applied", json!([at(0)]), json!([at(1)]))), "a,b");
-        assert_eq!(of(link("unverified", json!([at(0)]), json!([]))), "a");
+        assert_eq!(
+            of(link("applied", json!([at(0)]), json!([at(1)]))),
+            "guid:a,guid:b"
+        );
+        assert_eq!(of(link("unverified", json!([at(0)]), json!([]))), "guid:a");
         // Nothing but split-off bodies.
         let split = link("only-pieces", json!([]), json!([at(2), at(3)]));
-        assert_eq!(of(split.clone()), "c,d");
+        assert_eq!(of(split.clone()), "guid:c,part:7/3");
         assert_eq!(of(link("no-part", json!([]), json!([]))), "");
         assert_eq!(target(&json!({}), "l_1"), Target::default());
 
@@ -2042,8 +2054,8 @@ pub mod tests {
         let mut args: Vec<OsString> = vec!["update".into(), made[0].clone().into()];
         args.extend(["--link-data".into(), file.into(), "--part".into()]);
         let inspect = || tool.run(vec!["inspect".into(), made[0].clone().into()]);
-        let guids = target(&inspect().await.unwrap().1, id.as_str().unwrap()).guids;
-        args.push(part_arg(&guids[0], &made[0].with_file_name("JHD.stl")));
+        let named = target(&inspect().await.unwrap().1, id.as_str().unwrap()).parts;
+        args.push(part_arg(&named[0], &made[0].with_file_name("JHD.stl")));
         let (code, said) = tool.run(args).await.unwrap();
         assert!(matches!(code, 0 | 6), "{said}");
         let states = |seen: Value| -> Vec<Value> {
@@ -2259,11 +2271,14 @@ pub mod tests {
         part.pinned.file = dir.0.join("new.stl");
         part.pinned.export.fp = crate::mesh::fingerprint(&new).unwrap();
         std::fs::write(&part.pinned.file, new).unwrap();
+        let change = [change("l_0", &part)];
+        // Writes the link data of the sample as ours are, once.
+        let careful = Answers::careful();
+        update(&tool, &project, &change, &careful).await.unwrap();
         let before = (
             std::fs::read(&project).unwrap(),
             std::fs::read(&mesh).unwrap(),
         );
-        let change = [change("l_0", &part)];
         let same = || {
             let now = (std::fs::read(&project), std::fs::read(&mesh));
             (now.0.unwrap(), now.1.unwrap()) == before
@@ -2278,6 +2293,7 @@ pub mod tests {
             };
             assert_eq!(parts[0].replaced[0].part, "part.stl_3");
             assert_eq!(parts[0].replaced[0].size_after.len(), 3);
+            assert!(parts[0].backups.is_some());
             parts[0].replaced_id.clone()
         };
         let yes = async |id: String| Answers {
@@ -2305,6 +2321,77 @@ pub mod tests {
         let kept = std::fs::read_dir(dir.0.join(".onslicer/backups")).unwrap();
         let mut kept = kept.map(|f| std::fs::read(f.unwrap().path()).unwrap());
         assert!(kept.any(|f| f == before.0));
+    }
+
+    /// An older app saves projects whose parts have no guid.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_updates_the_right_part_without_a_guid() {
+        use std::io::Read;
+        let tool = crate::tool::Cli::find().unwrap();
+        let template = PathBuf::from(std::env::var_os("ONSLICER_TEMPLATE").unwrap());
+        let dir = TempDir::new();
+        let both = parts(&dir.0.join("cache"), &sources("e1", &["JHD", "JFD"])).await;
+        let made = create(&tool, &dir.0, "box", &template, &both, PER_PART).await;
+        let project = made.unwrap().path.unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&project).unwrap()).unwrap();
+        let mut entries = vec![];
+        for i in 0..zip.len() {
+            let (mut entry, mut bytes) = (zip.by_index(i).unwrap(), vec![]);
+            entry.read_to_end(&mut bytes).unwrap();
+            let name = entry.name().unwrap().to_string();
+            if name == "Metadata/model_settings.config" {
+                let text = String::from_utf8(bytes).unwrap();
+                let mut pieces = text.split(" uuid=\"");
+                let first = pieces.next().unwrap().to_string();
+                let rest = pieces.map(|p| p.split_once('"').unwrap().1);
+                bytes = rest.fold(first, |all, p| all + p).into_bytes();
+            }
+            entries.push((name, bytes));
+        }
+        let entries: Vec<_> = entries.iter().map(|(n, b)| (n.as_str(), &b[..])).collect();
+        write_zip(&project, &entries);
+
+        let links = linked(&project).links;
+        let look = async || {
+            let (_, seen) = tool
+                .run(vec!["inspect".into(), project.clone().into()])
+                .await
+                .unwrap();
+            let hash = |link: &crate::link::Link| {
+                let at = seen["links"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|l| l["id"] == link.id.as_str());
+                let at = at.unwrap()["parts"][0].clone();
+                let object = seen["objects"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|o| o["id"] == at["object_id"]);
+                object.unwrap()["parts"][0]["mesh"]["hash"].clone()
+            };
+            (
+                target(&seen, &links[0].id).parts,
+                hash(&links[0]),
+                hash(&links[1]),
+            )
+        };
+        let (named, one, two) = look().await;
+        assert!(named[0].starts_with("part:"), "{named:?}");
+        let fake = Fake::new();
+        fake.change("mid2", &[("e1", "t2")], 5.5);
+        let s = state(&fake, &dir.0.join("cache"), "2").await;
+        let export = pinned::export(&fake, &dir.0.join("cache"), &links[0].source, &s).await;
+        let new = change(&links[0].id, &NewPart::new(export.unwrap(), &s));
+        let done = update(&tool, &project, &[new], &Answers::default())
+            .await
+            .unwrap();
+        assert_eq!(done.updated, 1, "{done:?}");
+        let (_, now_one, now_two) = look().await;
+        assert!(now_one != one);
+        assert_eq!(now_two, two, "the other part has its own mesh");
     }
 
     /// The mesh beside a project can be older than the one inside.

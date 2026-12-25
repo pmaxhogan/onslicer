@@ -106,11 +106,12 @@ export function question(outcome: Outcome): Question | null {
     const where =
       "This was cut in the slicer without a record of the cut, and the pieces fit more than " +
       "one. Where was it cut? Positions are those in the Onshape part.";
+    const kept = replaced[0]?.backups;
     const same =
       "One body of a split part is gone in Onshape, and another one is new. Is it the same part " +
       "after a large change? If not, delete the old one in the slicer and update again. " +
       "A yes cannot be undone here, but the project from before is kept beside it, in " +
-      ".onslicer/backups.";
+      `.onslicer/backups${kept ? `, for the next ${plural(kept, "update")}` : ""}.`;
     return {
       text: [...(unclear.length ? [where] : []), ...(replaced.length ? [same] : [])].join("\n\n"),
       parts: [

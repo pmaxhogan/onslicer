@@ -94,13 +94,15 @@ describe("an old cut that can be read in several ways", () => {
 
 describe("a body of a split part that may be another one now", () => {
   const body = (part: string) => ({ part, sizeBefore: [10, 15, 10], sizeAfter: [4, 4, 30] });
-  const lid = { ...unsure("lid"), replaced: [body("lid.stl_2")], replacedId: "0f" };
+  const lid = { ...unsure("lid"), replaced: [body("lid.stl_2")], replacedId: "0f", backups: 5 };
   const ask = (...parts: UnsurePart[]) => question({ kind: "unsure", parts });
 
   it("is never proposed to be the same, and comes before updating anyway", () => {
     const asked = ask(unsure("pin"), lid);
     expect(asked?.parts).toHaveLength(1);
     expect(asked?.parts[0].lines).toEqual(["lid.stl_2: 10 x 15 x 10 mm before, 4 x 4 x 30 mm now"]);
+    expect(asked?.text).toContain("kept beside it, in .onslicer/backups, for the next 5 updates.");
+    expect(ask({ ...lid, backups: null })?.text).toContain("in .onslicer/backups.");
     expect(asked?.choices.map((c) => c.answers)).toEqual([{}]);
     const options = asked?.parts[0].options;
     expect(options?.map((o) => o.first)).toEqual([false, true]);
