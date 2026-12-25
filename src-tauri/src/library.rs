@@ -18,7 +18,7 @@ use crate::link::{self, Link, LinkedProject};
 use crate::names::cleaned;
 use crate::pinned::{self, Snapshots};
 use crate::settings;
-use crate::source::{is_gone, sig16};
+use crate::source::{is_gone, mesh_signature, sig16};
 use crate::updates;
 
 /// `<Library>/<Project>/<project>.3mf`, and room for the owner's own folders.
@@ -251,6 +251,8 @@ pub struct Known {
     /// Its revision in Onshape, and when its document was last changed then.
     pub sig: Option<String>,
     pub modified_at: Option<String>,
+    /// When that was read, by our clock. None: nobody read its document.
+    pub read_at: Option<String>,
     /// The part, its tab or its assembly is not there any more.
     pub gone: bool,
     /// The mesh hash of the cached export of that revision.
@@ -271,10 +273,19 @@ pub fn link_state(link: &Link, known: &Known) -> LinkState {
         return LinkState::SourceMissing;
     }
     // A project from another computer can be ahead of what this one has seen.
-    if let (Some(used), Some(seen)) = (&link.modified_at, &known.modified_at) {
-        if used > seen {
-            return LinkState::NotChecked;
+    let ahead = match (&link.modified_at, &known.modified_at) {
+        (Some(used), Some(seen)) if used != seen => used > seen,
+        // Onshape's times do not say it: links from before they were kept have
+        // none, and an edit right before a send leaves the time of the state
+        // before it. Then by our clocks, but only when there are two meshes.
+        _ => {
+            let used = link.sig.as_deref().map(mesh_signature);
+            let read = known.read_at.is_some() && link.exported_at > known.read_at;
+            read && used != Some(mesh_signature(sig))
         }
+    };
+    if ahead {
+        return LinkState::NotChecked;
     }
     match (&known.fp_cad, &link.fp_cad) {
         (Some(new), Some(used)) if new == used => LinkState::Current,
@@ -733,6 +744,7 @@ mod tests {
             sig: Some("e:t0".into()),
             gone: false,
             modified_at: Some("2026-11-01T00:00:00.000Z".into()),
+            read_at: Some("2026-12-01T09:00:00.000Z".into()),
             fp_cad: Some("other".into()),
         };
         assert_eq!(
@@ -759,6 +771,45 @@ mod tests {
         assert_eq!(link_state(&link, &version), LinkState::Current);
         link.detached = true;
         assert_eq!(link_state(&link, &old), LinkState::Detached);
+    }
+
+    #[test]
+    fn an_older_mesh_is_not_offered_as_an_update() {
+        let raw = link_json("l_1", &part(), "e:t1", "abc");
+        let data = serde_json::json!({ "schema": link::SCHEMA, "links": [raw] });
+        let mut link = link::parse(&data).unwrap().links.remove(0);
+        let (nine, ten) = ("2026-12-01T09:00:00.000Z", "2026-12-01T10:00:00.000Z");
+        let time = Some("2026-12-01T00:00:00.000Z".to_string());
+        let known = |modified_at: &Option<String>, read_at: &str, sig: &str| Known {
+            sig: Some(sig.into()),
+            modified_at: modified_at.clone(),
+            read_at: Some(read_at.into()),
+            gone: false,
+            fp_cad: Some("other".into()),
+        };
+        // Links from before `doc_modified_at` have no time. An edit within the
+        // minute before a send gives the new revision the time of the old one.
+        for (used, seen) in [(&None, &time), (&time, &time), (&time, &None)] {
+            link.modified_at.clone_from(used);
+            link.exported_at = Some(ten.into());
+            let state = link_state(&link, &known(seen, nine, "e:t0"));
+            assert_eq!(state, LinkState::NotChecked, "{used:?} {seen:?}");
+            link.exported_at = Some(nine.into());
+            let state = link_state(&link, &known(seen, ten, "e:t2"));
+            assert_eq!(state, LinkState::UpdateAvailable, "{used:?} {seen:?}");
+        }
+        // Onshape's times say which one is newer: our clocks do not matter.
+        link.modified_at.clone_from(&time);
+        link.exported_at = Some(ten.into());
+        let later = Some("2026-12-02T00:00:00.000Z".to_string());
+        let state = link_state(&link, &known(&later, nine, "e:t2"));
+        assert_eq!(state, LinkState::UpdateAvailable);
+        // Only the assembly around the part changed: its mesh cannot go back.
+        link.modified_at = None;
+        link.sig = Some("v:v7|a:m1".into());
+        let mut moved = known(&time, nine, "v:v7|a:m2");
+        moved.fp_cad.clone_from(&link.fp_cad);
+        assert_eq!(link_state(&link, &moved), LinkState::Current);
     }
 
     #[test]

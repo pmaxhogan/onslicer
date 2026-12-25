@@ -100,6 +100,9 @@ pub async fn known(
         modified_at: snapshots
             .get(&source.document_id)
             .and_then(|s| s.modified_at.clone()),
+        read_at: snapshots
+            .get(&source.document_id)
+            .map(|s| s.read_at.clone()),
         fp_cad: hit.map(|p| p.export.fp.cad),
     }
 }
