@@ -17,11 +17,11 @@ use std::time::SystemTime;
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
-use crate::data;
 use crate::model::{export_key, Doc, Element, ExportTarget, Part, Refresh, TabNode};
 use crate::onshape::Onshape;
 use crate::settings;
 use crate::waf;
+use crate::{data, files};
 
 pub const ENV_VAR: &str = "ONSLICER_SELFTEST";
 /// Documents to look through (2 calls each) for an assembly to export.
@@ -44,7 +44,7 @@ pub fn scratch_dir() -> PathBuf {
 /// selftest finds tabs to export. The exports stay behind.
 fn seed_scratch(real: &Path, scratch: &Path) -> io::Result<()> {
     remove_dir(scratch)?;
-    std::fs::create_dir_all(scratch)?;
+    files::private_dir(scratch)?;
     let from = real.join("cache");
     for rel in files_in(&from)?.into_keys() {
         let to = scratch.join("cache").join(&rel);
@@ -185,10 +185,7 @@ pub async fn run_and_exit(app: AppHandle) {
 fn write_result(app: &AppHandle, report: &Report) -> Result<(), String> {
     let path = data::app_data_dir(app)?.join("selftest-result.json");
     let json = serde_json::to_vec_pretty(report).map_err(|e| e.to_string())?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&path, json).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    files::write_sync(&path, &json).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 async fn waf_steps(app: &AppHandle, out: &mut Vec<Step>) {

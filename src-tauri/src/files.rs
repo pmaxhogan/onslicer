@@ -3,9 +3,10 @@
 //! reloading an export, or a crash in the middle of a write, gets the old
 //! file or the new one.
 
+use std::fs::File;
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 /// Windows refuses to rename over a file another program has open (a slicer
@@ -23,28 +24,53 @@ pub async fn write(path: &Path, bytes: Vec<u8>) -> Result<(), String> {
     .map_err(|e| format!("write task failed: {e}"))?
 }
 
-fn write_sync(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn write_sync(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = temp_path(path);
-    let done = write_new(&tmp, bytes).and_then(|()| replace(&tmp, path, bytes));
+    let (file, tmp) = create_temp(|| temp_path(path))?;
+    let done = fill(file, bytes).and_then(|()| replace(&tmp, path, bytes));
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     done
 }
 
-/// A name in the same directory (so the rename stays on one volume) that no
-/// other write uses and no cache file name starts with.
-fn temp_path(path: &Path) -> PathBuf {
-    static COUNTER: AtomicU32 = AtomicU32::new(0);
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    path.with_file_name(format!(".onslicer-{}-{n}.tmp", std::process::id()))
+/// Creates `dir` if need be, for this user only. On Windows the folder above
+/// (`%APPDATA%`) sees to that.
+pub fn private_dir(dir: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
-fn write_new(tmp: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut f = std::fs::File::create(tmp)?;
+/// A name in the same directory (so the rename stays on one volume) that
+/// nobody can guess and no cache file name starts with.
+fn temp_path(path: &Path) -> PathBuf {
+    // Each RandomState has other keys.
+    let n = RandomState::new().build_hasher().finish();
+    path.with_file_name(format!(".onslicer-{n:016x}.tmp"))
+}
+
+/// A new file at one of the paths `name` gives. Never one that exists: it
+/// could be a link to a file elsewhere, which would then be overwritten.
+fn create_temp(mut name: impl FnMut() -> PathBuf) -> io::Result<(File, PathBuf)> {
+    let mut tries = 0;
+    loop {
+        let tmp = name();
+        match File::create_new(&tmp) {
+            Ok(file) => return Ok((file, tmp)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < 5 => tries += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn fill(mut f: File, bytes: &[u8]) -> io::Result<()> {
     f.write_all(bytes)?;
     // Without this a power loss can leave the renamed file empty.
     f.sync_all()
@@ -74,6 +100,7 @@ fn replace(tmp: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     /// A unique directory under the system temp dir, removed on drop.
     pub struct TempDir(pub PathBuf);
@@ -124,6 +151,73 @@ pub mod tests {
         assert!(write_sync(&path, b"x").is_err());
         assert!(path.join("inside").is_dir());
         assert_eq!(names(&t.0), ["busy"]);
+    }
+
+    #[test]
+    fn a_temp_file_is_always_a_new_one() {
+        let t = TempDir::new();
+        let taken = t.0.join("taken");
+        std::fs::write(&taken, b"mine").unwrap();
+        let mut paths = vec![t.0.join("free"), taken.clone()];
+        let (file, tmp) = create_temp(|| paths.pop().unwrap()).unwrap();
+        fill(file, b"x").unwrap();
+        assert_eq!(tmp, t.0.join("free"));
+        // Gives up in the end, and leaves the file alone.
+        assert!(create_temp(|| taken.clone()).is_err());
+        assert_eq!(std::fs::read(&taken).unwrap(), b"mine");
+        assert_ne!(temp_path(&taken), temp_path(&taken));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_the_temp_name_is_not_followed() {
+        let t = TempDir::new();
+        let victim = t.0.join("victim");
+        std::fs::write(&victim, b"mine").unwrap();
+        let link = t.0.join("link");
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        // Also one that leads nowhere yet.
+        let dangling = t.0.join("dangling");
+        std::os::unix::fs::symlink(t.0.join("nowhere"), &dangling).unwrap();
+        let mut paths = vec![t.0.join("free"), dangling, link];
+        let (file, tmp) = create_temp(|| paths.pop().unwrap()).unwrap();
+        fill(file, b"x").unwrap();
+        assert_eq!(tmp, t.0.join("free"));
+        assert_eq!(std::fs::read(&victim).unwrap(), b"mine");
+        assert!(!t.0.join("nowhere").exists());
+    }
+
+    /// A link at the target itself is replaced, not written through.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_the_target_is_replaced() {
+        let t = TempDir::new();
+        let victim = t.0.join("victim");
+        std::fs::write(&victim, b"mine").unwrap();
+        let path = t.0.join("part.stl");
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+        write_sync(&path, b"new").unwrap();
+        assert_eq!(std::fs::read(&victim).unwrap(), b"mine");
+        assert!(!std::fs::symlink_metadata(&path).unwrap().is_symlink());
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_dir_is_closed_to_others_also_when_it_exists() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let t = TempDir::new();
+        let new = t.0.join("a").join("new");
+        private_dir(&new).unwrap();
+        assert_eq!(mode(&new), 0o700);
+        let old = t.0.join("old");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(old.join("file"), b"kept").unwrap();
+        private_dir(&old).unwrap();
+        assert_eq!(mode(&old), 0o700);
+        assert_eq!(std::fs::read(old.join("file")).unwrap(), b"kept");
     }
 
     /// How a program that opens files with the C runtime (fopen) shares them:
