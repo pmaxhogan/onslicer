@@ -107,15 +107,21 @@ pub async fn known(
     }
 }
 
+/// The state that was read for `doc`, if that is still the one it is in.
+async fn unchanged(dir: &Path, doc: &Doc) -> Result<Option<Snapshot>, String> {
+    let ws = data::workspace(doc)?;
+    let same = |s: &Snapshot| s.modified_at == doc.modified_at && s.workspace_id == ws;
+    let known = cached_snapshot(dir, &doc.id).await;
+    Ok(known.filter(|s| doc.modified_at.is_some() && same(s)))
+}
+
 /// The current state of a document: 2 calls when it changed since the last
 /// time, else none. Without a modifiedAt it cannot be known to be unchanged.
 pub async fn snapshot(remote: &impl Remote, dir: &Path, doc: &Doc) -> Result<Snapshot, String> {
     check_id("document", &doc.id)?;
     let ws = data::workspace(doc)?;
-    if let Some(s) = cached_snapshot(dir, &doc.id).await {
-        if doc.modified_at.is_some() && s.modified_at == doc.modified_at && s.workspace_id == ws {
-            return Ok(s);
-        }
+    if let Some(known) = unchanged(dir, doc).await? {
+        return Ok(known);
     }
     let id = &doc.id;
     let url = api_url(&format!(
@@ -148,6 +154,24 @@ pub async fn snapshot(remote: &impl Remote, dir: &Path, doc: &Doc) -> Result<Sna
     };
     data::write_json(&snapshot_path(dir, &doc.id), &snapshot).await?;
     Ok(snapshot)
+}
+
+/// The same for a send. `doc` can be from a list that is hours old, and a link
+/// with the time of an older state than its mesh would make another computer
+/// take the state in between for a newer one. So one more call when it has to
+/// be read.
+pub async fn snapshot_for_send(
+    remote: &impl Remote,
+    dir: &Path,
+    doc: &Doc,
+) -> Result<Snapshot, String> {
+    if let Some(known) = unchanged(dir, doc).await? {
+        return Ok(known);
+    }
+    check_id("document", &doc.id)?;
+    let url = api_url(&format!("/api/v6/documents/{}", doc.id))?;
+    let now = data::read_doc(remote.json(url, "document").await?)?;
+    snapshot(remote, dir, &now).await
 }
 
 /// The revision `source` is at in `snapshots`, by document id.
@@ -308,6 +332,7 @@ pub mod tests {
     pub struct Fake {
         pub asked: Mutex<Vec<String>>,
         pub mid: Mutex<String>,
+        pub modified_at: Mutex<String>,
         pub tabs: Mutex<Vec<(&'static str, String)>>,
         pub size: Mutex<f32>,
         /// Id and name of the parts in every tab.
@@ -339,6 +364,13 @@ pub mod tests {
             self.asked.lock().unwrap().push(url.path().into());
             if url.path().ends_with("/currentmicroversion") {
                 return Ok(serde_json::json!({ "microversion": *self.mid.lock().unwrap() }));
+            }
+            if url.path() == "/api/v6/documents/doc1" {
+                let time = &*self.modified_at.lock().unwrap();
+                let ws = serde_json::json!({ "id": "ws1" });
+                return Ok(
+                    serde_json::json!({ "id": "doc1", "name": "sample", "modifiedAt": time, "defaultWorkspace": ws }),
+                );
             }
             if url.path().starts_with("/api/v6/parts/") {
                 let part = |(id, name): &(&str, &str)| serde_json::json!({ "partId": id, "name": name, "bodyType": "solid" });
@@ -395,6 +427,25 @@ pub mod tests {
         assert_eq!(fake.calls(), 2);
         state(&fake, &dir.0, "2").await;
         assert_eq!(fake.calls(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_send_with_an_old_list_has_the_time_of_what_it_read() {
+        let (fake, dir) = (Fake::new(), TempDir::new());
+        // The list of the page is of "1", and the document is at "3" by now.
+        fake.change("mid3", &[("e1", "t3")], 7.0);
+        *fake.modified_at.lock().unwrap() = "3".into();
+        let sent = snapshot_for_send(&fake, &dir.0, &at("1")).await.unwrap();
+        assert_eq!(sent.tab("e1").as_deref(), Some("t3"));
+        // Else it is older than the "2" that another computer has seen.
+        assert_eq!(sent.modified_at.as_deref(), Some("3"));
+        assert_eq!(fake.calls(), 3);
+        // The list still says "1", which this state is not of.
+        let again = snapshot_for_send(&fake, &dir.0, &at("1")).await.unwrap();
+        assert_eq!((again, fake.calls()), (sent.clone(), 4));
+        // Known, and nothing to ask.
+        let known = snapshot_for_send(&fake, &dir.0, &at("3")).await.unwrap();
+        assert_eq!((known, fake.calls()), (sent, 4));
     }
 
     #[tokio::test]

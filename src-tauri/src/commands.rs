@@ -334,7 +334,7 @@ pub async fn stage_update(app: AppHandle, path: PathBuf) -> Result<ReloadLinked,
 }
 
 /// Puts `picked` (parts of a studio, or instances of an assembly) into a
-/// project, one mesh per distinct part. A document that changed costs 2 calls,
+/// project, one mesh per distinct part. A document that changed costs 3 calls,
 /// a part that changed 1.
 #[tauri::command]
 pub async fn send_to_project(
@@ -373,7 +373,7 @@ pub async fn send_to_project(
     }
     let dir = pinned::cache_dir(&app)?;
     let remote = pinned::Live(&app);
-    let state = pinned::snapshot(&remote, &dir, &doc).await?;
+    let state = pinned::snapshot_for_send(&remote, &dir, &doc).await?;
     let snapshots = [(doc.id.clone(), state)].into();
     let exports = pinned::export_all(&remote, &dir, &sources, &snapshots).await;
     let (mut parts, mut failed) = (vec![], vec![]);

@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use reqwest::{Response, Url};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use tauri::async_runtime::Mutex as AsyncMutex;
 use tauri::{AppHandle, Manager};
 
@@ -210,6 +210,12 @@ fn pick_thumb(thumb: Option<RawThumbnail>) -> Option<String> {
         .find(|s| s.size.as_deref() == Some("300x170"))
         .or(sizes.first())
         .and_then(|s| s.href.clone())
+}
+
+/// Onshape's answer about one document.
+pub fn read_doc(answer: Value) -> Result<Doc, String> {
+    let raw = serde_json::from_value(answer);
+    raw.map(doc_item).map_err(|e| format!("bad document: {e}"))
 }
 
 fn doc_item(d: RawDoc) -> Doc {
