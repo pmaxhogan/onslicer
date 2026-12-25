@@ -15,6 +15,7 @@ import {
   writeNotes,
   closedText,
   nextAnswers,
+  notKept,
   updatedText,
   updateKeys,
   question,
@@ -817,7 +818,8 @@ async function updateProject(p: ProjectView): Promise<void> {
     for (let asked; (asked = question(done.outcome));) {
       const answer = await askQuestion(p.name, asked);
       if (!answer) {
-        if (updated) toast(closedText(updated, p.name), false, 8000);
+        const text = closedText(updated, p.name, answers);
+        if (text) toast(text, false, 8000);
         return;
       }
       answers = { ...nextAnswers(answers, answer), projectState: done.projectState };
@@ -865,6 +867,8 @@ async function askQuestion(name: string, asked: Question): Promise<Answers | nul
     )
     .join("")}</dl>`;
   let answer: Answers | null = null;
+  const problem = $("#question-problem");
+  problem.hidden = true;
   $("#question-1").hidden = asked.choices.length < 2;
   asked.choices.forEach((choice, i) => {
     const button = $(`#question-${i}`);
@@ -872,9 +876,14 @@ async function askQuestion(name: string, asked: Question): Promise<Answers | nul
     button.onclick = () => {
       const picked = [...dlg.querySelectorAll<HTMLInputElement>("#question-parts input:checked")];
       const options = asked.parts.filter((part) => part.options);
-      answer = options
+      const given = options
         .map((part, at) => part.options?.[Number(picked[at].value)].answers ?? {})
         .reduce(addAnswers, choice.answers);
+      const why = notKept(asked, given);
+      problem.hidden = !why;
+      problem.textContent = why;
+      if (why) return;
+      answer = given;
       dlg.close();
     };
   });

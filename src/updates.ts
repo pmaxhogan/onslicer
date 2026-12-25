@@ -26,7 +26,7 @@ interface Option {
 export interface Question {
   text: string;
   // `options`: one of them has to be chosen for the part.
-  parts: { name: string; lines: string[]; options?: Option[] }[];
+  parts: { name: string; lines: string[]; link?: string; options?: Option[] }[];
   choices: { label: string; answers: Answers }[];
 }
 
@@ -80,6 +80,7 @@ function namedParts({ link, meshFile, sameName = [] }: UnsurePart): Question["pa
       bound || sameName.length > 1 ? "all parts from this file as they are" : "it as it is";
     const say = (same: boolean): Answers => ({ sameName: [{ link, id, same }] });
     return {
+      link,
       name: partName(meshFile) + (object ? ` in ${object}` : ""),
       lines: [
         sizeLinked.length
@@ -96,6 +97,19 @@ function namedParts({ link, meshFile, sameName = [] }: UnsurePart): Question["pa
       ],
     };
   });
+}
+
+// Why the answers cannot be taken like that, if so. The tool wants all answers
+// about one file together, so one part that waits would drop the others.
+export function notKept(asked: Question, picked: Answers): string | null {
+  const answered = new Set(picked.sameName?.map((s) => s.link));
+  const waits = picked.leave?.filter((link) => answered.has(link)) ?? [];
+  const parts = asked.parts.filter((p) => p.link && waits.includes(p.link));
+  const names = [...new Set(parts.map((p) => p.name))].join(", ");
+  return parts.length
+    ? `${names}: an answer is only kept when nothing from the same file waits. ` +
+        'Decide about all of them now, or choose "Decide later" for all.'
+    : null;
 }
 
 export function addAnswers(all: Answers, more: Answers): Answers {
@@ -227,16 +241,27 @@ export function question(outcome: Outcome): Question | null {
   return null;
 }
 
-// What came of an update of a closed project; not for a question.
 // What was updated although the rest was not.
-export const closedText = (updated: number, name: string): string =>
+const partly = (updated: number, name: string): string =>
   `${plural(updated, "part")} updated in ${name}, the rest is as before`;
 
+// What is said when the user closes a question, after `answers` to the ones
+// before it. Those were promised to be kept, and are only with the last one.
+export function closedText(updated: number, name: string, answers: Answers): string | null {
+  const lost = answers.sameName?.length
+    ? ". The update was not finished, so what you said about parts with the name of a linked " +
+      "one may be asked again"
+    : "";
+  if (updated) return partly(updated, name) + lost;
+  return lost ? `Nothing updated in ${name}${lost}` : null;
+}
+
+// What came of an update of a closed project; not for a question.
 export function updatedText(done: ProjectUpdate, name: string): { text: string; bad: boolean } {
   const why = problem(done.outcome);
   const left = done.skipped ? `${done.skipped} left as before` : "";
   const lines = why
-    ? [why, ...(done.updated ? [closedText(done.updated, name)] : [])]
+    ? [why, ...(done.updated ? [partly(done.updated, name)] : [])]
     : left && !done.updated
       ? [`Nothing updated in ${name}, ${left}`]
       : [`${plural(done.updated, "part")} updated in ${name}${left && `, ${left}`}`];

@@ -3,8 +3,10 @@ import type { LinkState, LinkView, ProjectView, UnsurePart } from "./types";
 import {
   addAnswers,
   appliedText,
+  closedText,
   linkWarnings,
   nextAnswers,
+  notKept,
   question,
   readNotes,
   updatedText,
@@ -298,6 +300,44 @@ describe("updatedText", () => {
     );
     expect(open.bad).toBe(true);
     expect(open.text).toContain("open");
+  });
+});
+
+describe("answers about parts of one file", () => {
+  const entry = (link: string, ids: string[]): UnsurePart => ({
+    ...unsure(link),
+    sameName: ids.map((id) => ({
+      id,
+      name: `${link}.stl`,
+      object: "box",
+      sizeHere: [1, 2, 3],
+      sizeLinked: [],
+      bound: false,
+    })),
+  });
+  const asked = question({
+    kind: "unsure",
+    parts: [entry("lid", ["1", "2"]), entry("pin", ["3"])],
+  })!;
+  const pick = (...chosen: RegExp[]) =>
+    chosen
+      .map((want, i) => asked.parts[i].options?.find((o) => want.test(o.label))?.answers ?? {})
+      .reduce(addAnswers, {});
+  it("are only taken when none of its parts waits", () => {
+    for (const first of [/^No/, /^Yes/]) {
+      const why = notKept(asked, pick(first, /^Decide later/, /^No/));
+      expect(why).toMatch(/^lid in box: .*Decide about all of them/);
+      expect(notKept(asked, pick(first, /^No/, /^Decide later/))).toBeNull();
+    }
+    expect(notKept(asked, pick(/^Decide later/, /^Decide later/, /^Yes/))).toBeNull();
+  });
+  it("are said to be gone when a later question is closed", () => {
+    expect(closedText(0, "box", {})).toBeNull();
+    expect(closedText(0, "box", { whenMoved: "stay" })).toBeNull();
+    const no = pick(/^No/, /^No/, /^No/);
+    expect(closedText(0, "box", no)).toMatch(/^Nothing updated in box.*may be asked again/);
+    expect(closedText(1, "box", {})).toBe("1 part updated in box, the rest is as before");
+    expect(closedText(1, "box", no)).toMatch(/^1 part updated in box.*may be asked again/s);
   });
 });
 
