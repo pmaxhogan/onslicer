@@ -769,6 +769,10 @@ mod tests {
             r.request(),
             json!({ "parameters": [{ "parameterId": "x", "parameterValue": "b=1; c" }] })
         );
+        // Raw for Onshape, one line where it is shown or part of a name.
+        let r = resolve(&text, &picks(&[("x", "b\nc")])).unwrap();
+        assert_eq!(r.entries[0].value, "b\nc");
+        assert_eq!(r.label, "X b c");
         let count = with(InputKind::Quantity {
             default: 4.0,
             min: None,

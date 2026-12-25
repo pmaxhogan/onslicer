@@ -280,6 +280,7 @@ impl Source {
         if !matches!(self.wvm.as_str(), "w" | "v" | "m") {
             return Err(format!("bad workspace kind {:?}", self.wvm));
         }
+        check_configuration(&self.configuration)?;
         check_id("part", &self.part_id)
     }
 
@@ -313,6 +314,17 @@ impl Source {
             }
         }
         Ok(url)
+    }
+}
+
+/// It is part of the link, where the host takes no control characters, and
+/// without them it would be another one.
+pub fn check_configuration(value: &str) -> Result<(), String> {
+    match value.chars().any(char::is_control) {
+        true => {
+            Err("a text in its configuration has a line break, which a link cannot hold".into())
+        }
+        false => Ok(()),
     }
 }
 
@@ -527,6 +539,16 @@ pub mod tests {
         (frozen.wvm, frozen.wvm_id) = ("v".into(), "v7".into());
         let url = frozen.stl_url(&route, Some("mid9")).unwrap();
         assert!(url.path().contains("/v/v7/"), "{url}");
+    }
+
+    #[test]
+    fn a_configuration_with_a_line_break_is_not_asked_for() {
+        let get = |c: &str| {
+            let s = &sources(&el("e1", "PARTSTUDIO"), c, &[part("JHD", "pin")])[0];
+            s.stl_url(&Route::current(), Some("mid9"))
+        };
+        assert!(get("t=a b").is_ok());
+        assert!(get("t=a\nb").unwrap_err().contains("line break"));
     }
 
     #[test]

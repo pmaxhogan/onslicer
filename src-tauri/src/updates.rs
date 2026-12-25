@@ -20,7 +20,7 @@ use crate::model::{check_id, Doc, SaveFailures};
 use crate::onshape::api_url;
 use crate::pinned::{self, Remote, Snapshots};
 use crate::project::{Change, NewPart};
-use crate::source::{is_gone, mesh_signature, request_key, Route, Source};
+use crate::source::{check_configuration, is_gone, mesh_signature, request_key, Route, Source};
 
 /// Where a linked part was at a revision of its tab.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -157,6 +157,7 @@ async fn list_parts(
     check_id("document", &source.document_id)?;
     check_id("element", &source.element_id)?;
     check_id("microversion", mid)?;
+    check_configuration(&source.configuration)?;
     let mut url = api_url(&format!(
         "/api/v6/parts/d/{}/m/{mid}/e/{}",
         source.document_id, source.element_id

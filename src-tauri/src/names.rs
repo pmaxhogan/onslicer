@@ -44,8 +44,10 @@ pub fn list<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
 }
 
 /// All texts of a raw link: it may come from somebody else's project, and the
-/// host takes none with a control character.
+/// host takes none with a control character. Only the configuration stays, as
+/// another one can be another shape: `source::check_configuration` refuses it.
 pub fn clean_link(link: &mut Value) {
+    let raw = link.pointer("/source/configuration").cloned();
     fn walk(v: &mut Value) {
         match v {
             Value::String(s) if s.chars().any(|c| plain(c) != c) => {
@@ -59,6 +61,9 @@ pub fn clean_link(link: &mut Value) {
     walk(link);
     if let Some(source) = link.get_mut("source") {
         clean_source(source);
+        if let Some(raw) = raw {
+            source["configuration"] = raw;
+        }
     }
 }
 
@@ -120,7 +125,7 @@ mod tests {
         let raw = json!({
             "kind": "part", "document_id": "d", "document_name": BAD, "wvm": "w", "wvm_id": "w",
             "element_id": "e", "element_name": BAD, "element_type": "", "part_id": "p",
-            "part_name": BAD, "configuration_label": BAD,
+            "part_name": BAD, "configuration": "t=a\nb", "configuration_label": BAD,
             "assembly": { "document_id": "d", "wvm": "w", "wvm_id": "w", "element_id": "e",
                 "element_name": BAD, "instance_path": [], "count_seen": 1 },
         });
@@ -143,6 +148,7 @@ mod tests {
         let mut link = json!({ "source": raw, "history": [{ "event": "a\nb" }] });
         clean_link(&mut link);
         assert_eq!(link["history"][0]["event"], "a b");
+        assert_eq!(link["source"]["configuration"], "t=a\nb", "goes to Onshape");
         assert_eq!(read::<Source>(link["source"].take()), source);
     }
 

@@ -936,11 +936,14 @@ async fn key_target_configuration(
     let Some(value) = key_configuration(key) else {
         return Ok(None);
     };
-    let label = labels(app).await?.remove(key);
-    Ok(Some(Configuration {
+    Ok(Some(labelled(value, labels(app).await?.remove(key))))
+}
+
+fn labelled(value: &str, label: Option<String>) -> Configuration {
+    Configuration {
         value: value.into(),
         label: cleaned(&label.unwrap_or_else(|| config_label(value, &[value, ""]))),
-    }))
+    }
 }
 
 /// The body of an STL export request.
@@ -1454,6 +1457,14 @@ mod tests {
         assert_eq!(keys(&read_records(&path).await.unwrap()), ["a", "b"]);
         std::fs::write(&path, b"{\"items\": {\"a\"").unwrap();
         assert_eq!(keys(&read_records(&path).await.unwrap()), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_saved_configuration_makes_a_name_of_one_line() {
+        for saved in [None, Some("t a\nb".to_string())] {
+            let c = labelled("t=a\nb", saved);
+            assert_eq!((c.value.as_str(), c.label.as_str()), ("t=a\nb", "t a b"));
+        }
     }
 
     #[test]
