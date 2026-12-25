@@ -369,6 +369,8 @@ export interface ProjectUpdate {
   // Left as they were, as the user answered.
   skipped: number;
   outcome: Outcome;
+  // Also of what was written before a question.
+  warnings: string[];
   problems: string[];
   // To give back with the answers.
   projectState: string | null;

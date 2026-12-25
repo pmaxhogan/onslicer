@@ -192,7 +192,7 @@ struct State {
     problems: Vec<String>,
     unsaved: BTreeMap<String, String>,
     not_updated: BTreeMap<PathBuf, String>,
-    /// To look at in a project that was updated, until it is opened.
+    /// Warnings about a project that was updated, until it is opened.
     to_look_at: BTreeMap<PathBuf, String>,
 }
 
@@ -552,7 +552,7 @@ async fn act(app: AppHandle, view: LibraryView, due: Vec<String>) {
                         let s = if n == 1 { "" } else { "s" };
                         done.push(format!("{n} part{s} updated in {name}"));
                     }
-                    checks.look_at(path, name, &u.updated.notable);
+                    checks.look_at(path, name, &u.updated.warnings);
                     match not_done(&u.updated) {
                         None => continue,
                         Some(why) => why,
@@ -801,7 +801,7 @@ mod tests {
                 skipped,
                 outcome: Updated::Done { warnings: vec![] },
                 project_state: None,
-                notable: vec![],
+                warnings: vec![],
             })
         };
         assert_eq!(of(0), None);

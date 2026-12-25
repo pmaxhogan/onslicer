@@ -175,8 +175,8 @@ export function appliedText(
   return { text: lines.join("\n") || "Nothing changed", bad };
 }
 
-// Warnings about an open project, which stay until the user dismisses them:
-// some ask for something to be done on the plate, and are said only once.
+// Warnings about a project stay until the user dismisses them: most matter
+// before a print, and they are said only once.
 export interface Note {
   project: string;
   lines: string[];

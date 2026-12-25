@@ -534,6 +534,7 @@ async function send(thenOpen: boolean): Promise<void> {
       return;
     }
     const name = fileName(sent.path).replace(/\.3mf$/i, "");
+    if (sent.outcome.kind === "done") keepWarnings(name, sent.outcome.warnings);
     const text = sentText(sent, name);
     toast(text, sent.failed.length > 0, text.includes("\n") ? 12000 : 5000);
     await loadProjects();
@@ -788,22 +789,27 @@ async function updateProject(p: ProjectView): Promise<void> {
   if (updating.has(p.path)) return;
   updating.add(p.path);
   renderView();
+  // What is refused is said again after each answer.
+  const warnings = new Set<string>();
   try {
     if (openInHost(p.path)) return await updateOpen(p);
     let answers: Answers = {};
     let done = await api.updateProject(p.path, answers);
     // There can be more questions; the tool wants all answers together.
+    done.warnings.forEach((w) => warnings.add(w));
     let { updated } = done;
     for (let asked; (asked = question(done.outcome));) {
       const answer = await askQuestion(p.name, asked);
       if (!answer) return;
       answers = { ...addAnswers(answers, answer), projectState: done.projectState };
       done = await api.updateProject(p.path, answers);
+      done.warnings.forEach((w) => warnings.add(w));
       updated += done.updated;
     }
     const { text, bad } = updatedText({ ...done, updated }, p.name);
     toast(text, bad, text.includes("\n") ? 12000 : 5000);
   } finally {
+    keepWarnings(p.name, [...warnings]);
     updating.delete(p.path);
     await loadProjects();
   }

@@ -128,7 +128,14 @@ describe("question", () => {
 describe("updatedText", () => {
   it("counts the parts the user left out", () => {
     const outcome = { kind: "done" as const, warnings: [] };
-    const done = { updated: 1, skipped: 2, outcome, problems: [], projectState: null };
+    const done = {
+      updated: 1,
+      skipped: 2,
+      outcome,
+      warnings: [],
+      problems: [],
+      projectState: null,
+    };
     expect(updatedText(done, "box").text).toBe("1 part updated in box, 2 left as before");
     const none = updatedText({ ...done, updated: 0 }, "box");
     expect(none.text).toBe("Nothing updated in box, 2 left as before");
@@ -138,7 +145,7 @@ describe("updatedText", () => {
     const done = { kind: "done" as const, warnings: ["lid: paint lost"] };
     expect(
       updatedText(
-        { updated: 2, skipped: 0, outcome: done, problems: [], projectState: null },
+        { updated: 2, skipped: 0, outcome: done, warnings: [], problems: [], projectState: null },
         "box",
       ),
     ).toEqual({
@@ -146,13 +153,27 @@ describe("updatedText", () => {
       bad: false,
     });
     const partly = updatedText(
-      { updated: 1, skipped: 0, outcome: done, problems: ["pin: offline"], projectState: null },
+      {
+        updated: 1,
+        skipped: 0,
+        outcome: done,
+        warnings: [],
+        problems: ["pin: offline"],
+        projectState: null,
+      },
       "box",
     );
     expect(partly.bad).toBe(true);
     expect(partly.text).toContain("pin: offline");
     const open = updatedText(
-      { updated: 0, skipped: 0, outcome: { kind: "open" }, problems: [], projectState: null },
+      {
+        updated: 0,
+        skipped: 0,
+        outcome: { kind: "open" },
+        warnings: [],
+        problems: [],
+        projectState: null,
+      },
       "box",
     );
     expect(open.bad).toBe(true);

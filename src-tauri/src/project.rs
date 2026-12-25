@@ -20,7 +20,7 @@ use crate::names::clean_link;
 use crate::pinned::{self, Pinned, Snapshots};
 use crate::settings::now_iso;
 use crate::source::{sig16, Kind, Source};
-use crate::tool::{notable, outcome, skipped, Answers, Chosen, Outcome, Tool};
+use crate::tool::{outcome, skipped, Answers, Chosen, Outcome, Tool};
 
 /// One write at a time, so that two sends cannot pick the same names.
 static WRITING: LazyLock<AsyncMutex<()>> = LazyLock::new(|| AsyncMutex::new(()));
@@ -450,10 +450,9 @@ pub struct Updated {
     pub outcome: Outcome,
     /// To give back with the answer, see `Answers::project_state`.
     pub project_state: Option<String>,
-    /// Those of the warnings that nobody may miss: `tool::notable`, and why
-    /// some of the parts were refused.
-    #[serde(skip)]
-    pub notable: Vec<String>,
+    /// About all that was written, also when the outcome is a question about
+    /// the rest, and why some of the parts were refused.
+    pub warnings: Vec<String>,
 }
 
 impl Updated {
@@ -463,7 +462,7 @@ impl Updated {
             skipped: 0,
             outcome,
             project_state: None,
-            notable: vec![],
+            warnings: vec![],
         }
     }
 }
@@ -558,13 +557,11 @@ async fn update_all(
     // One part that cannot be updated does not hold up the others.
     let (mut updated, mut skipped) = (0, 0);
     let (mut refused, mut said, mut moved, mut unsure) = (vec![], vec![], vec![], vec![]);
-    let mut notable = vec![];
     for change in changes {
         let one = std::slice::from_ref(change);
         let done = update_again(tool, project, one, answers).await?;
         updated += done.updated;
         skipped += done.skipped;
-        notable.extend(done.notable);
         match done.outcome {
             Outcome::Done { warnings } => said.extend(warnings),
             Outcome::Refused { reasons } => refused.extend(reasons),
@@ -574,7 +571,7 @@ async fn update_all(
                 return Ok(Updated {
                     updated,
                     skipped,
-                    notable,
+                    warnings: said,
                     ..Updated::none(outcome)
                 })
             }
@@ -588,14 +585,15 @@ async fn update_all(
     } else if updated + skipped == 0 {
         Outcome::Refused { reasons: refused }
     } else {
-        notable.extend(refused.iter().cloned());
         said.extend(refused);
-        Outcome::Done { warnings: said }
+        Outcome::Done {
+            warnings: said.clone(),
+        }
     };
     Ok(Updated {
         updated,
         skipped,
-        notable,
+        warnings: said,
         ..Updated::none(outcome)
     })
 }
@@ -683,22 +681,23 @@ async fn update_once(
             }
         }
         let (code, answer) = tool.run(args).await?;
-        let left = (skipped(&answer), notable(&answer));
-        Ok::<_, String>((outcome(code, &answer), left))
+        Ok::<_, String>((outcome(code, &answer), skipped(&answer)))
     }
     .await;
     let _ = tokio::fs::remove_file(&link_data).await;
     let (kept, back) = match &run {
         // The tool kept the link entries of those, so the old meshes stay too.
-        Ok((Outcome::Done { .. }, (skipped, _))) => swaps
+        Ok((Outcome::Done { .. }, skipped)) => swaps
             .into_iter()
             .partition(|swap| !skipped.contains(&swap.link)),
         _ => (vec![], swaps),
     };
     undo(&back).await;
-    let (mut outcome, (_, notable)) = run?;
+    let (mut outcome, _) = run?;
+    let mut said = vec![];
     if let Outcome::Done { warnings } = &mut outcome {
         warnings.extend(away);
+        said.clone_from(warnings);
     }
     Ok(Updated {
         updated: kept.len(),
@@ -706,7 +705,7 @@ async fn update_once(
             Outcome::Done { .. } => back.len(),
             _ => 0,
         },
-        notable,
+        warnings: said,
         ..Updated::none(outcome)
     })
 }
@@ -1497,11 +1496,31 @@ pub mod tests {
         let done = done.unwrap();
         assert_eq!(done.updated, 1);
         let warnings = vec!["no".to_string()];
-        assert_eq!(done.notable, warnings);
+        assert_eq!(done.warnings, warnings);
         assert_eq!(done.outcome, Outcome::Done { warnings });
         let p = linked(&project);
         let sigs: Vec<_> = p.links.iter().map(|l| l.sig.as_deref()).collect();
         assert_eq!(sigs, [Some("e:t1"), Some("e:t2")]);
+    }
+
+    #[tokio::test]
+    async fn a_question_about_one_part_keeps_the_warnings_about_another() {
+        let dir = TempDir::new();
+        let tool = FakeTool::default();
+        let (project, first) = with_update(&dir.0, &tool).await;
+        let second = change(&linked(&project).links[1].id, &first.part);
+        let no = json!({ "findings": [{ "level": "refuse", "text": "no" }] });
+        let warned = json!({ "findings": [{ "level": "warn", "text": "paint lost" }] });
+        let asks =
+            json!({ "decision": { "unsure": [{ "link": second.link, "mesh_file": "x.stl" }] } });
+        *tool.answers.lock().unwrap() = vec![(3, no), (0, warned), (4, asks)];
+        let done = update(&tool, &project, &[first, second], &Answers::default()).await;
+        let done = done.unwrap();
+        assert!(matches!(done.outcome, Outcome::Unsure { .. }), "{done:?}");
+        assert_eq!(
+            (done.updated, done.warnings),
+            (1, vec!["paint lost".to_string()])
+        );
     }
 
     #[test]
@@ -1951,7 +1970,7 @@ pub mod tests {
             assert_eq!(changed, works, "{name} {beside}: {done:?}");
             match done.outcome {
                 Outcome::Done { .. } if works => {
-                    let warnings = &done.notable;
+                    let warnings = &done.warnings;
                     assert!(warnings.iter().any(|w| w.contains("added")), "{warnings:?}");
                 }
                 Outcome::Refused { reasons } if !works => {
