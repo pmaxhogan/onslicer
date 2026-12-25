@@ -201,10 +201,11 @@ const NOT_TAKEN: Partial<Record<ApplyResult["status"], string>> = {
   notFound: "not found in the open project",
 };
 
-// The host advises to import the new file, but that has no link to Onshape.
+// The host advises to import the new file, but that has no link to Onshape. A link
+// is only in the way of adding the part again while something of it is left.
 const EQUAL_BODIES =
   "it is one of several equal bodies of its mesh, and nothing says which one. " +
-  "Delete it, save, and add the part again here.";
+  "Delete all its parts and pieces, save, and add the part again here.";
 
 function notTaken(r: ApplyResult): string {
   if (r.code === "split-equal-bodies") return EQUAL_BODIES;

@@ -375,7 +375,8 @@ fn refusal(finding: &Value, said: String) -> String {
         _ => return said,
     };
     format!(
-        "{why}, so it cannot be updated. Delete it in the slicer, save, and add the part again."
+        "{why}, so it cannot be updated. Delete all its parts and pieces in the slicer, save, and \
+         add the part again."
     )
 }
 
