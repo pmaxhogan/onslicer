@@ -54,5 +54,6 @@ Tauri 2 desktop app (Windows, NSIS): browse Onshape documents, export STL, open 
 - exception: style.ascii-only - check-ascii.mjs also skips .icns. Reason: Tauri macOS icon binary. (2026-11-07)
 - exception: ci.deploy-on-main - ci.yml is ci/node-ts plus a Windows rust job (fmt, clippy, cargo test) and the coverage compare job inline; build.yml releases via workflow_run after ci is green on main. Reason: Tauri app with a Rust shell; workflow-run auto-merge keys on the single ci workflow. (2026-11-07)
 - exception: deps.dependabot-policy - dependabot.yml is dependabot/multi-ecosystem (npm + cargo in /src-tauri + actions, one weekly PR). Reason: Tauri app with a Rust manifest. (2026-11-07)
+- exception: deps.dependabot-mechanism - stays on workflow-run although the repo is public (repo detect says native). Reason: native auto-merge needs a ruleset with required checks, which repo.no-protection and direct push to main rule out. (2026-12-25)
 
 <!-- stack:end -->

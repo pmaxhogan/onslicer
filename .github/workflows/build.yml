@@ -1,9 +1,10 @@
 name: build
 
 # Releases only after the ci workflow finishes green on main, so a red push never
-# ships to installed copies through the updater. workflow_run also runs with a
-# write token for Dependabot merges (ci is dispatched on main after each one), so
-# dependency bumps release too. workflow_dispatch stays for a manual re-release.
+# ships to installed copies through the updater. Dependabot merges do not release by
+# themselves: ci is dispatched on main with GITHUB_TOKEN after each one, and a run
+# started that way fires no workflow_run here (seen 2026-12-21). They ship with the
+# next push. workflow_dispatch stays for a manual re-release.
 on:
   workflow_run:
     workflows: [ci]

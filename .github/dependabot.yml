@@ -1,4 +1,4 @@
-# stack-template: dependabot/multi-ecosystem@1 cd7ccce0a531
+# stack-template: dependabot/multi-ecosystem@1 e813471835be
 version: 2
 
 # Mixed-ecosystem repos (npm + cargo + github-actions, the driven shape). A
@@ -35,7 +35,7 @@ updates:
       semver-patch-days: 0
 
   - package-ecosystem: cargo
-    directory: "C:/Program Files/Git/src-tauri"
+    directory: "/src-tauri"
     multi-ecosystem-group: weekly
     patterns:
       - "*"
