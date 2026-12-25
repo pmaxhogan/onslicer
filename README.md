@@ -16,7 +16,8 @@ automatically) - no export -> save -> import dance.
 1. Grab the latest installer from [Releases](https://github.com/pmaxhogan/onslicer/releases/latest):
    the `-setup.exe` for Windows, the `.dmg` for macOS 13+ on Apple Silicon. The macOS app is not
    notarized: on the first start macOS refuses to open it; allow it under System Settings >
-   Privacy & Security > Open Anyway.
+   Privacy & Security > Open Anyway. After an update macOS asks again whether onslicer may read
+   its saved sign-in.
 2. Open the settings (&#x2699;) and choose how to sign in to Onshape:
    - **API keys**: create a key pair in the
      [Onshape developer portal](https://cad.onshape.com/appstore/dev-portal) (read scopes are

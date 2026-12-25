@@ -53,7 +53,9 @@ Tauri 2 desktop app (Windows NSIS, macOS arm64 app/dmg): browse Onshape document
   (shown after 3 s or for a CAPTCHA) and sends its `aws-waf-token` cookie, memory only.
 - macOS: start a slicer with `open -a <bundle>`, never the binary inside (a second copy each
   time). keyring needs its `apple-native` feature, or it silently keeps secrets in memory only.
-  wry's `cookies_for_url` matches the exact host only. Bundles are ad-hoc signed, not notarized;
+  wry's `cookies_for_url` matches the exact host only. Bundles are ad-hoc signed, not notarized:
+  the updater accepts them (it checks its own minisign signature), but every build is a new app to
+  the Keychain, which refuses it the saved sign-in until the user allows it again;
   `tauri.macos.conf.json` replaces the arrays of `tauri.conf.json`.
 - `GET /assemblies/...` leaves composite-part instances out unless `includeNonSolids=true`.
   Assembly instances (`get_asm_items`) export through the part studio STL endpoint with the
