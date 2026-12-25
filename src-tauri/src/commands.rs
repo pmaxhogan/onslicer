@@ -397,7 +397,7 @@ pub async fn send_to_project(
         }
         (SendTo::Existing { path }, Some(tool)) => project::add(tool, path, &parts, layout).await?,
         (SendTo::Open { path }, _) => {
-            let new = project::stage_add(path, &parts, layout).await?;
+            let new = project::stage_add(&Cli::find()?, path, &parts, layout).await?;
             remember_staged(path, &new.staged.swaps);
             let added = new.staged.swaps.len();
             let swaps = new.staged.swaps.into_iter();

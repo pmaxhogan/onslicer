@@ -245,7 +245,9 @@ fn refusal(code: &str, said: String) -> String {
         "cut-body-added" => said + " (This part was split. Open the project and update it there.)",
         // We gave the old mesh if there was one.
         "split-part" | "old-mesh-differs" => {
-            "The mesh that this part was made from is missing, so it cannot be updated.".into()
+            "The mesh that this part was made from is missing, so it cannot be updated. Delete \
+             it in the slicer, save, and add the part again."
+                .into()
         }
         _ => said,
     }

@@ -732,6 +732,7 @@ pub struct StagedParts {
 }
 
 pub async fn stage_add(
+    tool: &impl Tool,
     project: &Path,
     parts: &[NewPart],
     layout: ObjectLayout,
@@ -739,6 +740,7 @@ pub async fn stage_add(
     let _guard = WRITING.lock().await;
     let folder = project.parent().ok_or("not a project file")?;
     let (mut data, mut used) = read_links(project).await?;
+    drop_deleted(tool, project, &mut data, parts).await?;
     let (parts, present) = distinct(parts, request_keys(&data));
     used.extend(names_in(folder));
     let before = data["links"].as_array().map_or(0, Vec::len);
@@ -773,6 +775,35 @@ fn request_keys(data: &Value) -> HashSet<String> {
     links
         .filter_map(|l| Some(l["request_key"].as_str()?.to_string()))
         .collect()
+}
+
+/// The slicer keeps the link of a part that the user deleted. It must not be
+/// in the way of adding that part again.
+async fn drop_deleted(
+    tool: &impl Tool,
+    project: &Path,
+    data: &mut Value,
+    parts: &[NewPart],
+) -> Result<(), String> {
+    let asked: HashSet<_> = parts
+        .iter()
+        .map(|p| p.pinned.export.request_key.as_str())
+        .collect();
+    let again = |l: &Value| l["request_key"].as_str().is_some_and(|k| asked.contains(k));
+    let Some(links) = data["links"].as_array_mut() else {
+        return Ok(());
+    };
+    if !links.iter().any(again) {
+        return Ok(());
+    }
+    let (_, seen) = tool.run(vec!["inspect".into(), project.into()]).await?;
+    let seen = seen["links"].as_array().cloned().unwrap_or_default();
+    let deleted = |l: &Value| {
+        let state = seen.iter().find(|s| s["id"] == l["id"]);
+        state.is_some_and(|s| s["state"] == "no-part")
+    };
+    links.retain(|l| !(again(l) && deleted(l)));
+    Ok(())
 }
 
 /// Also other files of the owner must not be written over.
@@ -902,6 +933,7 @@ async fn add_once(
 ) -> Result<Written, String> {
     let folder = project.parent().ok_or("not a project file")?;
     let (mut data, mut used) = read_links(project).await?;
+    drop_deleted(tool, project, &mut data, parts).await?;
     let (parts, present) = distinct(parts, request_keys(&data));
     if parts.is_empty() {
         return Ok(Written {
@@ -962,6 +994,8 @@ pub mod tests {
     pub struct FakeTool {
         pub calls: Mutex<Vec<Vec<String>>>,
         pub answers: Mutex<Vec<(i32, Value)>>,
+        /// Mesh files whose parts the user deleted.
+        pub deleted: Vec<String>,
     }
 
     impl FakeTool {
@@ -978,7 +1012,7 @@ pub mod tests {
             let args: Vec<String> = args.into_iter().map(|a| a.into_string().unwrap()).collect();
             self.calls.lock().unwrap().push(args.clone());
             if args[0] == "inspect" {
-                return Ok((0, seen(Path::new(&args[1]))));
+                return Ok((0, seen(Path::new(&args[1]), &self.deleted)));
             }
             let mut answers = self.answers.lock().unwrap();
             let answer = match answers.is_empty() {
@@ -1002,10 +1036,13 @@ pub mod tests {
     }
 
     /// `inspect` of a project with one part per link, "g-" and the link's id.
-    fn seen(project: &Path) -> Value {
+    fn seen(project: &Path, deleted: &[String]) -> Value {
         let links = linked(project).links;
         let at = |i: usize| json!({ "object_id": i, "part": 0 });
-        let link = |(i, l): (usize, &crate::link::Link)| json!({ "id": l.id, "state": "applied", "parts": [at(i)], "pieces": [] });
+        let link = |(i, l): (usize, &crate::link::Link)| match deleted.contains(&l.mesh_file) {
+            true => json!({ "id": l.id, "state": "no-part", "parts": [], "pieces": [] }),
+            false => json!({ "id": l.id, "state": "applied", "parts": [at(i)], "pieces": [] }),
+        };
         let object = |(i, l): (usize, &crate::link::Link)| {
             let guid = format!("g-{}", l.id);
             json!({ "id": i, "parts": [{ "index": 0, "guid": guid, "source": {} }] })
@@ -1197,11 +1234,13 @@ pub mod tests {
         assert_eq!(data["links"][1]["mesh_file"], "JFD 2.stl");
         assert!(folder.join("JFD 2.stl").is_file());
 
-        // Nothing new: the tool is not even started.
+        // Nothing new: the tool only looks whether both are still there.
         let calls = tool.calls.lock().unwrap().len();
         let again = add(&tool, &project, &both, PER_PART).await.unwrap();
         assert_eq!((again.added, again.present.len()), (0, 2));
-        assert_eq!(tool.calls.lock().unwrap().len(), calls);
+        let all = tool.calls.lock().unwrap().clone();
+        let since: Vec<_> = all[calls..].iter().map(|c| c[0].as_str()).collect();
+        assert_eq!(since, ["inspect"]);
     }
 
     #[tokio::test]
@@ -1516,7 +1555,7 @@ pub mod tests {
         let made = create(&tool, &lib, "box", &dir.0, &new[..1], PER_PART).await;
         let project = made.unwrap().path.unwrap();
         let before = std::fs::read(&project).unwrap();
-        let added = stage_add(&project, &new, PER_PART).await.unwrap();
+        let added = stage_add(&tool, &project, &new, PER_PART).await.unwrap();
         assert_eq!(added.present, ["JHD"]);
         assert_eq!((added.copies, added.one_object), (vec![1], None));
         assert_eq!(added.staged.links[0]["mesh_file"], "JFD.stl");
@@ -1525,6 +1564,34 @@ pub mod tests {
         assert!(mesh.is_file());
         undo(&added.staged.swaps).await;
         assert!(!mesh.exists());
+    }
+
+    #[tokio::test]
+    async fn a_part_that_was_deleted_can_be_added_again() {
+        let dir = TempDir::new();
+        let mut tool = FakeTool::default();
+        let new = parts(&dir.0.join("cache"), &sources("e1", &["JHD", "JFD"])).await;
+        let lib = dir.0.join("lib");
+        let made = create(&tool, &lib, "box", &dir.0, &new, PER_PART).await;
+        let project = made.unwrap().path.unwrap();
+        let ids = || -> Vec<_> { linked(&project).links.into_iter().map(|l| l.id).collect() };
+        let before = ids();
+        tool.deleted = vec!["JHD.stl".into()];
+        let staged = stage_add(&tool, &project, &new, PER_PART).await.unwrap();
+        assert_eq!(staged.present, ["JFD"]);
+        assert_eq!(staged.staged.links.len(), 1);
+        undo(&staged.staged.swaps).await;
+        assert_eq!(ids(), before);
+
+        // A deleted part that is not asked for keeps its link.
+        let other = add(&tool, &project, &new[1..], PER_PART).await.unwrap();
+        assert_eq!((other.added, ids()), (0, before.clone()));
+
+        let done = add(&tool, &project, &new, PER_PART).await.unwrap();
+        assert_eq!((done.added, done.present), (1, vec!["JFD".to_string()]));
+        let after = ids();
+        assert_eq!((after.len(), &after[0]), (2, &before[1]));
+        assert!(!before.contains(&after[1]));
     }
 
     #[tokio::test]
@@ -1663,6 +1730,44 @@ pub mod tests {
             .collect();
         assert_eq!(sigs[3].as_deref(), Some("e:t2"));
         assert_eq!(sigs[2], links[2].sig);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_adds_a_deleted_part_again() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let template = PathBuf::from(std::env::var_os("ONSLICER_TEMPLATE").unwrap());
+        let dir = TempDir::new();
+        let both = parts(&dir.0.join("cache"), &sources("e1", &["JHD", "JFD"])).await;
+        let mut made = vec![];
+        for (name, part) in ["a", "b"].iter().zip(both.chunks(1)) {
+            let done = create(&tool, &dir.0, name, &template, part, PER_PART).await;
+            made.push(done.unwrap().path.unwrap());
+        }
+        // What is left after deleting: the link of a part that is not there.
+        let mut data = read_data(&made[0]).unwrap().unwrap();
+        let other = read_data(&made[1]).unwrap().unwrap();
+        let links = data["links"].as_array_mut().unwrap();
+        links.push(other["links"][0].clone());
+        let (id, file) = (links[0]["id"].clone(), dir.0.join("links.json"));
+        json_file(&file, &data).await.unwrap();
+        let mut args: Vec<OsString> = vec!["update".into(), made[0].clone().into()];
+        args.extend(["--link-data".into(), file.into(), "--part".into()]);
+        let inspect = || tool.run(vec!["inspect".into(), made[0].clone().into()]);
+        let guids = target(&inspect().await.unwrap().1, id.as_str().unwrap()).guids;
+        args.push(part_arg(&guids[0], &made[0].with_file_name("JHD.stl")));
+        let (code, said) = tool.run(args).await.unwrap();
+        assert!(matches!(code, 0 | 6), "{said}");
+        let states = |seen: Value| -> Vec<Value> {
+            let links = seen["links"].as_array().unwrap();
+            links.iter().map(|l| l["state"].clone()).collect()
+        };
+        assert_eq!(states(inspect().await.unwrap().1), ["applied", "no-part"]);
+
+        let done = add(&tool, &made[0], &both, PER_PART).await.unwrap();
+        assert!(matches!(done.outcome, Outcome::Done { .. }), "{done:?}");
+        assert_eq!((done.added, done.present), (1, vec!["JHD".to_string()]));
+        assert_eq!(states(inspect().await.unwrap().1), ["applied", "applied"]);
     }
 
     /// On a cut project: `ONSLICER_SAMPLE`, the folder
