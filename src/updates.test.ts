@@ -9,6 +9,7 @@ import {
   notKept,
   question,
   readNotes,
+  skippedYes,
   toSend,
   updatedText,
   updateKeys,
@@ -235,7 +236,7 @@ describe("question", () => {
     expect(two?.parts[1].lines).toHaveLength(2);
     expect(two?.choices[0]).toEqual({
       label: "Skip these parts",
-      answers: { whenUnsure: "skip" },
+      answers: { whenUnsure: "skip", leaveCut: ["l_a", "l_a"] },
     });
   });
 
@@ -332,38 +333,86 @@ describe("answers about parts of one file", () => {
     }
     expect(notKept(asked, pick(/^Decide later/, /^Decide later/, /^Yes/))).toBeNull();
   });
-  it("are taken when a cut from the same file can only be left as it is", () => {
+  describe("beside a cut of the same file", () => {
     const body = { part: "lid.stl_2", sizeBefore: [1, 1, 1], sizeAfter: [2, 2, 2] };
     const lid = entry("lid", ["1"]);
-    const cuts: UnsurePart[] = [
-      { ...lid, unclear: true, stuck: "nobody knows" },
-      { ...lid, replaced: [body], replacedId: "0f" },
-    ];
-    for (const cut of cuts) {
-      const both = question({ kind: "unsure", parts: [cut, entry("pin", ["3"])] })!;
-      const say = (...chosen: RegExp[]) =>
-        chosen
-          .map((want, i) => both.parts[i].options?.find((o) => want.test(o.label))?.answers ?? {})
-          .reduce(addAnswers, {});
-      const left = /^(Leave this part|Not the same)/;
-      for (const [name, same] of [
-        [/^No/, false],
-        [/^Yes/, true],
-      ] as const) {
-        const picked = say(left, name, /^Decide later/);
-        expect(notKept(both, picked)).toBeNull();
+    const readings = [{ n: 1, text: "cut at x = 1", likely: true, pieces: [] }];
+    const stuck = { ...lid, unclear: true, stuck: "nobody knows" };
+    const known = { ...lid, unclear: true, readings };
+    const split = { ...lid, replaced: [body], replacedId: "0f" };
+    const ask = (cut: UnsurePart) =>
+      question({ kind: "unsure", parts: [cut, entry("pin", ["3"])] })!;
+    const say = (cut: UnsurePart, ...chosen: RegExp[]) =>
+      chosen
+        .map((want, i) => ask(cut).parts[i].options?.find((o) => want.test(o.label))?.answers ?? {})
+        .reduce(addAnswers, {});
+    const left = /^(Leave this part|Not the same)/;
+
+    it("a no is taken when the cut is left as it is", () => {
+      for (const cut of [stuck, known, split]) {
+        const picked = say(cut, left, /^No/, /^Decide later/);
+        expect(notKept(ask(cut), picked)).toBeNull();
         const sent = toSend(picked);
-        expect(sent.sameName).toEqual([{ link: "l_lid", id: "1", same }]);
+        expect(sent.sameName).toEqual([{ link: "l_lid", id: "1", same: false }]);
         expect(sent.leave).toEqual(["l_pin"]);
         expect(sent.whenUnsure).toBe("skip");
         expect(sent).not.toHaveProperty("leaveCut");
+        // Nothing from that file goes to the tool, so the others are asked about as ever.
+        const later = say(cut, left, /^Decide later/, /^No/);
+        expect(notKept(ask(cut), later)).toBeNull();
+        expect(toSend(later).leave).toEqual(["l_lid"]);
+        expect(toSend(later)).not.toHaveProperty("whenUnsure");
       }
-      // Nothing from that file goes to the tool, so the others are asked about as ever.
-      const picked = say(left, /^Decide later/, /^No/);
-      expect(notKept(both, picked)).toBeNull();
-      expect(toSend(picked).leave).toEqual(["l_lid"]);
-      expect(toSend(picked)).not.toHaveProperty("whenUnsure");
-    }
+    });
+    it("a yes is not, and it says what can be done", () => {
+      for (const cut of [stuck, known, split]) {
+        const why = notKept(ask(cut), say(cut, left, /^Yes/, /^No/));
+        expect(why).toMatch(/^lid in box: "Yes" .*"Decide later".*delete them in the slicer/s);
+        expect(/where it was cut/.test(why!)).toBe(cut === known);
+        // Should one get there all the same, nothing of that file is sent.
+        const sent = toSend(say(cut, left, /^Yes/, /^No/));
+        expect(sent.leave).toEqual(["l_lid"]);
+        expect(sent.sameName).toEqual([{ link: "l_pin", id: "3", same: false }]);
+        expect(sent).not.toHaveProperty("whenUnsure");
+      }
+    });
+    it("what was said about the cut is not dropped when the name waits", () => {
+      for (const [cut, said] of [
+        [known, /^cut at/],
+        [split, /^The same part/],
+      ] as const) {
+        expect(notKept(ask(cut), say(cut, said, /^Decide later/))).toMatch(/^lid, lid in box: /);
+        expect(notKept(ask(cut), say(cut, said, /^Yes/))).toBeNull();
+        expect(notKept(ask(cut), say(cut, said, /^No/))).toBeNull();
+      }
+    });
+    it("everything waits until the user picks something, and the label says so", () => {
+      for (const cut of [stuck, known, split]) {
+        const asked = ask(cut);
+        const first = asked.parts.map((p) => p.options!.find((o) => o.first)!);
+        expect(first[1].label).toBe(
+          "Decide later: leave all parts from this file as they are for now",
+        );
+        const picked = first.map((o) => o.answers).reduce(addAnswers, {});
+        expect(notKept(asked, picked)).toBeNull();
+        expect(toSend(picked).leave).toEqual(["l_lid", "l_pin"]);
+      }
+    });
+    it("a yes waits with a cut that is skipped in a later question", () => {
+      const large = question({ kind: "unsure", parts: [unsure("lid")] })!;
+      const before = say(split, /^The same part/, /^Yes/, /^Yes/);
+      const [skip, apply] = large.choices.map((c) => c.answers);
+      const next = nextAnswers(before, skip);
+      expect(next.leave).toEqual(["l_lid"]);
+      expect(next.sameName).toEqual([{ link: "l_pin", id: "3", same: true }]);
+      expect(next.whenUnsure).toBe("skip");
+      expect(skippedYes(before, skip)).toMatch(/asked again/);
+      expect(skippedYes(before, apply)).toBeNull();
+      expect(nextAnswers(before, apply).sameName).toHaveLength(2);
+      const no = say(split, /^The same part/, /^No/, /^No/);
+      expect(skippedYes(no, skip)).toBeNull();
+      expect(nextAnswers(no, skip).sameName).toHaveLength(2);
+    });
   });
   it("are said to be gone when a later question is closed", () => {
     expect(closedText(0, "box", {})).toBeNull();

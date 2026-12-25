@@ -18,7 +18,7 @@ export function updateKeys(projects: ProjectView[]): string[] {
 
 // What the user picked in one dialog. `leaveCut`: links of which only the pieces
 // stay as they are, while other parts from the same file have their own answers.
-interface Picked extends Answers {
+export interface Picked extends Answers {
   leaveCut?: string[];
 }
 
@@ -33,7 +33,7 @@ export interface Question {
   text: string;
   // `options`: one of them has to be chosen for the part.
   parts: { name: string; lines: string[]; link?: string; options?: Option[] }[];
-  choices: { label: string; answers: Answers }[];
+  choices: { label: string; answers: Picked }[];
 }
 
 const partName = (file: string) => file.replace(/\.stl$/i, "");
@@ -48,6 +48,8 @@ const leaveCut = ({ link, sameName }: UnsurePart): Picked =>
 function readingOptions(part: UnsurePart): Option[] {
   const { link, readings } = part;
   const likely = readings.find((r) => r.likely);
+  // With more questions about the same file all of it waits until the user picks.
+  const waits = !likely || Boolean(part.sameName?.length || part.replaced?.length);
   const pieces = new Set(readings.map((r) => r.pieces.join(", ")));
   return [
     ...readings.map((r) => ({
@@ -56,9 +58,9 @@ function readingOptions(part: UnsurePart): Option[] {
         (pieces.size > 1 ? ` (${r.pieces.join(", ")})` : "") +
         (r === likely ? " - the likely one" : ""),
       answers: { readings: [{ link, n: r.n }] },
-      first: r === likely,
+      first: r === likely && !waits,
     })),
-    { label: "Leave this part as it is", answers: leaveCut(part), first: !likely },
+    { label: "Leave this part as it is", answers: leaveCut(part), first: waits },
   ];
 }
 
@@ -84,10 +86,12 @@ function sameOptions(part: UnsurePart): Option[] {
 
 // One question for each part that only has the name of the linked one. Until
 // the user knows, everything from that file waits.
-function namedParts({ link, meshFile, sameName = [] }: UnsurePart): Question["parts"] {
+function namedParts(part: UnsurePart): Question["parts"] {
+  const { link, meshFile, sameName = [] } = part;
+  const cut = part.unclear || Boolean(part.replaced?.length);
   return sameName.map(({ id, object, sizeHere, sizeLinked, bound }) => {
     const all =
-      bound || sameName.length > 1 ? "all parts from this file as they are" : "it as it is";
+      cut || bound || sameName.length > 1 ? "all parts from this file as they are" : "it as it is";
     const say = (same: boolean): Answers => ({ sameName: [{ link, id, same }] });
     return {
       link,
@@ -109,25 +113,68 @@ function namedParts({ link, meshFile, sameName = [] }: UnsurePart): Question["pa
   });
 }
 
-// Why the answers cannot be taken like that, if so. The tool wants the answers
-// about all names of one file together, so one that waits would drop the others.
+const yesTo = (all: Picked) => new Set(all.sameName?.filter((s) => s.same).map((s) => s.link));
+
+// Why the answers cannot be taken like that, if so.
 export function notKept(asked: Question, picked: Picked): string | null {
-  const answered = new Set(picked.sameName?.map((s) => s.link));
-  const waits = picked.leave?.filter((link) => answered.has(link)) ?? [];
-  const parts = asked.parts.filter((p) => p.link && waits.includes(p.link));
-  const names = [...new Set(parts.map((p) => p.name))].join(", ");
-  return parts.length
-    ? `${names}: an answer is only kept when nothing from the same file waits. ` +
-        'Decide about all of them now, or choose "Decide later" for all.'
-    : null;
+  const names = (parts: Question["parts"]) => [...new Set(parts.map((p) => p.name))].join(", ");
+  const of = (links: string[] = []) =>
+    asked.parts.filter((p) => p.link !== undefined && links.includes(p.link));
+  // The tool wants the answers about one file together, so one part that waits
+  // would drop the others.
+  const answered = new Set([
+    ...(picked.sameName ?? []).map((s) => s.link),
+    ...(picked.readings ?? []).map((r) => r.link),
+    ...Object.keys(picked.samePart ?? {}),
+  ]);
+  const waiting = of(picked.leave?.filter((link) => answered.has(link)));
+  if (waiting.length) {
+    return (
+      `${names(waiting)}: an answer is only kept when nothing from the same file waits. ` +
+      "Decide about all of them now, or leave all of them as they are."
+    );
+  }
+  // One link cannot say that one of its parts is new and its cut is old.
+  const yes = yesTo(picked);
+  const mixed = of(picked.leaveCut?.filter((link) => yes.has(link)));
+  if (!mixed.length) return null;
+  const has = (p: Question["parts"][number], key: "sameName" | "readings") =>
+    p.options?.some((o) => o.answers[key]);
+  const where = mixed.some((p) => has(p, "readings"))
+    ? "Say where it was cut, or choose"
+    : "Choose";
+  return (
+    `${names(mixed.filter((p) => has(p, "sameName")))}: "Yes" cannot be taken while a cut or ` +
+    `split part from the same file stays as it is. ${where} "Decide later" for all from this ` +
+    "file. If you do not need the old pieces, delete them in the slicer, save, and update again."
+  );
 }
 
-// The answers in the tool's words. It keeps what was said about the names also
-// when it skips the cut. "skip" holds for the whole update: another cut that
-// changed a lot is then left as it is, too, and asked about at the next one.
+// The answers in the tool's words. A no is kept also when the tool skips the cut
+// of the same file, and a yes waits with it. "skip" holds for the whole update:
+// another cut that changed a lot is then left as it is, too, and asked about at
+// the next one.
 export function toSend({ leaveCut = [], ...answers }: Picked): Answers {
-  const skips = leaveCut.some((link) => !answers.leave?.includes(link));
-  return skips ? { ...answers, whenUnsure: "skip" } : answers;
+  const yes = yesTo(answers);
+  const wait = leaveCut.filter((link) => yes.has(link));
+  const leave = [...(answers.leave ?? []), ...wait];
+  const skips = leaveCut.some((link) => !leave.includes(link));
+  return {
+    ...answers,
+    ...(wait.length
+      ? { leave, sameName: answers.sameName?.filter((s) => !wait.includes(s.link)) }
+      : {}),
+    ...(skips ? { whenUnsure: "skip" } : {}),
+  };
+}
+
+// What to say when the user skips a cut after a yes about the same file.
+export function skippedYes(all: Answers, more: Picked): string | null {
+  const yes = yesTo(all);
+  return more.leaveCut?.some((link) => yes.has(link))
+    ? "All parts from the same file as the cut that you skipped were left as they are. " +
+        "What you said about the part with its name is asked again."
+    : null;
 }
 
 export function addAnswers(all: Picked, more: Picked): Picked {
@@ -199,11 +246,13 @@ export function question(outcome: Outcome): Question | null {
       ].join("\n\n"),
       parts: [
         ...unclear.map((p) => ({
+          link: p.link,
           name: partName(p.meshFile),
           lines: p.stuck ? [p.stuck] : [],
           options: readingOptions(p),
         })),
         ...replaced.map((p) => ({
+          link: p.link,
           name: partName(p.meshFile),
           lines: (p.replaced ?? []).map(
             (r) => `${r.part}: ${size(r.sizeBefore)} before, ${size(r.sizeAfter)} now`,
@@ -221,7 +270,7 @@ export function question(outcome: Outcome): Question | null {
     const asks = (p: UnsurePart) => Boolean(p.code);
     const skip = {
       label: many ? "Skip these parts" : "Skip this part",
-      answers: { whenUnsure: "skip" as const },
+      answers: { whenUnsure: "skip" as const, leaveCut: outcome.parts.map((p) => p.link) },
     };
     const apply = (label: string) => ({ label, answers: { whenUnsure: "apply" as const } });
     if (outcome.parts.every(asks)) {

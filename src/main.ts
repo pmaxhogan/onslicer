@@ -17,6 +17,8 @@ import {
   nextAnswers,
   notKept,
   toSend,
+  skippedYes,
+  type Picked,
   updatedText,
   updateKeys,
   question,
@@ -479,7 +481,7 @@ async function applyToOpen(
         await api.finishStaged(path, [], ids);
         return null;
       }
-      answers = { ...answers, ...answer };
+      answers = { ...answers, ...toSend(answer) };
     }
     const of = (ok: boolean) => results.filter((r) => r.ok === ok).map((r) => r.linkId);
     await api.finishStaged(path, of(true), of(false));
@@ -823,6 +825,8 @@ async function updateProject(p: ProjectView): Promise<void> {
         if (text) toast(text, false, 8000);
         return;
       }
+      const again = skippedYes(answers, answer);
+      if (again) warnings.add(again);
       answers = { ...nextAnswers(answers, answer), projectState: done.projectState };
       done = await api.updateProject(p.path, answers);
       done.warnings.forEach((w) => warnings.add(w));
@@ -851,7 +855,7 @@ async function updateOpen(p: ProjectView): Promise<void> {
 }
 
 // Null when the user closes it without an answer.
-async function askQuestion(name: string, asked: Question): Promise<Answers | null> {
+async function askQuestion(name: string, asked: Question): Promise<Picked | null> {
   const dlg = $<HTMLDialogElement>("#question");
   $("#question-title").textContent = `Update ${name}`;
   $("#question-text").textContent = asked.text;
@@ -867,7 +871,7 @@ async function askQuestion(name: string, asked: Question): Promise<Answers | nul
           .join(""),
     )
     .join("")}</dl>`;
-  let answer: Answers | null = null;
+  let answer: Picked | null = null;
   const problem = $("#question-problem");
   problem.hidden = true;
   $("#question-1").hidden = asked.choices.length < 2;
@@ -884,7 +888,7 @@ async function askQuestion(name: string, asked: Question): Promise<Answers | nul
       problem.hidden = !why;
       problem.textContent = why;
       if (why) return;
-      answer = toSend(given);
+      answer = given;
       dlg.close();
     };
   });
