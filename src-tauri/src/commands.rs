@@ -94,15 +94,10 @@ pub async fn print_export(
     Ok(res)
 }
 
-/// Export targets whose tab changed in Onshape since their last save. Fails
-/// without a call when API calls have to be saved (quota.rs).
+/// Export targets whose tab changed in Onshape since their last save.
 #[tauri::command]
-pub async fn check_exports(
-    app: AppHandle,
-    onshape: State<'_, Onshape>,
-) -> Result<ExportCheck, String> {
-    onshape.background_allowed(&app)?;
-    data::check_exports(&app).await
+pub async fn check_exports(app: AppHandle) -> Result<ExportCheck, String> {
+    data::check_exports(&app, true).await
 }
 
 /// Re-export a target from its export record (auto-save); `key` as in

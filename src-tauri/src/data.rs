@@ -1099,8 +1099,9 @@ async fn resave_record(
 /// call), then each exported-from document's element list only when that
 /// document changed (`get_elements` refetches on a new modifiedAt).
 ///
-/// While a pause Onshape asked for lasts, this fails without a call.
-pub async fn check_exports(app: &AppHandle) -> Result<ExportCheck, String> {
+/// While a pause Onshape asked for lasts, this fails without a call; with
+/// `background` also when API calls have to be saved (quota.rs).
+pub async fn check_exports(app: &AppHandle, background: bool) -> Result<ExportCheck, String> {
     let path = records_path(app)?;
     let records = read_records(&path).await?;
     if records.items.is_empty() {
@@ -1109,6 +1110,9 @@ pub async fn check_exports(app: &AppHandle) -> Result<ExportCheck, String> {
             due: vec![],
             docs: None,
         });
+    }
+    if background {
+        onshape(app).background_allowed(app)?;
     }
     if let Some(left) = onshape(app).paused() {
         return Err(format!(
