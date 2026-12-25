@@ -6,8 +6,9 @@
 //! while the window is unfocused, and how much background work may use. Only
 //! the stretching of the interval after quiet checks is in src/poll.ts.
 //!
-//! The counts are this computer's own. Onshape's count at
-//! https://cad.onshape.com/user/developer is authoritative.
+//! The counts are this computer's own, so Onshape's word goes first: once it
+//! answers a key call with 402, background work stops for the day whatever
+//! the count says. Its count: https://cad.onshape.com/user/developer
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -34,8 +35,8 @@ const METERED: CheckPace = CheckPace {
     unfocused: false,
 };
 
-/// Calls a year on the Professional plan, per user.
-pub const DEFAULT_LIMIT: u64 = 5_000;
+/// Calls a year per user on the Free and Standard plans (Professional: 5,000).
+pub const DEFAULT_LIMIT: u64 = 2_500;
 /// The part of the yearly limit background work never touches.
 const RESERVE_PERCENT: u64 = 20;
 /// The yearly count is over this many days up to today. Onshape's own year
@@ -52,7 +53,7 @@ pub fn pace(mode: AuthMode) -> CheckPace {
 }
 
 /// The UTC date, "2026-12-24". Sorts like the time it stands for.
-fn day(t: SystemTime) -> String {
+pub fn day(t: SystemTime) -> String {
     let mut s = humantime::format_rfc3339_seconds(t).to_string();
     s.truncate(10);
     s
@@ -75,13 +76,15 @@ impl CallLog {
         day(now - DAY * (YEAR_DAYS as u32 - 1))
     }
 
-    pub fn usage(&self, limit: u64, now: SystemTime) -> KeyUsage {
+    /// `refused_on` is the day of Onshape's last 402 to a key call.
+    pub fn usage(&self, limit: u64, refused_on: Option<&str>, now: SystemTime) -> KeyUsage {
         let first = Self::first_day(now);
         KeyUsage {
             today: self.0.get(&day(now)).copied().unwrap_or(0),
             year: self.0.range(first..).map(|(_, n)| n).sum(),
             limit,
             day_budget: (limit / YEAR_DAYS).max(1),
+            refused: refused_on == Some(day(now).as_str()),
         }
     }
 }
@@ -96,11 +99,20 @@ pub struct KeyUsage {
     /// Background work stops for the day once `today` reaches this. Exports
     /// count toward it but are never held back.
     pub day_budget: u64,
+    /// Onshape said today that the limit is used up (402).
+    pub refused: bool,
 }
 
 impl KeyUsage {
     /// Why background work has to leave the remaining calls alone, if so.
     pub fn background_block(&self, now: SystemTime) -> Option<String> {
+        let into_day = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) % DAY.as_secs();
+        let hours = (DAY.as_secs() - into_day).div_ceil(3600);
+        if self.refused {
+            return Some(format!(
+                "Onshape says the yearly API call limit is used up (402), paused for {hours} h"
+            ));
+        }
         let reserve = self.limit * RESERVE_PERCENT / 100;
         if self.year >= self.limit - reserve {
             return Some(format!(
@@ -109,9 +121,6 @@ impl KeyUsage {
             ));
         }
         if self.today >= self.day_budget {
-            let into_day =
-                now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) % DAY.as_secs();
-            let hours = (DAY.as_secs() - into_day).div_ceil(3600);
             return Some(format!(
                 "paused for {hours} h to save API calls for your exports ({} used today, \
                  background work stops at {})",
@@ -154,16 +163,16 @@ mod tests {
         l.add(at("2026-12-25T00:00:00Z"));
         l.add(at("2026-12-25T12:00:00Z"));
         assert_eq!(l, log(&[("2026-12-24", 1), ("2026-12-25", 2)]));
-        let u = l.usage(5000, at("2026-12-25T13:00:00Z"));
+        let u = l.usage(5000, None, at("2026-12-25T13:00:00Z"));
         assert_eq!((u.today, u.year, u.day_budget), (2, 3, 13));
-        assert_eq!(l.usage(5000, at("2026-12-26T00:00:00Z")).today, 0);
+        assert_eq!(l.usage(5000, None, at("2026-12-26T00:00:00Z")).today, 0);
     }
 
     #[test]
     fn days_older_than_a_year_are_dropped() {
         let mut l = log(&[("2025-12-24", 100), ("2025-12-25", 7)]);
         let now = at("2026-12-24T10:00:00Z");
-        assert_eq!(l.usage(5000, now).year, 7);
+        assert_eq!(l.usage(5000, None, now).year, 7);
         l.add(now);
         assert_eq!(l, log(&[("2025-12-25", 7), ("2026-12-24", 1)]));
     }
@@ -177,7 +186,7 @@ mod tests {
     #[test]
     fn background_work_stops_at_the_day_budget() {
         let now = at("2026-12-24T18:30:00Z");
-        let used = |n| log(&[("2026-12-24", n)]).usage(5000, now);
+        let used = |n| log(&[("2026-12-24", n)]).usage(5000, None, now);
         assert_eq!(used(12).background_block(now), None);
         let why = used(13).background_block(now).unwrap();
         assert!(why.starts_with("paused for 6 h"), "{why}");
@@ -186,7 +195,7 @@ mod tests {
     #[test]
     fn background_work_never_takes_the_last_fifth_of_the_year() {
         let now = at("2026-12-24T00:00:00Z");
-        let used = |n| log(&[("2026-06-01", n)]).usage(5000, now);
+        let used = |n| log(&[("2026-06-01", n)]).usage(5000, None, now);
         assert_eq!(used(3999).background_block(now), None);
         let why = used(4000).background_block(now).unwrap();
         assert!(why.contains("4000 of 5000"), "{why}");
@@ -201,18 +210,37 @@ mod tests {
         let step = Duration::from_secs(pace(AuthMode::ApiKey).interval_secs);
         for i in 0..(365 * 48) {
             let now = start + step * i;
-            if l.usage(DEFAULT_LIMIT, now).background_block(now).is_none() {
+            if l.usage(DEFAULT_LIMIT, None, now)
+                .background_block(now)
+                .is_none()
+            {
                 l.add(now);
             }
         }
-        let year = l.usage(DEFAULT_LIMIT, at("2026-12-31T23:59:59Z")).year;
-        assert_eq!(year, 4000);
+        let year = l
+            .usage(DEFAULT_LIMIT, None, at("2026-12-31T23:59:59Z"))
+            .year;
+        assert_eq!(year, 2000);
+    }
+
+    #[test]
+    fn a_402_stops_background_work_for_that_day_whatever_the_count_says() {
+        let noon = at("2026-12-24T12:00:00Z");
+        let empty = CallLog::default();
+        let refused = empty.usage(5000, Some("2026-12-24"), noon);
+        assert!(refused.refused);
+        let why = refused.background_block(noon).unwrap();
+        assert!(why.contains("402") && why.ends_with("12 h"), "{why}");
+        let next = at("2026-12-25T00:00:00Z");
+        let u = empty.usage(5000, Some("2026-12-24"), next);
+        assert!(!u.refused);
+        assert_eq!(u.background_block(next), None);
     }
 
     #[test]
     fn a_tiny_limit_still_works() {
         let now = at("2026-12-24T00:00:00Z");
-        let u = CallLog::default().usage(1, now);
+        let u = CallLog::default().usage(1, None, now);
         assert_eq!(u.day_budget, 1);
         assert_eq!(u.background_block(now), None);
     }

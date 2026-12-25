@@ -178,6 +178,8 @@ export interface KeyUsage {
   limit: number;
   // Change checks and auto-save stop for the day at this many calls.
   dayBudget: number;
+  // Onshape said today that the limit is used up (402), whatever our count.
+  refused: boolean;
 }
 
 // ---------- projects ----------

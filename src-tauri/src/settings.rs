@@ -15,6 +15,9 @@ pub const API_CALLS_TOTAL: &str = "apiCallsTotal";
 pub const API_CALLS_SINCE: &str = "apiCallsSince";
 /// Calls made with API keys, per day (`quota::CallLog`).
 pub const API_KEY_CALLS: &str = "apiKeyCalls";
+/// The day (as in `API_KEY_CALLS`) Onshape last refused a key call because the
+/// limit is used up; gone once one gets through.
+pub const API_LIMIT_HIT_ON: &str = "apiLimitHitOn";
 /// Calls a year the Onshape plan allows with API keys.
 pub const API_CALL_LIMIT: &str = "apiCallLimit";
 /// Re-export changed tracked files on their own while the app is open.
