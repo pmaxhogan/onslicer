@@ -314,8 +314,8 @@ pub async fn update_closed(
 #[tauri::command]
 pub async fn stage_update(app: AppHandle, path: PathBuf) -> Result<ReloadLinked, String> {
     let (path, changes, _) = ready(&app, &path).await?;
-    let unsaved = app.state::<Checks>().unsaved(&path);
-    let staged = project::stage_update(&path, &changes, &unsaved).await?;
+    let open = app.state::<Checks>().in_open(&path);
+    let staged = project::stage_update(&path, &changes, &open).await?;
     let project::Staged { swaps, links } = staged;
     remember_staged(&path, &swaps);
     let updates = swaps
@@ -400,8 +400,8 @@ pub async fn send_to_project(
         }
         (SendTo::Existing { path }, Some(tool)) => project::add(tool, path, &parts, layout).await?,
         (SendTo::Open { path }, _) => {
-            let unsaved = app.state::<Checks>().unsaved(path);
-            let new = project::stage_add(&Cli::find()?, path, &parts, layout, &unsaved).await?;
+            let open = app.state::<Checks>().in_open(path);
+            let new = project::stage_add(&Cli::find()?, path, &parts, layout, &open).await?;
             remember_staged(path, &new.staged.swaps);
             let added = new.staged.swaps.len();
             let swaps = new.staged.swaps.into_iter();

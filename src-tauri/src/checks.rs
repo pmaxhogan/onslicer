@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use futures_util::{stream, StreamExt};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tauri::{AppHandle, Manager};
 use tokio::sync::{watch, Mutex as AsyncMutex, Notify};
 
@@ -23,7 +24,7 @@ use crate::commands;
 use crate::data;
 use crate::embedded;
 use crate::library::{self, LibraryView, UpdatePolicy};
-use crate::link::{Link, Unsaved};
+use crate::link::{InOpen, Link, Unsaved};
 use crate::onshape::Onshape;
 use crate::pinned;
 use crate::settings::{iso, now_iso};
@@ -159,10 +160,15 @@ pub struct Status {
     /// How often something came up that the user should see now. When it grows,
     /// the host shows the page in front: a page that is not shown cannot ask.
     to_front: u64,
+    /// How often the open project said something new about its links: the list
+    /// can be another one then, also with the same counts.
+    #[serde(skip)]
+    links_told: u64,
 }
 
 /// What the program around the page has open.
 #[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct Open {
     path: Option<PathBuf>,
     #[serde(default)]
@@ -170,6 +176,12 @@ pub struct Open {
     /// Whether its window is in front. None: not said.
     #[serde(default)]
     active: Option<bool>,
+    /// All links of the project as a save would write them now. None: not said.
+    #[serde(default)]
+    links: Option<Vec<Value>>,
+    /// The ids of those that no part belongs to.
+    #[serde(default)]
+    without_part: BTreeSet<String>,
 }
 
 /// An update of a project: its link, and the revision it is to.
@@ -186,7 +198,7 @@ struct State {
     open_known: bool,
     /// What the open project got since it was saved. Only in memory: it ends
     /// with the program, as what is not saved does.
-    in_app: Unsaved,
+    in_app: InOpen,
     /// Updates the "automatic" setting tried: a refusal is not tried again
     /// until the part changes once more.
     tried: BTreeSet<Due>,
@@ -262,22 +274,26 @@ impl Checks {
     }
 
     /// The program around the page put `links` into the project, which is not
-    /// saved yet. Nothing when another one is open by now: they are lost.
+    /// saved yet. Nothing when another one is open by now: they are lost. Nor
+    /// when it says itself what it has: that is newer.
     pub fn take(&self, project: &Path, links: Unsaved) {
         let mut state = self.state();
-        if state.open.path.as_deref() == Some(project) {
-            state.in_app.extend(links);
+        if state.open.path.as_deref() != Some(project) {
+            return;
+        }
+        if let InOpen::Taken(all) = &mut state.in_app {
+            all.extend(links);
         }
     }
 
     /// The open project, and what it has that its file does not say yet.
-    pub fn open_project(&self) -> Option<(PathBuf, Unsaved)> {
+    pub fn open_project(&self) -> Option<(PathBuf, InOpen)> {
         let state = self.state();
         Some((state.open.path.clone()?, state.in_app.clone()))
     }
 
     /// The same, if `project` is the open one.
-    pub fn unsaved(&self, project: &Path) -> Unsaved {
+    pub fn in_open(&self, project: &Path) -> InOpen {
         let open = self.open_project().filter(|(path, _)| path == project);
         open.map(|(_, links)| links).unwrap_or_default()
     }
@@ -339,7 +355,10 @@ impl Checks {
         }
         // Saved, so its file says it; or closed, so it is lost.
         if !open.dirty || open.path != state.open.path {
-            state.in_app.clear();
+            state.in_app = InOpen::default();
+        }
+        if let Some(links) = &open.links {
+            state.in_app = InOpen::Told(links.clone(), open.without_part.clone());
         }
         let away = open.active == Some(false);
         let since = state.schedule.away_since;
@@ -398,6 +417,7 @@ pub async fn opened(
     }
     let project = open.path.clone();
     let listed = project.clone();
+    let before = checks.open_project();
     if checks.set_open(open, from_host) {
         if let Some(path) = project {
             // Others can be open too.
@@ -408,6 +428,9 @@ pub async fn opened(
         checks.show_error();
         checks.reconsider();
         library::list(app).await?;
+        if checks.open_project() != before {
+            checks.show(|s| s.links_told += 1);
+        }
     }
     Ok(listed)
 }
@@ -747,8 +770,54 @@ mod tests {
         Open {
             path: Some(path.into()),
             dirty,
-            active: None,
+            ..Open::default()
         }
+    }
+
+    #[test]
+    fn what_the_open_project_says_itself_is_what_counts() {
+        let c = Checks::new();
+        let a = Path::new("/a");
+        let says = |dirty: bool, rest: Value| {
+            let mut open = json!({ "path": "/a", "dirty": dirty });
+            let rest = rest.as_object().unwrap().clone();
+            open.as_object_mut().unwrap().extend(rest);
+            c.set_open(serde_json::from_value(open).unwrap(), true)
+        };
+        let told = |sig: &str, without: &[&str]| {
+            let without = without.iter().map(|s| s.to_string()).collect();
+            InOpen::Told(
+                vec![json!({ "id": "l_1", "applied": { "sig": sig } })],
+                without,
+            )
+        };
+        let links = |sig: &str| json!([{ "id": "l_1", "applied": { "sig": sig } }]);
+        assert!(says(
+            true,
+            json!({ "links": links("s1"), "withoutPart": [] })
+        ));
+        assert_eq!(c.in_open(a), told("s1", &[]));
+        // By way of the page, when the user has undone it already.
+        c.take(a, Unsaved::from([("l_1".into(), json!("s2"))]));
+        assert_eq!(c.in_open(a), told("s1", &[]));
+        assert!(says(
+            true,
+            json!({ "links": links("s1"), "withoutPart": ["l_1"] })
+        ));
+        assert_eq!(c.in_open(a), told("s1", &["l_1"]));
+        // It cannot read them now.
+        for unread in [json!({}), json!({ "links": null })] {
+            says(true, unread);
+            assert_eq!(c.in_open(a), told("s1", &["l_1"]));
+        }
+        says(false, json!({ "links": links("s0") }));
+        assert_eq!(c.in_open(a), told("s0", &[]));
+        // Then the file says it.
+        says(false, json!({}));
+        assert_eq!(c.in_open(a), InOpen::default());
+        says(true, json!({ "links": links("s1") }));
+        c.set_open(open("/b", true), true);
+        assert_eq!(c.in_open(Path::new("/b")), InOpen::default());
     }
 
     #[test]
@@ -763,10 +832,11 @@ mod tests {
         take(a, "s1");
         c.set_open(open("/a", true), false);
         take(a, "s2");
-        assert_eq!(c.unsaved(a), [("l_1".into(), json!("s2"))].into());
-        assert!(c.unsaved(b).is_empty());
+        let taken = InOpen::Taken([("l_1".into(), json!("s2"))].into());
+        assert_eq!(c.in_open(a), taken);
+        assert!(c.in_open(b) == InOpen::default());
         assert!(!c.set_open(open("/a", true), false), "not news");
-        assert!(!c.unsaved(a).is_empty());
+        assert!(c.in_open(a) == taken);
         for (what, now) in [
             ("saved, or opened again", open("/a", false)),
             ("another one opened", open("/b", true)),
@@ -774,15 +844,15 @@ mod tests {
         ] {
             c.set_open(open("/a", true), false);
             take(a, "s2");
-            assert!(!c.unsaved(a).is_empty());
+            assert!(c.in_open(a) == taken);
             c.set_open(now, false);
-            assert!(c.unsaved(a).is_empty(), "{what}");
+            assert!(c.in_open(a) == InOpen::default(), "{what}");
         }
         // An answer that comes after another project was opened.
         c.set_open(open("/b", true), false);
         take(a, "s2");
         c.set_open(open("/a", true), false);
-        assert!(c.unsaved(a).is_empty());
+        assert!(c.in_open(a) == InOpen::default());
     }
 
     #[test]

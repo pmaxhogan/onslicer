@@ -14,7 +14,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use crate::checks::{Checks, Due};
 use crate::data;
-use crate::link::{self, Link, LinkedProject, Unsaved};
+use crate::link::{self, InOpen, Link, LinkedProject};
 use crate::names::cleaned;
 use crate::pinned::{self, Snapshots};
 use crate::settings;
@@ -394,10 +394,10 @@ pub type Modified = BTreeMap<String, String>;
 /// Makes the links of the open project what it has, which its file may not say
 /// yet. Everything that compares with Onshape has to go by that. Returns the
 /// ids of the links that are not saved.
-fn put_open(index: &mut Index, open: Option<(PathBuf, Unsaved)>) -> Option<Loose> {
-    let (path, unsaved) = open?;
+fn put_open(index: &mut Index, open: Option<(PathBuf, InOpen)>) -> Option<Loose> {
+    let (path, open) = open?;
     let project = index.get_mut(&path)?.project.as_mut()?;
-    let ids = link::put_unsaved(&mut project.links, &unsaved);
+    let ids = link::put_open(&mut project.links, &open);
     Some((path, ids))
 }
 
@@ -408,7 +408,7 @@ async fn view(
     root: &Path,
     cache: &Path,
     mut index: Index,
-    open: Option<(PathBuf, Unsaved)>,
+    open: Option<(PathBuf, InOpen)>,
     listed: &Modified,
     ours: &BTreeSet<PathBuf>,
 ) -> LibraryView {
@@ -743,10 +743,8 @@ mod tests {
             }
             entries
         };
-        let shown = async |unsaved: &[Value]| {
-            let id = |l: &Value| l["id"].as_str().unwrap().to_string();
-            let unsaved = unsaved.iter().map(|l| (id(l), l.clone())).collect();
-            let open = Some((file.clone(), unsaved));
+        let shows = async |open: InOpen| {
+            let open = Some((file.clone(), open));
             let index = rescan(&dir.0);
             let v = view(&dir.0, &cache.0, index, open, &Modified::new(), &ours).await;
             let states: Vec<_> = v.projects[0].links.iter().map(|l| l.state).collect();
@@ -757,6 +755,15 @@ mod tests {
             assert_eq!(v.counts().next().unwrap().1, updates);
             assert_eq!(v.projects[0].updates.len(), updates);
             states
+        };
+        let shown = async |unsaved: &[Value]| {
+            let id = |l: &Value| l["id"].as_str().unwrap().to_string();
+            let unsaved = unsaved.iter().map(|l| (id(l), l.clone())).collect();
+            shows(InOpen::Taken(unsaved)).await
+        };
+        let told = async |links: &[Value], without: &[&str]| {
+            let without = without.iter().map(|s| s.to_string()).collect();
+            shows(InOpen::Told(links.to_vec(), without)).await
         };
         let saved = at("1", 5.0).await;
         write_project(&file, &saved[..1]);
@@ -781,6 +788,18 @@ mod tests {
         assert_eq!(shown(&has).await, [update, update]);
         at("4", 6.0).await;
         assert_eq!(shown(&has).await, [LinkState::Current, LinkState::Current]);
+        // The project says itself what it has: that, one undone since, one
+        // undone to before the last save, and one whose part was deleted.
+        let current = LinkState::Current;
+        assert_eq!(told(&has, &[]).await, [current, current]);
+        assert_eq!(told(&has[..1], &[]).await, [current]);
+        assert_eq!(told(&saved, &[]).await, [update, update]);
+        let deleted = told(&has, &["l_2"]).await;
+        assert_eq!(deleted, [current, LinkState::NoPart]);
+        at("5", 5.0).await;
+        assert_eq!(told(&has, &[]).await, [update, update]);
+        assert_eq!(told(&saved, &[]).await, [not_saved, not_saved]);
+        assert!(told(&[], &[]).await.is_empty());
     }
 
     #[tokio::test]

@@ -154,8 +154,8 @@ export function question(outcome: Outcome): Question | null {
       "A yes cannot be undone here, but the project from before is kept beside it, in " +
       `.onslicer/backups${kept ? `, for the next ${plural(kept, "update")}` : ""}.`;
     const name =
-      "A part here has the name of a linked part, but another shape than the linked one had. " +
-      "Is it the linked part?";
+      "A part here has the name of a linked part, but nothing else says that it is that part. " +
+      "Is it?";
     return {
       text: [
         ...(unclear.length ? [where] : []),

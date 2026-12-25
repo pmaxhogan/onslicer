@@ -10,6 +10,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::names::clean_link;
 use crate::source::Source;
 
 pub const SCHEMA: &str = "onslicer.link/1";
@@ -92,9 +93,52 @@ fn newer<'a>(unsaved: &'a Unsaved, id: &str, sig: Option<&str>) -> Option<&'a Va
     (entry["applied"]["sig"].as_str() != sig).then_some(entry)
 }
 
+/// What the open project has, which its file may not say yet.
+#[derive(Clone, Debug, PartialEq)]
+pub enum InOpen {
+    /// All that it took from us. It does not say when the user undoes that.
+    Taken(Unsaved),
+    /// All its links as it says itself, and the ids of those without a part.
+    Told(Vec<Value>, BTreeSet<String>),
+}
+
+impl Default for InOpen {
+    fn default() -> Self {
+        Self::Taken(Unsaved::new())
+    }
+}
+
 /// Makes `links` what the open project has. Returns the ids of those that its
 /// file does not have like that.
-pub fn put_unsaved(links: &mut Vec<Link>, unsaved: &Unsaved) -> BTreeSet<String> {
+pub fn put_open(links: &mut Vec<Link>, open: &InOpen) -> BTreeSet<String> {
+    match open {
+        InOpen::Taken(unsaved) => put_unsaved(links, unsaved),
+        InOpen::Told(all, without_part) => {
+            let saved = std::mem::take(links);
+            let is_saved = |l: &Link| saved.iter().any(|s| s.id == l.id && s.sig == l.sig);
+            *links = all.iter().filter_map(parse_link).collect();
+            for link in links.iter_mut() {
+                link.no_part |= without_part.contains(&link.id);
+            }
+            let new = links.iter().filter(|l| !is_saved(l));
+            new.map(|l| l.id.clone()).collect()
+        }
+    }
+}
+
+/// The same for link data as it is in the file.
+pub fn put_open_data(data: &mut Value, open: &InOpen) {
+    match open {
+        InOpen::Taken(unsaved) => put_unsaved_data(data, unsaved),
+        InOpen::Told(all, _) => {
+            data["links"] = all.clone().into();
+            let links = data["links"].as_array_mut().into_iter().flatten();
+            links.for_each(clean_link);
+        }
+    }
+}
+
+fn put_unsaved(links: &mut Vec<Link>, unsaved: &Unsaved) -> BTreeSet<String> {
     let mut put = BTreeSet::new();
     let mut new: BTreeMap<_, _> = unsaved.iter().collect();
     for link in links.iter_mut() {
@@ -116,8 +160,7 @@ pub fn put_unsaved(links: &mut Vec<Link>, unsaved: &Unsaved) -> BTreeSet<String>
     put
 }
 
-/// The same for link data as it is in the file.
-pub fn put_unsaved_data(data: &mut Value, unsaved: &Unsaved) {
+fn put_unsaved_data(data: &mut Value, unsaved: &Unsaved) {
     let Some(links) = data["links"].as_array_mut() else {
         return;
     };

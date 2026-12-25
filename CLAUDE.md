@@ -131,8 +131,10 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
 - An update must not change link data that nothing else changes (no new time in it): the tool would write the project, and
   only the last few backups are kept.
 - A part without a guid, from an older version of the slicer, goes to the tool as `part:<object>/<index>` (`project::target`).
-- What an open project has and its file does not is in `Checks::unsaved` (link entries, only in memory). `library::links`
-  and `list` put it over the file's links: compare with Onshape by those, never by the file alone.
+- What an open project has, which its file may not say yet, is in `Checks::in_open` (only in memory): all its links as the
+  program around the page reports them (`links` and `withoutPart` of `/api/host/open-project`), or with one that does not,
+  what it took from us. `library::links` and `list` put it over the file's links: compare with Onshape by those, never by the
+  file alone.
 - Whether a project is ahead of this computer is decided by Onshape's own time of the document (`doc_modified_at`). Our
   clocks decide only when that time is missing or the same, and never when the mesh is of the same revision.
 - `--old-part` only when the project keeps no mesh for the link (`applied.src_entry` in `inspect`): the mesh beside it can be

@@ -147,7 +147,7 @@ describe("a part that only has the name of the linked one", () => {
 
   it("is left alone until the user says what it is", () => {
     const asked = ask(unsure("pin"), lid);
-    expect(asked?.text).toContain("another shape");
+    expect(asked?.text).toContain("has the name of a linked part");
     expect(asked?.choices.map((c) => c.answers)).toEqual([{}]);
     expect(asked?.parts).toHaveLength(1);
     expect(asked?.parts[0].name).toBe("lid in box");

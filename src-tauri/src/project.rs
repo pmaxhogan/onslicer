@@ -14,7 +14,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use crate::files;
 use crate::library::ObjectLayout;
-use crate::link::{self, Unsaved};
+use crate::link::{self, InOpen};
 use crate::model::sanitize;
 use crate::names::clean_link;
 use crate::pinned::{self, Pinned, Snapshots};
@@ -834,12 +834,12 @@ fn entries(data: &Value, swaps: &[Swap]) -> Vec<Value> {
 pub async fn stage_update(
     project: &Path,
     changes: &[Change],
-    unsaved: &Unsaved,
+    open: &InOpen,
 ) -> Result<Staged, String> {
     let _guard = WRITING.lock().await;
     let (mut data, _) = read_links(project).await?;
     let saved = revisions(&data);
-    link::put_unsaved_data(&mut data, unsaved);
+    link::put_open_data(&mut data, open);
     let swaps = swap_all(project, changes, &mut data, &saved).await?;
     let links = entries(&data, &swaps);
     Ok(Staged { swaps, links })
@@ -859,13 +859,21 @@ pub async fn stage_add(
     project: &Path,
     parts: &[NewPart],
     layout: ObjectLayout,
-    unsaved: &Unsaved,
+    open: &InOpen,
 ) -> Result<StagedParts, String> {
     let _guard = WRITING.lock().await;
     let folder = project.parent().ok_or("not a project file")?;
     let (mut data, mut used) = read_links(project).await?;
-    drop_deleted(tool, project, &mut data, parts).await?;
-    link::put_unsaved_data(&mut data, unsaved);
+    match open {
+        // Its file says which parts were deleted.
+        InOpen::Taken(_) => drop_deleted(tool, project, &mut data, parts).await?,
+        InOpen::Told(..) => {}
+    }
+    link::put_open_data(&mut data, open);
+    if let (InOpen::Told(_, without_part), Some(links)) = (open, data["links"].as_array_mut()) {
+        let deleted = |l: &Value| l["id"].as_str().is_some_and(|id| without_part.contains(id));
+        links.retain(|l| !(is_of(l, parts) && deleted(l)));
+    }
     let have = request_keys(&data);
     let (parts, present) = distinct(parts, have);
     used.extend(names_in(folder));
@@ -905,6 +913,14 @@ fn request_keys(data: &Value) -> HashSet<String> {
         .collect()
 }
 
+/// Whether `link` is of one of `parts`.
+fn is_of(link: &Value, parts: &[NewPart]) -> bool {
+    let key = link["request_key"].as_str();
+    parts
+        .iter()
+        .any(|p| key == Some(p.pinned.export.request_key.as_str()))
+}
+
 /// The slicer keeps the link of a part that the user deleted. It must not be
 /// in the way of adding that part again.
 async fn drop_deleted(
@@ -913,11 +929,7 @@ async fn drop_deleted(
     data: &mut Value,
     parts: &[NewPart],
 ) -> Result<(), String> {
-    let asked: HashSet<_> = parts
-        .iter()
-        .map(|p| p.pinned.export.request_key.as_str())
-        .collect();
-    let again = |l: &Value| l["request_key"].as_str().is_some_and(|k| asked.contains(k));
+    let again = |l: &Value| is_of(l, parts);
     let Some(links) = data["links"].as_array_mut() else {
         return Ok(());
     };
@@ -1909,7 +1921,7 @@ pub mod tests {
         let (project, change) = with_update(&dir.0, &tool).await;
         let before = std::fs::read(project.with_file_name("JHD.stl")).unwrap();
         for _ in 0..2 {
-            let staged = stage_update(&project, std::slice::from_ref(&change), &Unsaved::new())
+            let staged = stage_update(&project, std::slice::from_ref(&change), &InOpen::default())
                 .await
                 .unwrap();
             let old = staged.swaps[0].old.as_ref().unwrap();
@@ -1924,12 +1936,12 @@ pub mod tests {
         let (project, second) = with_update(&dir.0, &tool).await;
         let mesh = || std::fs::read(project.with_file_name("JHD.stl")).unwrap();
         let saved = mesh();
-        let none = Unsaved::new();
+        let none = InOpen::default();
         let staged = stage_update(&project, std::slice::from_ref(&second), &none).await;
         let taken = staged.unwrap().swaps.remove(0);
         let has = mesh();
         assert!(has != saved);
-        let unsaved = Unsaved::from([(taken.link.clone(), taken.entry)]);
+        let unsaved = InOpen::Taken([(taken.link.clone(), taken.entry)].into());
         let mut newer = second.clone();
         // The second one comes before there is an answer to the first.
         for sig in ["e:t3", "e:t4"] {
@@ -1955,11 +1967,12 @@ pub mod tests {
         let (project, mut new) = with_update(&dir.0, &tool).await;
         let mesh = || std::fs::read(project.with_file_name("JHD.stl")).unwrap();
         let saved = mesh();
-        let mut unsaved = Unsaved::new();
+        let mut unsaved = link::Unsaved::new();
         for n in 2..=6 {
             new.part.sig = format!("e:t{n}");
             let one = std::slice::from_ref(&new);
-            let taken = stage_update(&project, one, &unsaved).await.unwrap();
+            let open = InOpen::Taken(unsaved.clone());
+            let taken = stage_update(&project, one, &open).await.unwrap();
             let swap = taken.swaps[0].clone();
             unsaved.insert(swap.link, swap.entry);
         }
@@ -1967,9 +1980,40 @@ pub mod tests {
         assert!(listing(&kept).len() <= KEEP_OLD + 1);
         // Closed without saving, and the next update is not taken either.
         new.part.sig = "e:t7".into();
-        let staged = stage_update(&project, &[new], &Unsaved::new()).await;
+        let staged = stage_update(&project, &[new], &InOpen::default()).await;
         undo(&staged.unwrap().swaps).await;
         assert!(mesh() == saved);
+    }
+
+    #[tokio::test]
+    async fn new_links_are_made_from_what_the_open_project_says() {
+        let dir = TempDir::new();
+        let tool = FakeTool::default();
+        let (project, new) = with_update(&dir.0, &tool).await;
+        let mut says = read_data(&project).unwrap().unwrap()["links"].take();
+        says[0]["bind"] = json!({ "guids": ["g1"], "not_this": ["g9"] });
+        says[0]["source"]["part_name"] = json!("a\nb");
+        let says = says.as_array().unwrap().clone();
+        let open = InOpen::Told(says.clone(), [].into());
+        let staged = stage_update(&project, std::slice::from_ref(&new), &open).await;
+        let staged = staged.unwrap();
+        assert_eq!(staged.links[0]["bind"], says[0]["bind"]);
+        assert_eq!(staged.links[0]["source"]["part_name"], "a b");
+        undo(&staged.swaps).await;
+
+        // The user deleted the first part and did not save that yet.
+        let parts = parts(&dir.0.join("other"), &sources("e1", &["JHD", "JFD"])).await;
+        for (without, added) in [(vec![], 0), (vec![new.link.clone()], 1)] {
+            let without = without.into_iter().collect();
+            let open = InOpen::Told(says.clone(), without);
+            let staged = stage_add(&tool, &project, &parts, PER_PART, &open).await;
+            let staged = staged.unwrap();
+            assert_eq!(
+                (staged.staged.links.len(), staged.present.len()),
+                (added, 2 - added)
+            );
+            undo(&staged.staged.swaps).await;
+        }
     }
 
     #[tokio::test]
@@ -1980,7 +2024,9 @@ pub mod tests {
         let mesh = project.with_file_name("JHD.stl");
         // The other window took this and did not save it.
         let one = std::slice::from_ref(&new);
-        stage_update(&project, one, &Unsaved::new()).await.unwrap();
+        stage_update(&project, one, &InOpen::default())
+            .await
+            .unwrap();
         let taken = std::fs::read(&mesh).unwrap();
         tool.open = true;
         *tool.answers.lock().unwrap() = vec![(5, json!({}))];
@@ -2054,7 +2100,7 @@ pub mod tests {
         let made = create(&tool, &lib, "box", &dir.0, &new[..1], PER_PART).await;
         let project = made.unwrap().path.unwrap();
         let before = std::fs::read(&project).unwrap();
-        let added = stage_add(&tool, &project, &new, PER_PART, &Unsaved::new())
+        let added = stage_add(&tool, &project, &new, PER_PART, &InOpen::default())
             .await
             .unwrap();
         assert_eq!(added.present, ["JHD"]);
@@ -2065,7 +2111,7 @@ pub mod tests {
         assert!(mesh.is_file());
         // The project that is open has it, although its file does not say so.
         let swap = added.staged.swaps[0].clone();
-        let has = Unsaved::from([(swap.link, swap.entry)]);
+        let has = InOpen::Taken([(swap.link, swap.entry)].into());
         let again = stage_add(&tool, &project, &new, PER_PART, &has)
             .await
             .unwrap();
@@ -2087,7 +2133,7 @@ pub mod tests {
         let before = ids();
         tool.deleted = vec!["JHD.stl".into()];
         std::fs::remove_file(project.with_file_name("JHD.stl")).unwrap();
-        let staged = stage_add(&tool, &project, &new, PER_PART, &Unsaved::new())
+        let staged = stage_add(&tool, &project, &new, PER_PART, &InOpen::default())
             .await
             .unwrap();
         assert_eq!(staged.present, ["JFD"]);
@@ -2119,7 +2165,7 @@ pub mod tests {
             std::fs::read(&mesh).unwrap(),
             std::fs::read(&project).unwrap(),
         );
-        let staged = stage_update(&project, &[change], &Unsaved::new())
+        let staged = stage_update(&project, &[change], &InOpen::default())
             .await
             .unwrap();
         assert_eq!(staged.swaps[0].file, mesh);
