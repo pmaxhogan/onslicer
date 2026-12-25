@@ -363,9 +363,9 @@ async fn drop_oldest(current: &Path, id: &str) {
     }
 }
 
-/// Makes `entry` the link of the new mesh. What describes the mesh in the
-/// project (`fp`, `src_entry`, ...) stays: the slicer side finds the old mesh
-/// by it, and then replaces it.
+/// Makes `entry` the link of the new mesh. `src_entry` and `cad_center` stay:
+/// the slicer side finds the old mesh by them, and then replaces them. `fp`
+/// must never be that of another mesh than `sig`, so it is empty until then.
 fn change_entry(entry: &mut Value, change: &Change, now: &str) {
     let export = &change.part.pinned.export;
     let mut event = json!({
@@ -390,6 +390,7 @@ fn change_entry(entry: &mut Value, change: &Change, now: &str) {
         // Written by whoever swaps the mesh, unless given.
         to.remove("applied_at");
         to.remove("by");
+        to.insert("fp".into(), Value::Null);
         to.extend(new);
     }
     if !entry["history"].is_array() {
@@ -1238,6 +1239,7 @@ pub mod tests {
         let link = &data["links"][0];
         assert_eq!(link["applied"]["sig"], "e:t2");
         assert_eq!(link["applied"]["src_entry"], "Auxiliaries/x.stl");
+        assert_eq!(link["applied"]["fp"], Value::Null, "that of the old mesh");
         assert!(link["applied"]["by"].is_null());
         assert_eq!(link["source"]["part_id"], "KKD");
         assert_eq!(link["request_key"], change.part.pinned.export.request_key);

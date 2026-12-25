@@ -626,6 +626,15 @@ mod tests {
             LinkState::NotChecked,
             "the project is ahead of this computer"
         );
+        // The part went back to a shape that it had before.
+        let known = Known {
+            read_at: Some("2026-12-02T00:00:00.000Z".into()),
+            ..old.clone()
+        };
+        link.fp_cad = known.fp_cad.clone();
+        assert_eq!(link_state(&link, &known), LinkState::Current);
+        link.fp_cad = None;
+        assert_eq!(link_state(&link, &known), LinkState::UpdateAvailable);
         link.detached = true;
         assert_eq!(link_state(&link, &old), LinkState::Detached);
     }
