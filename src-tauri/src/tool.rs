@@ -1,6 +1,7 @@
 //! Running `onslicer-cli`, the program that writes closed project files. This
 //! app never writes a `.3mf` itself.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::future::Future;
 use std::path::PathBuf;
@@ -196,6 +197,8 @@ pub struct Unsure {
     /// Before that `--when-unsure` must not be given: it would take the likely
     /// ones.
     pub replaced: Vec<Replaced>,
+    /// Which question about `replaced` this is, to be named with a yes.
+    pub replaced_id: String,
     /// In mm, along x, y and z.
     pub size_before: Vec<f64>,
     pub size_after: Vec<f64>,
@@ -238,11 +241,14 @@ pub struct Answers {
     pub when_unsure: Option<String>,
     /// In the order of the questions.
     pub readings: Vec<Chosen>,
-    /// The links of which all of `Unsure::replaced` are the same parts.
-    pub same_part: Vec<String>,
+    /// The links of which all of `Unsure::replaced` are the same parts, each
+    /// with the `Unsure::replaced_id` that the user has seen. Only the user
+    /// says so. When something changed since, the tool asks again.
+    pub same_part: BTreeMap<String, String>,
     /// The links of parts that stay as they are.
     pub leave: Vec<String>,
-    /// `Updated::project_state` of the question, see `bound`.
+    /// `Updated::project_state` of the question: `readings` are numbers in a
+    /// list, which can be another one after the project was saved.
     pub project_state: Option<String>,
 }
 
@@ -253,12 +259,6 @@ impl Answers {
             when_unsure: Some("skip".into()),
             ..Self::default()
         }
-    }
-
-    /// Some answers are about what was listed in the question, which can be
-    /// something else after the project was saved.
-    pub fn bound(&self) -> bool {
-        !self.readings.is_empty() || !self.same_part.is_empty()
     }
 }
 
@@ -272,23 +272,6 @@ fn refusal(finding: &Value, said: String) -> String {
         // The slicer itself can do it.
         (Some("cut-body-added"), _) => {
             return said + " (This part was split. Open the project and update it there.)";
-        }
-        // Not what comes after that: the new shape is not always added.
-        (Some("cut-body-replaced"), _) => {
-            let names = finding["parts"].as_array().into_iter().flatten();
-            let names: Vec<_> = names.filter_map(Value::as_str).collect();
-            let (which, what) = match names.len() {
-                0 | 1 => ("One part of this split", "that part"),
-                _ => ("Some parts of this split", "those parts"),
-            };
-            let names = match names.is_empty() {
-                true => String::new(),
-                false => format!(": {}", names.join(", ")),
-            };
-            return format!(
-                "{which} changed so much that the new shape cannot be matched{names}. Delete \
-                 {what} in the slicer, save, and update again."
-            );
         }
         (Some("old-mesh-differs"), _) | (Some("split-part"), Some("not-in-old-file")) => {
             "It no longer matches the mesh that it was made from"
@@ -351,7 +334,7 @@ fn unsure(u: &Value, current: bool) -> Unsure {
             })
         })
         .collect();
-    let replaced = list(&u["replaced"])
+    let replaced: Vec<_> = list(&u["replaced"])
         .iter()
         .map(|r| Replaced {
             part: text(&r["part"]),
@@ -372,6 +355,7 @@ fn unsure(u: &Value, current: bool) -> Unsure {
         readings,
         stuck,
         replaced,
+        replaced_id: text(&u["replaced_id"]),
         size_before: sizes(&u["size_before"]),
         size_after: sizes(&u["size_after"]),
         stayed: u["stayed"].as_f64(),
@@ -412,11 +396,11 @@ pub fn outcome(code: i32, json: &Value) -> Outcome {
                 all.map(|u| unsure(u, current)).collect()
             };
             // Every part we name has a link, and the answer goes by it.
-            if parts.is_empty()
-                || parts
-                    .iter()
-                    .any(|p| (p.unclear || !p.replaced.is_empty()) && p.link.is_empty())
-            {
+            let mute = |p: &Unsure| {
+                let replaced = !p.replaced.is_empty();
+                (p.unclear || replaced) && p.link.is_empty() || replaced && p.replaced_id.is_empty()
+            };
+            if parts.is_empty() || parts.iter().any(mute) {
                 let error = "the project tool asks something this version does not know".into();
                 return Outcome::Failed { error };
             }
@@ -480,21 +464,6 @@ mod tests {
             assert!(text.starts_with("a.stl: ") && text.contains(said), "{text}");
             assert!(text.contains("add the part again"), "{text}");
         }
-        let replaced = |parts: Value| {
-            let finding = json!({ "level": "refuse", "code": "cut-body-replaced", "text": "no",
-                "parts": parts, "new_bodies": [[1, 2, 3]] });
-            findings(&json!({ "findings": [finding] }), &["refuse"]).join("")
-        };
-        let one = replaced(json!(["x.stl_3"]));
-        assert!(one.contains("matched: x.stl_3. Delete that part"), "{one}");
-        // It would read the old mesh, which is put back.
-        assert!(!one.contains("Reload from disk") && one.ends_with("update again."));
-        let two = replaced(json!(["x.stl_2", "x.stl_3"]));
-        assert!(
-            two.contains("x.stl_2, x.stl_3. Delete those parts"),
-            "{two}"
-        );
-        assert!(replaced(Value::Null).contains("matched. Delete that part"));
         assert_eq!(why("cut-bodies-merged", None), "a.stl: no");
         // Later tools only warn of it: they have done it themselves.
         let added = json!({ "level": "warn", "code": "cut-body-added", "text": "new" });

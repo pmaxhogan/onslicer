@@ -54,14 +54,14 @@ function readingOptions(part: UnsurePart): Option[] {
 }
 
 // Never proposes that it is the same: only the user can know.
-function sameOptions({ link, replaced }: UnsurePart): Option[] {
+function sameOptions({ link, replaced, replacedId }: UnsurePart): Option[] {
   const many = (replaced?.length ?? 0) > 1;
   return [
     {
       label: many
         ? "All are the same parts: take the new shapes"
         : "The same part: take its new shape",
-      answers: { samePart: [link] },
+      answers: { samePart: { [link]: replacedId ?? "" } },
       first: false,
     },
     {
@@ -77,7 +77,7 @@ export function addAnswers(all: Answers, more: Answers): Answers {
     ...all,
     ...more,
     readings: [...(all.readings ?? []), ...(more.readings ?? [])],
-    samePart: [...(all.samePart ?? []), ...(more.samePart ?? [])],
+    samePart: { ...all.samePart, ...more.samePart },
     leave: [...(all.leave ?? []), ...(more.leave ?? [])],
   };
 }
@@ -108,7 +108,9 @@ export function question(outcome: Outcome): Question | null {
       "one. Where was it cut? Positions are those in the Onshape part.";
     const same =
       "One body of a split part is gone in Onshape, and another one is new. Is it the same part " +
-      "after a large change? If not, delete the old one in the slicer and update again.";
+      "after a large change? If not, delete the old one in the slicer and update again. " +
+      "A yes cannot be undone here, but the project from before is kept beside it, in " +
+      ".onslicer/backups.";
     return {
       text: [...(unclear.length ? [where] : []), ...(replaced.length ? [same] : [])].join("\n\n"),
       parts: [

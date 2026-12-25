@@ -86,7 +86,7 @@ describe("an old cut that can be read in several ways", () => {
         { link: "l_bar", n: 3 },
         { link: "l_bar", n: 1 },
       ],
-      samePart: [],
+      samePart: {},
       leave: ["l_lid"],
     });
   });
@@ -94,7 +94,7 @@ describe("an old cut that can be read in several ways", () => {
 
 describe("a body of a split part that may be another one now", () => {
   const body = (part: string) => ({ part, sizeBefore: [10, 15, 10], sizeAfter: [4, 4, 30] });
-  const lid = { ...unsure("lid"), replaced: [body("lid.stl_2")] };
+  const lid = { ...unsure("lid"), replaced: [body("lid.stl_2")], replacedId: "0f" };
   const ask = (...parts: UnsurePart[]) => question({ kind: "unsure", parts });
 
   it("is never proposed to be the same, and comes before updating anyway", () => {
@@ -104,7 +104,15 @@ describe("a body of a split part that may be another one now", () => {
     expect(asked?.choices.map((c) => c.answers)).toEqual([{}]);
     const options = asked?.parts[0].options;
     expect(options?.map((o) => o.first)).toEqual([false, true]);
-    expect(options?.map((o) => o.answers)).toEqual([{ samePart: ["l_lid"] }, { leave: ["l_lid"] }]);
+    expect(options?.map((o) => o.answers)).toEqual([
+      { samePart: { l_lid: "0f" } },
+      { leave: ["l_lid"] },
+    ]);
+  });
+
+  it("is answered anew when it is asked again", () => {
+    const again = addAnswers({ samePart: { l_lid: "0f" } }, { samePart: { l_lid: "a1" } });
+    expect(again.samePart).toEqual({ l_lid: "a1" });
   });
 
   it("is one answer for all bodies of a file", () => {
