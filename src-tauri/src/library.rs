@@ -698,6 +698,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unsaved_update_is_not_up_to_date_when_onshape_goes_back() {
+        let (dir, cache, fake) = (TempDir::new(), TempDir::new(), Fake::new());
+        let (source, file) = (part(), dir.0.join("box/box.3mf"));
+        let ours = [file.clone()].into();
+        let now = state(&fake, &cache.0, "1").await;
+        let saved = pinned::export(&fake, &cache.0, &source, &now)
+            .await
+            .unwrap()
+            .export;
+        write_project(&file, &[link_json("l_1", &source, "e:t1", &saved.fp.cad)]);
+        let mut in_app: Option<Taken> = None;
+        let mut states = vec![];
+        // Another shape, that the open project gets, and then the saved one again.
+        for (n, height) in [("2", 6.0), ("3", 5.0)] {
+            fake.change(&format!("mid{n}"), &[("e1", &format!("t{n}"))], height);
+            let now = state(&fake, &cache.0, n).await;
+            let export = pinned::export(&fake, &cache.0, &source, &now).await;
+            let same = export.unwrap().export.fp.cad == saved.fp.cad;
+            assert_eq!(same, n == "3");
+            let mut v = view(&dir.0, &cache.0, rescan(&dir.0), &Modified::new(), &ours).await;
+            let newest = v.projects[0].links[0].newest.clone();
+            in_app.get_or_insert((file.clone(), "l_1".into(), newest));
+            v.settle(|t| in_app.as_ref() == Some(t));
+            states.push(v.projects[0].links[0].state);
+        }
+        assert_eq!(states[0], LinkState::InOpenProject);
+        assert_ne!(states[1], LinkState::Current, "the app has another shape");
+    }
+
+    #[tokio::test]
     async fn a_project_stays_known() {
         let dir = TempDir::new();
         let file = dir.0.join(KNOWN_FILE);
