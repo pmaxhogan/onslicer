@@ -142,21 +142,19 @@ describe("question", () => {
     const lost = question({ kind: "unsure", parts: [{ ...part, sizeAfter: [], stayed: null }] });
     expect(lost?.parts[0].lines[1]).toBe("After: not known");
     expect(lost?.choices).toHaveLength(1);
-    // A body that may be another part now: "apply" cannot work for it.
-    const other = { ...part, code: "cut-body-replaced", message: "Another body." };
+    // The slicer asks about it itself.
+    const other = { ...part, sizeAfter: [], code: "cut-body-replaced", message: "Another body." };
     const gone = question({ kind: "unsure", parts: [other] });
-    expect(gone?.text).toContain("delete it in the slicer");
+    expect(gone?.text).toContain("asks you");
     expect(gone?.parts[0].lines).toEqual(["Another body."]);
-    expect(gone?.choices.map((c) => c.answers)).toEqual([{ whenUnsure: "skip" }]);
-    const where = question({
-      kind: "unsure",
-      parts: [{ ...other, code: "cut-reading-undecided" }],
-    });
-    expect(where?.text).toContain("close the project");
-    expect(where?.choices).toHaveLength(1);
+    expect(gone?.choices.map((c) => [c.label, c.answers.whenUnsure])).toEqual([
+      ["Skip this part", "skip"],
+      ["Continue", "apply"],
+    ]);
     const mixed = question({ kind: "unsure", parts: [{ ...part, code: "" }, other] });
     expect(mixed?.text).toContain("wrong place");
-    expect(mixed?.choices).toHaveLength(2);
+    expect(mixed?.parts[1].lines).toEqual(["Another body.", "The slicer asks you about this one."]);
+    expect(mixed?.choices.map((c) => c.label)).toEqual(["Skip these parts", "Update anyway"]);
     const two = question({ kind: "unsure", parts: [...parts, { ...part, stayed: null }] });
     expect(two?.parts[1].lines).toHaveLength(2);
     expect(two?.choices[0]).toEqual({
@@ -257,8 +255,6 @@ describe("appliedText", () => {
       return appliedText([r], names, "updated").text;
     };
     expect(refused("split-equal-bodies")).toMatch(/^lid: .*add the part again here/);
-    expect(refused("cut-body-replaced")).toMatch(/^lid: .*update again/);
-    expect(refused("cut-reading-undecided")).toMatch(/^lid: .*close the project/);
     expect(refused("split-not-recorded")).toBe("lid: Import the new file.");
   });
   it("gives the reason of the app, or at least the kind of failure", () => {

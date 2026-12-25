@@ -130,37 +130,44 @@ export function question(outcome: Outcome): Question | null {
   }
   if (outcome.kind === "unsure") {
     const many = outcome.parts.length > 1;
-    // Then the answer "apply" would change nothing.
-    const stuck = (p: UnsurePart) => Boolean(p.code);
-    const all = (code: string) => outcome.parts.every((p) => p.code === code);
+    // With a code the program around the page asks the rest itself, after "apply".
+    const asks = (p: UnsurePart) => Boolean(p.code);
+    const skip = {
+      label: many ? "Skip these parts" : "Skip this part",
+      answers: { whenUnsure: "skip" as const },
+    };
+    const apply = (label: string) => ({ label, answers: { whenUnsure: "apply" as const } });
+    if (outcome.parts.every(asks)) {
+      return {
+        text: "The slicer cannot tell how to update this. If you continue, it asks you about it.",
+        parts: outcome.parts.map((p) => ({
+          name: partName(p.meshFile),
+          lines: p.message ? [p.message] : [],
+        })),
+        choices: [skip, apply("Continue")],
+      };
+    }
     return {
-      text: all("cut-body-replaced")
-        ? // Not "Reload from disk": the old mesh is put back beside the project.
-          "This changed so much in Onshape that it may be another part now, so it is left as it " +
-          "is. To get the new shape, delete it in the slicer and update again."
-        : all("cut-reading-undecided")
-          ? "It is not clear where this was cut, so it is left as it is. To choose the place, save " +
-            "and close the project in the slicer, then update it here."
-          : "You cut this in the slicer, and it changed a lot in Onshape since. " +
-            "The cuts may end up in the wrong place.",
+      text:
+        "You cut this in the slicer, and it changed a lot in Onshape since. " +
+        "The cuts may end up in the wrong place.",
       parts: outcome.parts.map((p) => ({
         name: partName(p.meshFile),
-        lines:
-          stuck(p) && p.message
-            ? [p.message]
-            : [
-                `Before: ${size(p.sizeBefore)}`,
-                `After: ${size(p.sizeAfter)}`,
-                ...(p.stayed === null
-                  ? []
-                  : [`${Math.round(p.stayed * 100)}% of the old surface is still there`]),
-              ],
+        lines: asks(p)
+          ? [p.message ?? "", "The slicer asks you about this one."].filter(Boolean)
+          : [
+              `Before: ${size(p.sizeBefore)}`,
+              `After: ${size(p.sizeAfter)}`,
+              ...(p.stayed === null
+                ? []
+                : [`${Math.round(p.stayed * 100)}% of the old surface is still there`]),
+            ],
       })),
       choices: [
-        { label: many ? "Skip these parts" : "Skip this part", answers: { whenUnsure: "skip" } },
+        skip,
         // Without a size the tool did not find the part in the new mesh at all.
-        ...(outcome.parts.some((p) => p.sizeAfter.length && !stuck(p))
-          ? [{ label: "Update anyway", answers: { whenUnsure: "apply" as const } }]
+        ...(outcome.parts.some((p) => p.sizeAfter.length || asks(p))
+          ? [apply("Update anyway")]
           : []),
       ],
     };
@@ -188,20 +195,13 @@ const NOT_TAKEN: Partial<Record<ApplyResult["status"], string>> = {
 };
 
 // The host advises to import the new file, but that has no link to Onshape.
-// By code, where the text of the host sends the user to what cannot work here.
-const ADVICE: Record<string, string> = {
-  "split-equal-bodies":
-    "it is one of several equal bodies of its mesh, and nothing says which one. " +
-    "Delete it, save, and add the part again here.",
-  "cut-body-replaced":
-    "it changed so much that it may be another part now. " +
-    "Delete it in the slicer and update again.",
-  "cut-reading-undecided":
-    "it is not clear where it was cut. Save and close the project, then update it here.",
-};
+const EQUAL_BODIES =
+  "it is one of several equal bodies of its mesh, and nothing says which one. " +
+  "Delete it, save, and add the part again here.";
 
 function notTaken(r: ApplyResult): string {
-  return ADVICE[r.code ?? ""] ?? (r.error || (NOT_TAKEN[r.status] ?? r.status));
+  if (r.code === "split-equal-bodies") return EQUAL_BODIES;
+  return r.error || (NOT_TAKEN[r.status] ?? r.status);
 }
 
 // What the host says about links it changed.
