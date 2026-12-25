@@ -398,7 +398,7 @@ impl Auth {
             })?;
         (host.count)();
         let status = res.status();
-        let firewall = res.headers().contains_key(waf::ACTION);
+        let firewall = res.headers().contains_key(waf::ACTION_HEADER);
         let cookies = session_cookies(res.headers());
         let why = if firewall {
             "Onshape's firewall wants a browser check for the sign-in".to_string()
@@ -988,9 +988,12 @@ mod tests {
     async fn only_a_refusal_blocks_for_good() {
         let challenge = format!(
             "202 Accepted\r\n{}: challenge\r\nSet-Cookie: x=y",
-            waf::ACTION
+            waf::ACTION_HEADER
         );
-        let captcha = format!("405 Not Allowed\r\n{}: captcha\r\n\r\nno", waf::ACTION);
+        let captcha = format!(
+            "405 Not Allowed\r\n{}: captcha\r\n\r\nno",
+            waf::ACTION_HEADER
+        );
         for answer in [
             "503 Unavailable",
             "429 Too Many\r\n\r\n{}",

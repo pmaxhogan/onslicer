@@ -121,10 +121,11 @@ pub fn run() {
             slicers::select_slicer,
         ])
         .setup(|app| {
-            // The email, names of documents and models are in it.
-            let dir = data::app_data_dir(app.handle())?;
-            if let Err(e) = files::private_dir(&dir) {
-                eprintln!("cannot close {} to others: {e}", dir.display());
+            // Settings, document names and models are nobody else's business.
+            let private = data::app_data_dir(app.handle())
+                .and_then(|dir| files::private_dir(&dir).map_err(|e| e.to_string()));
+            if let Err(e) = private {
+                eprintln!("cannot protect the app data folder: {e}");
             }
             if selftest::requested() {
                 // Headless: no main window. A WAF check may still open
