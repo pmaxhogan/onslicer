@@ -5,13 +5,73 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::future::Future;
 use std::path::PathBuf;
-use std::process::Stdio;
+use std::process::{Output, Stdio};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::sync::watch;
 
 const TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Set when this program ends. A tool that writes on would change a project
+/// that the user may have opened again by then.
+static ENDING: LazyLock<watch::Sender<bool>> = LazyLock::new(|| watch::channel(false).0);
+
+/// Stops the tool, and lets no other one start.
+pub fn end() {
+    ENDING.send_replace(true);
+}
+
+async fn ending() {
+    let _ = ENDING.subscribe().wait_for(|ending| *ending).await;
+}
+
+const CLOSED: &str = "the program was closed before the project tool was done";
+
+/// What `command` printed. It is not running any more when this returns.
+async fn output(
+    mut command: tokio::process::Command,
+    limit: Duration,
+    stop: impl Future<Output = ()>,
+) -> Result<Output, String> {
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("cannot start the project tool: {e}"))?;
+    let (mut out, mut err) = (child.stdout.take(), child.stderr.take());
+    let run = async {
+        let (mut stdout, mut stderr) = (vec![], vec![]);
+        let read = |e| format!("cannot read what the project tool says: {e}");
+        tokio::try_join!(all_of(&mut out, &mut stdout), all_of(&mut err, &mut stderr))
+            .map_err(read)?;
+        let status = child.wait().await.map_err(read)?;
+        Ok(Output {
+            status,
+            stdout,
+            stderr,
+        })
+    };
+    let stopped = tokio::select! {
+        biased;
+        () = stop => CLOSED,
+        done = run => return done,
+        () = tokio::time::sleep(limit) => "the project tool did not finish in 5 minutes",
+    };
+    let _ = child.kill().await;
+    Err(stopped.into())
+}
+
+async fn all_of(
+    from: &mut Option<impl AsyncRead + Unpin>,
+    to: &mut Vec<u8>,
+) -> std::io::Result<()> {
+    if let Some(from) = from {
+        from.read_to_end(to).await?;
+    }
+    Ok(())
+}
 
 pub trait Tool: Sync {
     /// The exit code and the JSON object the tool printed.
@@ -65,10 +125,12 @@ impl Cli {
 
 impl Tool for Cli {
     async fn run(&self, args: Vec<OsString>) -> Result<(i32, Value), String> {
-        let out = tokio::time::timeout(TIMEOUT, self.command().args(args).output())
-            .await
-            .map_err(|_| "the project tool did not finish in 5 minutes")?
-            .map_err(|e| format!("cannot start the project tool: {e}"))?;
+        if *ENDING.borrow() {
+            return Err(CLOSED.into());
+        }
+        let mut command = self.command();
+        command.args(args);
+        let out = output(command, TIMEOUT, ending()).await?;
         let code = out.status.code().unwrap_or(-1);
         match serde_json::from_slice(&out.stdout) {
             Ok(json) => Ok((code, json)),
@@ -247,8 +309,7 @@ pub struct Answers {
     pub same_part: BTreeMap<String, String>,
     /// The links of parts that stay as they are.
     pub leave: Vec<String>,
-    /// `Updated::project_state` of the question: `readings` are numbers in a
-    /// list, which can be another one after the project was saved.
+    /// `Updated::project_state` of the question: what the user was asked about.
     pub project_state: Option<String>,
 }
 
@@ -259,6 +320,16 @@ impl Answers {
             when_unsure: Some("skip".into()),
             ..Self::default()
         }
+    }
+
+    /// Whether the user decided something, which holds for what was asked about
+    /// and nothing else.
+    pub fn decided(&self) -> bool {
+        self.project_state.is_some()
+            || self.when_moved.is_some()
+            || self.when_unsure.as_deref() == Some("apply")
+            || !self.readings.is_empty()
+            || !self.same_part.is_empty()
     }
 }
 
@@ -439,6 +510,39 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_tool_that_is_stopped_writes_nothing_more() {
+        let dir = crate::files::tests::TempDir::new();
+        let run = |script: &str, limit, stop| {
+            let mut command = tokio::process::Command::new("/bin/sh");
+            command.args(["-c", script]).current_dir(&dir.0);
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            output(command, Duration::from_millis(limit), async move {
+                tokio::time::sleep(Duration::from_millis(stop)).await;
+            })
+        };
+        let done = run("echo out; echo err >&2; exit 3", 60_000, 60_000)
+            .await
+            .unwrap();
+        assert_eq!(
+            (done.stdout, done.stderr),
+            (b"out\n".to_vec(), b"err\n".to_vec())
+        );
+        assert_eq!(done.status.code(), Some(3));
+
+        // Writes for as long as it lives.
+        let slow = "while :; do echo x >> log; done";
+        for (limit, stop, why) in [(60_000, 50, "was closed"), (50, 60_000, "5 minutes")] {
+            let e = run(slow, limit, stop).await.unwrap_err();
+            assert!(e.contains(why), "{e}");
+            let size = || std::fs::metadata(dir.0.join("log")).unwrap().len();
+            let before = size();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(size(), before);
+        }
+    }
 
     #[test]
     fn exit_codes_say_what_happened() {

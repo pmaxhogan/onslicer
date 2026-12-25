@@ -14,6 +14,7 @@ use tokio::sync::{oneshot, watch};
 
 use crate::bridge;
 use crate::checks::Checks;
+use crate::project;
 use crate::receiver::{self, Pick, Received};
 use crate::server::{self, Answer, Backend, CallError, Passed, Pending, WebCheck};
 use crate::tool;
@@ -370,6 +371,10 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
 fn exit_with_host(app: AppHandle) {
     std::thread::spawn(move || {
         let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        tool::end();
+        // Meshes beside a project are put back. The host does not wait long.
+        let idle = async { tokio::time::timeout(Duration::from_secs(1), project::idle()).await };
+        let _ = tauri::async_runtime::block_on(idle);
         app.exit(0);
         std::thread::sleep(Duration::from_secs(3));
         std::process::exit(0);

@@ -146,7 +146,7 @@ export const lookAtProjects = () => invoke<void>("look_at_projects");
 
 // For the checks: what the program around the page has open.
 export const setOpenProject = (open: { path: string | null; dirty: boolean }) =>
-  invoke<void>("set_open_project", { open });
+  invoke<string | null>("set_open_project", { open });
 
 // Puts what was fetched into a closed project; `answers` has
 // those to the questions it asked before.

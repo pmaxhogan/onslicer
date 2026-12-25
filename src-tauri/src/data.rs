@@ -1177,8 +1177,8 @@ fn backup_path(path: &Path) -> PathBuf {
     path.with_extension("json.bak")
 }
 
-/// One records file; None when it does not exist.
-async fn read_records_file(path: &Path) -> Result<Option<ExportRecords>, String> {
+/// None when it does not exist.
+async fn read_file<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
     let fail = |e: String| format!("cannot read {}: {e}", path.display());
     match tokio::fs::read(path).await {
         Ok(bytes) => serde_json::from_slice(&bytes)
@@ -1189,28 +1189,34 @@ async fn read_records_file(path: &Path) -> Result<Option<ExportRecords>, String>
     }
 }
 
-/// The export records; none yet is an empty list. Unlike the caches this file
-/// cannot be fetched again, so an unreadable one is an error (after trying its
-/// backup), never an empty list that the next save would write over it.
-async fn read_records(path: &Path) -> Result<ExportRecords, String> {
-    match read_records_file(path).await {
-        Ok(records) => Ok(records.unwrap_or_default()),
-        Err(e) => match read_records_file(&backup_path(path)).await {
-            Ok(Some(records)) => Ok(records),
+/// A list that, unlike the caches, cannot be fetched again; none yet is an
+/// empty one. An unreadable one is an error (after trying its backup), never an
+/// empty list that the next save would write over it. `what`: it lists.
+pub async fn read_kept<T: DeserializeOwned + Default>(
+    path: &Path,
+    what: &str,
+) -> Result<T, String> {
+    match read_file(path).await {
+        Ok(list) => Ok(list.unwrap_or_default()),
+        Err(e) => match read_file(&backup_path(path)).await {
+            Ok(Some(list)) => Ok(list),
             _ => Err(format!(
-                "{e}. It lists the exports to keep up to date and was left as it is; \
-                 rename it to start a new list."
+                "{e}. {what} and was left as it is; rename it to start a new list."
             )),
         },
     }
 }
 
-async fn write_records(path: &Path, records: &ExportRecords) -> Result<(), String> {
-    write_json(path, records).await?;
+pub async fn write_kept<T: Serialize>(path: &Path, list: &T) -> Result<(), String> {
+    write_json(path, list).await?;
     // Second, so there is a good copy at any moment. Its failure costs only
     // the safety net.
-    let _ = write_json(&backup_path(path), records).await;
+    let _ = write_json(&backup_path(path), list).await;
     Ok(())
+}
+
+async fn read_records(path: &Path) -> Result<ExportRecords, String> {
+    read_kept(path, "It lists the exports to keep up to date").await
 }
 
 async fn update_records(app: &AppHandle, f: impl FnOnce(&mut ExportRecords)) -> Result<(), String> {
@@ -1218,7 +1224,7 @@ async fn update_records(app: &AppHandle, f: impl FnOnce(&mut ExportRecords)) -> 
     let path = records_path(app)?;
     let mut records = read_records(&path).await?;
     f(&mut records);
-    write_records(&path, &records).await
+    write_kept(&path, &records).await
 }
 
 static SAVE_FAILURES: LazyLock<Mutex<SaveFailures>> = LazyLock::new(Mutex::default);
@@ -1453,7 +1459,7 @@ mod tests {
         let t = TempDir::new();
         let path = t.0.join("exported.json");
         assert!(read_records(&path).await.unwrap().items.is_empty());
-        write_records(&path, &records(&["a", "b"])).await.unwrap();
+        write_kept(&path, &records(&["a", "b"])).await.unwrap();
         assert_eq!(keys(&read_records(&path).await.unwrap()), ["a", "b"]);
         std::fs::write(&path, b"{\"items\": {\"a\"").unwrap();
         assert_eq!(keys(&read_records(&path).await.unwrap()), ["a", "b"]);
@@ -1514,7 +1520,7 @@ mod tests {
     async fn a_deleted_list_starts_empty_even_with_a_backup() {
         let t = TempDir::new();
         let path = t.0.join("exported.json");
-        write_records(&path, &records(&["a"])).await.unwrap();
+        write_kept(&path, &records(&["a"])).await.unwrap();
         std::fs::remove_file(&path).unwrap();
         assert!(read_records(&path).await.unwrap().items.is_empty());
     }

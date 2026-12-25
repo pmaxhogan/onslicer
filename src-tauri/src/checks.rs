@@ -193,7 +193,7 @@ struct State {
     unsaved: BTreeMap<String, String>,
     not_updated: BTreeMap<PathBuf, String>,
     /// Warnings about a project that was updated, until it is opened.
-    to_look_at: BTreeMap<PathBuf, String>,
+    to_look_at: BTreeMap<PathBuf, (String, BTreeSet<String>)>,
 }
 
 /// Managed state.
@@ -247,7 +247,7 @@ impl Checks {
         let all = all
             .chain(state.unsaved.values())
             .chain(state.not_updated.values())
-            .chain(state.to_look_at.values());
+            .chain(state.to_look_at.values().map(|(text, _)| text));
         let text = all.map(String::as_str).collect::<Vec<_>>().join("\n");
         drop(state);
         self.show(|s| s.error = Some(text).filter(|t| !t.is_empty()));
@@ -264,7 +264,19 @@ impl Checks {
     }
 
     pub fn take(&self, taken: impl IntoIterator<Item = Taken>) {
-        self.state().taken.extend(taken);
+        let mut state = self.state();
+        for new in taken {
+            state.taken.retain(|t| (&t.0, &t.1) != (&new.0, &new.1));
+            state.taken.insert(new);
+        }
+    }
+
+    /// What the open project has and its file does not yet, by link.
+    pub fn unsaved(&self, project: &Path) -> BTreeMap<String, String> {
+        let state = self.state();
+        let here = state.taken.iter().filter(|t| t.0 == project);
+        here.filter_map(|(_, link, sig)| Some((link.clone(), sig.clone()?)))
+            .collect()
     }
 
     pub fn count(&self, view: &LibraryView) {
@@ -352,8 +364,13 @@ impl Checks {
     /// Nobody saw this update happen.
     fn look_at(&self, path: &Path, name: &str, what: &[String]) {
         if !what.is_empty() {
-            let text = format!("{name} was updated. Look at it: {}", what.join("; "));
-            self.state().to_look_at.insert(path.into(), text);
+            // Also what was said about an update before this one.
+            let mut state = self.state();
+            let (_, all) = state.to_look_at.entry(path.into()).or_default();
+            all.extend(what.iter().cloned());
+            let lines = all.iter().map(String::as_str).collect::<Vec<_>>();
+            let text = format!("{name} was updated. Look at it: {}", lines.join("; "));
+            state.to_look_at.entry(path.into()).or_default().0 = text;
         }
     }
 
@@ -363,9 +380,21 @@ impl Checks {
 }
 
 /// `from_host`: not by way of the page, which is then not listened to any more.
-pub async fn opened(app: &AppHandle, open: Open, from_host: bool) -> Result<(), String> {
+/// Answers with the path that the library has for it.
+pub async fn opened(
+    app: &AppHandle,
+    mut open: Open,
+    from_host: bool,
+) -> Result<Option<PathBuf>, String> {
     let checks = app.state::<Checks>();
+    if let Some(path) = &mut open.path {
+        // Without a library it is not in there.
+        if let Ok(listed) = library::listed_path(app, path).await {
+            *path = listed;
+        }
+    }
     let project = open.path.clone();
+    let listed = project.clone();
     if checks.set_open(open, from_host) {
         if let Some(path) = project {
             // Others can be open too.
@@ -377,7 +406,7 @@ pub async fn opened(app: &AppHandle, open: Open, from_host: bool) -> Result<(), 
         checks.reconsider();
         library::list(app).await?;
     }
-    Ok(())
+    Ok(listed)
 }
 
 /// The links whose parts are followed. In the background as far as the user
@@ -722,8 +751,14 @@ mod tests {
         let c = Checks::new();
         let taken: Taken = ("/a".into(), "l_1".into(), Some("s2".into()));
         c.set_open(open("/a", true), false);
-        c.take([taken.clone()]);
+        c.take([
+            ("/a".into(), "l_1".into(), Some("s1".into())),
+            taken.clone(),
+        ]);
         assert!(c.is_taken(&taken));
+        let unsaved = c.unsaved(Path::new("/a"));
+        assert_eq!(unsaved, [("l_1".into(), "s2".into())].into());
+        assert!(c.unsaved(Path::new("/b")).is_empty());
         assert!(!c.set_open(open("/a", true), false), "not news");
         assert!(c.is_taken(&taken));
         c.set_open(open("/a", false), false);
@@ -816,6 +851,12 @@ mod tests {
         checks.count(&LibraryView::default());
         let error = || checks.status.borrow().error.clone();
         assert_eq!(error().unwrap(), "b was updated. Look at it: a new body");
+        for what in ["paint is lost", "a new body"] {
+            checks.look_at(Path::new("/b.3mf"), "b", &[what.into()]);
+        }
+        checks.show_error();
+        let both = "b was updated. Look at it: a new body; paint is lost";
+        assert_eq!(error().unwrap(), both);
         for (path, told) in [("/a.3mf", true), ("/b.3mf", false)] {
             let path = Some(path.into());
             checks.set_open(

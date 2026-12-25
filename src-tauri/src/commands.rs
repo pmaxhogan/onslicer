@@ -212,22 +212,27 @@ pub async fn finish_staged(
     taken: Vec<String>,
     refused: Vec<String>,
 ) -> Result<(), String> {
-    let mut back = vec![];
+    let (mut back, mut has) = (vec![], vec![]);
     staged().retain(|(project, swap)| {
         if *project != path {
             return true;
         }
         let no = refused.contains(&swap.link);
+        let yes = !no && taken.contains(&swap.link);
         if no {
             back.push(swap.clone());
+        } else if yes {
+            has.push((
+                path.clone(),
+                swap.link.clone(),
+                Some(source::sig16(&swap.sig)),
+            ));
         }
-        !no && !taken.contains(&swap.link)
+        !no && !yes
     });
     project::undo(&back).await;
     // Its file does not say so before it is saved.
-    let view = library::list(&app).await?;
-    let checks = app.state::<Checks>();
-    checks.take(view.states_of(&path, &taken));
+    app.state::<Checks>().take(has);
     library::list(&app).await.map(|_| ())
 }
 
@@ -313,7 +318,9 @@ pub async fn update_closed(
 #[tauri::command]
 pub async fn stage_update(app: AppHandle, path: PathBuf) -> Result<ReloadLinked, String> {
     let (path, changes, _) = ready(&app, &path).await?;
-    let project::Staged { swaps, links } = project::stage_update(&path, &changes).await?;
+    let unsaved = app.state::<Checks>().unsaved(&path);
+    let staged = project::stage_update(&path, &changes, &unsaved).await?;
+    let project::Staged { swaps, links } = staged;
     remember_staged(&path, &swaps);
     let updates = swaps
         .into_iter()

@@ -190,6 +190,10 @@ describe("updatedText", () => {
     expect(updatedText(done, "box").text).toBe("1 part updated in box, 2 left as before");
     const none = updatedText({ ...done, updated: 0 }, "box");
     expect(none.text).toBe("Nothing updated in box, 2 left as before");
+    const stopped = { ...done, outcome: { kind: "failed" as const, error: "disk full" } };
+    expect(updatedText(stopped, "box").text).toBe(
+      "disk full\n1 part updated in box, the rest is as before",
+    );
   });
 
   it("says what was done and what was not", () => {

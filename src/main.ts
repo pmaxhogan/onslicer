@@ -13,6 +13,7 @@ import {
   type Note,
   readNotes,
   writeNotes,
+  closedText,
   updatedText,
   updateKeys,
   question,
@@ -109,6 +110,10 @@ const host = api.embedded
           const open = { path: now.path, dirty: now.dirty };
           void api
             .setOpenProject(open)
+            // As the library names it, which can be another path to the file.
+            .then((path) => {
+              if (hostProject === now && path) hostProject = { ...now, path };
+            })
             .catch(() => {})
             .then(loadProjects);
         },
@@ -800,7 +805,10 @@ async function updateProject(p: ProjectView): Promise<void> {
     let { updated } = done;
     for (let asked; (asked = question(done.outcome));) {
       const answer = await askQuestion(p.name, asked);
-      if (!answer) return;
+      if (!answer) {
+        if (updated) toast(closedText(updated, p.name), false, 8000);
+        return;
+      }
       answers = { ...addAnswers(answers, answer), projectState: done.projectState };
       done = await api.updateProject(p.path, answers);
       done.warnings.forEach((w) => warnings.add(w));

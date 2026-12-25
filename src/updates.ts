@@ -178,11 +178,15 @@ export function question(outcome: Outcome): Question | null {
 }
 
 // What came of an update of a closed project; not for a question.
+// What was updated although the rest was not.
+export const closedText = (updated: number, name: string): string =>
+  `${plural(updated, "part")} updated in ${name}, the rest is as before`;
+
 export function updatedText(done: ProjectUpdate, name: string): { text: string; bad: boolean } {
   const why = problem(done.outcome);
   const left = done.skipped ? `${done.skipped} left as before` : "";
   const lines = why
-    ? [why]
+    ? [why, ...(done.updated ? [closedText(done.updated, name)] : [])]
     : left && !done.updated
       ? [`Nothing updated in ${name}, ${left}`]
       : [`${plural(done.updated, "part")} updated in ${name}${left && `, ${left}`}`];

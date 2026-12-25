@@ -55,7 +55,7 @@ export function problem(outcome: Outcome): string | null {
     case "open":
       return "The project is open in the slicer. Close it there and try again.";
     case "changed":
-      return "The project was saved at the same moment. Try again.";
+      return "The project or a part of it changed in the meantime. Try again.";
     case "refused":
       return outcome.reasons.join("\n") || "The project tool refused.";
     case "moved":

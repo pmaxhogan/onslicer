@@ -188,15 +188,15 @@ fn scan(root: &Path, old: &Index) -> Result<Index, String> {
 const KNOWN_FILE: &str = "known-projects.json";
 static KNOWN_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
 
-async fn known(file: &Path) -> BTreeSet<PathBuf> {
-    data::read_json(file).await.unwrap_or_default()
+async fn known(file: &Path) -> Result<BTreeSet<PathBuf>, String> {
+    data::read_kept(file, "It lists the projects that were made or opened here").await
 }
 
 async fn add_known(file: &Path, project: &Path) -> Result<(), String> {
     let _guard = KNOWN_LOCK.lock().await;
-    let mut all = known(file).await;
+    let mut all = known(file).await?;
     if all.insert(project.to_path_buf()) {
-        data::write_json(file, &all).await?;
+        data::write_kept(file, &all).await?;
     }
     Ok(())
 }
@@ -238,7 +238,7 @@ pub enum LinkState {
     UpdateAvailable,
     /// The part, its tab, or the assembly it was picked from is gone in Onshape.
     SourceMissing,
-    /// Onshape was not asked since the mesh was exported.
+    /// Onshape was not asked, or not since the document was as in the project.
     NotChecked,
     /// The project that is open has the update, its file does not yet.
     InOpenProject,
@@ -248,9 +248,9 @@ pub enum LinkState {
 /// What is known about the newest state of a part, from the caches only.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Known {
-    /// Its revision in Onshape, and when that was read.
+    /// Its revision in Onshape, and when its document was last changed then.
     pub sig: Option<String>,
-    pub read_at: Option<String>,
+    pub modified_at: Option<String>,
     /// The part, its tab or its assembly is not there any more.
     pub gone: bool,
     /// The mesh hash of the cached export of that revision.
@@ -271,8 +271,10 @@ pub fn link_state(link: &Link, known: &Known) -> LinkState {
         return LinkState::SourceMissing;
     }
     // A project from another computer can be ahead of what this one has seen.
-    if link.exported_at > known.read_at {
-        return LinkState::NotChecked;
+    if let (Some(used), Some(seen)) = (&link.modified_at, &known.modified_at) {
+        if used > seen {
+            return LinkState::NotChecked;
+        }
     }
     match (&known.fp_cad, &link.fp_cad) {
         (Some(new), Some(used)) if new == used => LinkState::Current,
@@ -356,16 +358,6 @@ impl LibraryView {
             .iter()
             .filter(|p| p.known && !p.updates.is_empty());
         waiting.map(|p| (&p.path, p.name.as_str(), p.updates.as_slice()))
-    }
-
-    /// One state of each of `links` in `project`.
-    pub fn states_of(&self, project: &Path, links: &[String]) -> Vec<Taken> {
-        let project = self.projects.iter().filter(|p| p.path == project);
-        project
-            .flat_map(|p| p.links.iter().map(move |l| (p, l)))
-            .filter(|(_, l)| links.contains(&l.link.id))
-            .map(|(p, l)| (p.path.clone(), l.link.id.clone(), l.newest.clone()))
-            .collect()
     }
 
     fn settle(&mut self, is_taken: impl Fn(&Taken) -> bool) {
@@ -464,7 +456,7 @@ pub async fn list(app: &AppHandle) -> Result<LibraryView, String> {
         .into_iter()
         .filter_map(|d| Some((d.id, d.modified_at?)));
     let (root, cache) = (library_dir(app)?, pinned::cache_dir(app)?);
-    let ours = known(&data::data_path(app, KNOWN_FILE)?).await;
+    let ours = known(&data::data_path(app, KNOWN_FILE)?).await?;
     let mut view = view(&root, &cache, index, &listed.collect(), &ours).await;
     let checks = app.state::<Checks>();
     view.settle(|t| checks.is_taken(t));
@@ -474,7 +466,7 @@ pub async fn list(app: &AppHandle) -> Result<LibraryView, String> {
 
 /// The links of the projects that were made or opened on this computer.
 pub async fn known_links(app: &AppHandle) -> Result<Vec<(PathBuf, Link)>, String> {
-    let ours = known(&data::data_path(app, KNOWN_FILE)?).await;
+    let ours = known(&data::data_path(app, KNOWN_FILE)?).await?;
     Ok(only_known(links(app, None).await?, &ours))
 }
 
@@ -498,6 +490,28 @@ pub async fn links(app: &AppHandle, only: Option<&Path>) -> Result<Vec<(PathBuf,
 
 /// `path` if it is a project in the library. Paths come from the UI, and the
 /// commands that take them start programs on them.
+/// The path that the library has for the file at `path`: the program around the
+/// page can have opened it by a link, or in other upper and lower case.
+fn listed_as(index: &Index, path: &Path) -> PathBuf {
+    if !index.contains_key(path) {
+        if let Ok(file) = path.canonicalize() {
+            let same = |p: &&PathBuf| {
+                p.file_name().map(|n| n.to_ascii_lowercase())
+                    == file.file_name().map(|n| n.to_ascii_lowercase())
+                    && p.canonicalize().is_ok_and(|p| p == file)
+            };
+            if let Some(listed) = index.keys().find(same) {
+                return listed.clone();
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
+pub async fn listed_path(app: &AppHandle, path: &Path) -> Result<PathBuf, String> {
+    Ok(listed_as(&current_index(app).await?, path))
+}
+
 pub async fn known_project(app: &AppHandle, path: &Path) -> Result<PathBuf, String> {
     current_index(app)
         .await?
@@ -646,8 +660,8 @@ mod tests {
         assert_eq!(shown().await, LinkState::UpdateAvailable);
 
         let mut v = view(&dir.0, &cache.0, rescan(&dir.0), &Modified::new(), &ours).await;
-        let all = v.states_of(&file, &["l_1".into(), "l_9".into()]);
-        assert_eq!(all.len(), 1);
+        let newest = v.projects[0].links[0].newest.clone();
+        let all: Vec<Taken> = vec![(file.clone(), "l_1".into(), newest)];
         let mut taken = v.clone();
         taken.settle(|t| all.contains(t));
         assert_eq!(taken.projects[0].links[0].state, LinkState::InOpenProject);
@@ -676,11 +690,32 @@ mod tests {
     async fn a_project_stays_known() {
         let dir = TempDir::new();
         let file = dir.0.join(KNOWN_FILE);
-        assert!(known(&file).await.is_empty());
+        assert!(known(&file).await.unwrap().is_empty());
         for path in ["/a.3mf", "/b.3mf", "/a.3mf"] {
             add_known(&file, Path::new(path)).await.unwrap();
         }
-        assert_eq!(known(&file).await.len(), 2);
+        assert_eq!(known(&file).await.unwrap().len(), 2);
+        // Damaged: from its copy, and without one it is left as it is.
+        std::fs::write(&file, "{").unwrap();
+        assert_eq!(known(&file).await.unwrap().len(), 2);
+        std::fs::write(file.with_extension("json.bak"), "{").unwrap();
+        assert!(add_known(&file, Path::new("/c.3mf")).await.is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"{");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_project_is_the_same_one_by_another_path() {
+        let dir = TempDir::new();
+        let file = dir.0.join("lib/box.3mf");
+        write_project(&file, &[]);
+        std::os::unix::fs::symlink(dir.0.join("lib"), dir.0.join("other")).unwrap();
+        let index = rescan(&dir.0.join("lib"));
+        for path in [&file, &dir.0.join("other/box.3mf")] {
+            assert_eq!(listed_as(&index, path), file);
+        }
+        let away = dir.0.join("away.3mf");
+        assert_eq!(listed_as(&index, &away), away);
     }
 
     #[test]
@@ -692,11 +727,12 @@ mod tests {
         .unwrap()
         .links
         .remove(0);
+        link.modified_at = Some("2026-12-01T00:00:00.000Z".into());
         assert_eq!(link_state(&link, &Known::default()), LinkState::NotChecked);
         let old = Known {
             sig: Some("e:t0".into()),
             gone: false,
-            read_at: Some("2026-11-01T00:00:00.000Z".into()),
+            modified_at: Some("2026-11-01T00:00:00.000Z".into()),
             fp_cad: Some("other".into()),
         };
         assert_eq!(
@@ -706,13 +742,21 @@ mod tests {
         );
         // The part went back to a shape that it had before.
         let known = Known {
-            read_at: Some("2026-12-02T00:00:00.000Z".into()),
+            modified_at: Some("2026-12-02T00:00:00.000Z".into()),
             ..old.clone()
         };
+        assert_eq!(link_state(&link, &known), LinkState::UpdateAvailable);
         link.fp_cad = known.fp_cad.clone();
         assert_eq!(link_state(&link, &known), LinkState::Current);
-        link.fp_cad = None;
-        assert_eq!(link_state(&link, &known), LinkState::UpdateAvailable);
+        // Nobody reads the document of a part from a version: only the assembly
+        // around it changed.
+        link.sig = Some("v:v7|a:m1".into());
+        let version = Known {
+            sig: Some("v:v7|a:m2".into()),
+            modified_at: None,
+            ..known.clone()
+        };
+        assert_eq!(link_state(&link, &version), LinkState::Current);
         link.detached = true;
         assert_eq!(link_state(&link, &old), LinkState::Detached);
     }

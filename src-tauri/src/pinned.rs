@@ -97,9 +97,9 @@ pub async fn known(
     Known {
         sig: Some(sig),
         gone,
-        read_at: snapshots
+        modified_at: snapshots
             .get(&source.document_id)
-            .map(|s| s.read_at.clone()),
+            .and_then(|s| s.modified_at.clone()),
         fp_cad: hit.map(|p| p.export.fp.cad),
     }
 }
