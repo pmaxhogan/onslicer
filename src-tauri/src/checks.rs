@@ -631,7 +631,7 @@ fn not_done(all: &crate::project::Updated) -> Option<String> {
     match &all.outcome {
         // Those the tool is not sure about, see `Answers::careful`.
         Updated::Done { .. } if all.skipped > 0 => {
-            Some("a cut part needs a decision. Click Update there.".into())
+            Some(format!("{}. Click Update there.", all.left.join("; ")))
         }
         Updated::Done { .. } => None,
         Updated::Moved { .. } | Updated::Unsure { .. } => {
@@ -918,15 +918,20 @@ mod tests {
     fn a_part_that_was_left_alone_is_told() {
         let of = |skipped| {
             not_done(&crate::project::Updated {
-                updated: 1,
+                updated: 0,
                 skipped,
+                left: vec!["lid.stl: its name".into(), "pin.stl: its cut".into()],
                 outcome: Updated::Done { warnings: vec![] },
                 project_state: None,
                 warnings: vec![],
             })
         };
         assert_eq!(of(0), None);
-        assert!(of(1).unwrap().contains("decision"));
+        let told = of(2).unwrap();
+        assert_eq!(
+            told,
+            "lid.stl: its name; pin.stl: its cut. Click Update there."
+        );
     }
 
     #[test]

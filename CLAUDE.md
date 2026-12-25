@@ -139,6 +139,9 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   clocks decide only when that time is missing or the same, and never when the mesh is of the same revision.
 - `--old-part` only when the project keeps no mesh for the link (`applied.src_entry` in `inspect`): the mesh beside it can be
   older, and then stops the update.
+- A project can be open in two copies of the program, each with an engine of its own, and it can be undone to an older
+  update: the mesh beside it need not be the one it has. A kept mesh is named after the revision in its own header
+  (`project::revision_of`).
 - After an update that was refused or declined, the old mesh is put back beside the project: never advise "Reload from
   disk" there.
 - What the host can do is what it lists in `methods`; never call `host.reloadLinked` or `host.addParts` without that.

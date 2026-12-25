@@ -458,13 +458,39 @@ fn findings(json: &Value, levels: &[&str]) -> Vec<String> {
     all
 }
 
-/// The links of which nothing was updated because of a doubt, or because the
-/// user said so. The project still has their old entries.
-pub fn skipped(json: &Value) -> Vec<String> {
-    let all = json["skipped"].as_array().into_iter().flatten();
-    all.filter_map(|s| s["link"].as_str().map(String::from))
-        .collect()
+/// A link of which nothing was updated because of a doubt, or because the user
+/// said so. The project still has its old entry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Skipped {
+    pub link: String,
+    /// For when nobody was asked. Begins with the mesh file.
+    pub why: String,
 }
+
+pub fn skipped(json: &Value) -> Vec<Skipped> {
+    let all = json["skipped"].as_array().into_iter().flatten();
+    all.filter_map(|s| {
+        let why = match s["reason"].as_str() {
+            Some("same-name-other-shape") => "a part has its name, but may be another one",
+            Some("split-part-left") => "nothing says which body of it a part is",
+            _ => "a cut part needs a decision",
+        };
+        Some(Skipped {
+            link: s["link"].as_str()?.into(),
+            why: format!("{}: {why}", text(&s["mesh_file"])),
+        })
+    })
+    .collect()
+}
+
+/// What `Unsure` can say. Anything else has to be an error, or it would look
+/// like the question about a large change.
+const REASONS: [&str; 4] = [
+    "cut-large-change",
+    "cut-inferred-ambiguous",
+    "cut-body-replaced",
+    "same-name-other-shape",
+];
 
 /// `json`: the whole result. The tool says its contract in it since it takes an
 /// answer to the question.
@@ -571,9 +597,14 @@ pub fn outcome(code: i32, json: &Value) -> Outcome {
                 p.same_name.is_empty()
                     && reasons.is_some_and(|r| r.contains(&"same-name-other-shape".into()))
             };
+            let reasons = all.iter().filter_map(|u| u["reasons"].as_array()).flatten();
+            let mut reasons = reasons.map(|r| r.as_str().unwrap_or_default());
+            let unknown = reasons.find(|r| !REASONS.contains(r));
             let odd = parts.iter().any(mute) || all.iter().zip(&parts).any(empty);
-            if parts.is_empty() || odd {
-                let error = "the project tool asks something this version does not know".into();
+            if parts.is_empty() || odd || unknown.is_some() {
+                let what = unknown.map(|r| format!(" ({r})")).unwrap_or_default();
+                let error =
+                    format!("the project tool asks something this version does not know{what}");
                 return Outcome::Failed { error };
             }
             Outcome::Unsure { parts }
@@ -632,7 +663,9 @@ mod tests {
         let left = json!({ "level": "warn", "code": "split-part-left", "name": "a.stl_2", "text": "left" });
         let answer = json!({ "contract": 6, "skipped": [entry(json!("l_1")), entry(json!(null))],
             "findings": [left] });
-        assert_eq!(skipped(&answer), ["l_1"]);
+        let left = skipped(&answer);
+        assert_eq!((left.len(), left[0].link.as_str()), (1, "l_1"));
+        assert!(left[0].why.starts_with("a.stl: "), "{left:?}");
         let warnings = vec!["a.stl_2: left".to_string()];
         assert_eq!(outcome(6, &answer), Outcome::Done { warnings });
     }
@@ -831,7 +864,7 @@ mod tests {
         assert_eq!((parts[0].cut, parts[0].follow.as_str()), (true, "f"));
         assert!(matches!(outcome(4, &json!({})), Outcome::Failed { .. }));
         let unsure = json!({ "mesh_file": "lid.stl", "size_before": [30, 20, 5.5],
-            "size_after": [30, 20, 9], "stayed": 0.4, "reasons": ["x"] });
+            "size_after": [30, 20, 9], "stayed": 0.4, "reasons": ["cut-large-change"] });
         let asked = outcome(
             4,
             &json!({ "decision": { "about": "unsure", "unsure": [unsure] } }),
@@ -842,6 +875,16 @@ mod tests {
         assert_eq!(parts[0].size_before, [30.0, 20.0, 5.5]);
         assert_eq!(parts[0].stayed, Some(0.4));
         assert!(!parts[0].unclear);
+        // It would look like the question about a large change.
+        for reasons in [json!(["x"]), json!(["cut-large-change", "x"])] {
+            let mut odd = unsure.clone();
+            odd["reasons"] = reasons;
+            let Outcome::Failed { error } = outcome(4, &json!({ "decision": { "unsure": [odd] } }))
+            else {
+                panic!("not an error")
+            };
+            assert!(error.contains("(x)"), "{error}");
+        }
     }
 
     #[test]
