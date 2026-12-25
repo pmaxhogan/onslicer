@@ -291,23 +291,45 @@ fn refusal(finding: &Value, said: String) -> String {
     )
 }
 
+/// The part that a finding is about, as the user knows it. About a cut it can
+/// name a piece, or only the link.
+fn about(json: &Value, finding: &Value) -> Option<String> {
+    let named = ["name", "part", "piece"].iter().map(|key| &finding[key]);
+    if let Some(name) = named
+        .chain([&finding["first"]["name"]])
+        .find_map(Value::as_str)
+    {
+        return Some(name.into());
+    }
+    let link = finding["file"].as_str()?;
+    let lists = ["cuts", "skipped"]
+        .iter()
+        .filter_map(|key| json[key].as_array());
+    let mut entries = lists.flatten();
+    let entry = entries.find(|entry| entry["link"] == link)?;
+    entry["mesh_file"].as_str().map(String::from)
+}
+
 /// The findings of one of `levels`, with the part each is about.
 fn findings(json: &Value, levels: &[&str]) -> Vec<String> {
-    let all = json["findings"].as_array();
-    all.into_iter()
-        .flatten()
-        .filter(|f| levels.contains(&f["level"].as_str().unwrap_or_default()))
-        .map(|f| {
-            let mut said = text(&f["text"]);
-            if f["level"] == "refuse" {
-                said = refusal(f, said);
-            }
-            match f["name"].as_str() {
-                Some(part) => format!("{part}: {said}"),
-                None => said,
-            }
-        })
-        .collect()
+    let mut all = vec![];
+    for f in json["findings"].as_array().into_iter().flatten() {
+        if !levels.contains(&f["level"].as_str().unwrap_or_default()) {
+            continue;
+        }
+        let mut said = text(&f["text"]);
+        if f["level"] == "refuse" {
+            said = refusal(f, said);
+        }
+        if let Some(part) = about(json, f) {
+            said = format!("{part}: {said}");
+        }
+        // Copies of a part have the same name.
+        if !all.contains(&said) {
+            all.push(said);
+        }
+    }
+    all
 }
 
 /// The links whose parts were left as they were because the user said so.
@@ -472,6 +494,40 @@ mod tests {
             outcome(0, &json!({ "contract": 4, "findings": [added] })),
             Outcome::Done { warnings }
         );
+    }
+
+    #[test]
+    fn a_warning_names_its_part_once() {
+        let warn = |mut about: Value| {
+            about["level"] = "warn".into();
+            about["text"] = "w".into();
+            about
+        };
+        let said = findings(
+            &json!({ "cuts": [{ "link": "l_0", "mesh_file": "lid.stl" }],
+                "skipped": [{ "link": "l_1", "mesh_file": "pin.stl" }], "findings": [
+                warn(json!({ "name": "a.stl", "part": 0 })),
+                warn(json!({ "file": "l_0", "piece": "lid.stl", "part": "lid.stl_2" })),
+                warn(json!({ "file": "l_0", "piece": "lid.stl_A" })),
+                warn(json!({ "file": "l_0" })),
+                warn(json!({ "file": "l_1" })),
+                warn(json!({ "first": { "name": "b.stl" }, "second": { "name": "b.stl" } })),
+                warn(json!({ "name": "a.stl", "part": 1 })),
+                warn(json!({ "file": "l_2" })),
+            ] }),
+            &["warn"],
+        );
+        let names = [
+            "a.stl",
+            "lid.stl_2",
+            "lid.stl_A",
+            "lid.stl",
+            "pin.stl",
+            "b.stl",
+        ];
+        let mut expected: Vec<_> = names.iter().map(|n| format!("{n}: w")).collect();
+        expected.push("w".into());
+        assert_eq!(said, expected);
     }
 
     #[test]

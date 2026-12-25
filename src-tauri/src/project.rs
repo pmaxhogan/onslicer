@@ -2078,16 +2078,21 @@ pub mod tests {
             ..Answers::default()
         };
         let seen = id(&ask(Answers::default()).await);
+        // An answer to another question.
+        let other = seen.chars().rev().collect::<String>();
+        assert_ne!(other, seen);
+        assert_eq!(id(&ask(yes(other)).await), seen);
+        assert!(same(), "asked again");
         let careful = ask(Answers::careful()).await;
         assert_eq!((careful.updated, careful.skipped), (0, 1), "{careful:?}");
         assert!(!careful.warnings.is_empty());
-        // An answer to another question.
-        assert_eq!(id(&ask(yes("0123".into())).await), seen);
-        assert!(same(), "nothing may change");
+        assert!(same(), "each write costs a backup, and only some are kept");
 
         let done = ask(yes(seen)).await;
         assert_eq!((done.updated, done.skipped), (1, 0), "{done:?}");
-        assert!(!done.warnings.is_empty() && !same());
+        let about = |w: &String| w.starts_with("part.stl_3: ") && w.contains("same part");
+        assert!(done.warnings.iter().any(about), "{:?}", done.warnings);
+        assert!(!same());
         // As the question says.
         let kept = std::fs::read_dir(dir.0.join(".onslicer/backups")).unwrap();
         let mut kept = kept.map(|f| std::fs::read(f.unwrap().path()).unwrap());
