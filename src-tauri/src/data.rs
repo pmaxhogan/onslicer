@@ -857,7 +857,7 @@ async fn key_target_configuration(
 }
 
 /// The body of an STL export request.
-async fn get_stl(app: &AppHandle, url: Url) -> Result<Vec<u8>, String> {
+pub async fn get_stl(app: &AppHandle, url: Url) -> Result<Vec<u8>, String> {
     let res = onshape(app).get(app, url, ANY).await?;
     if !res.status().is_success() {
         return Err(http_error("STL export", res).await);
@@ -978,6 +978,15 @@ pub async fn fetch_json<T: DeserializeOwned>(
     what: &str,
 ) -> Result<T, String> {
     json_answer(what, fetch(app, path, JSON_ACCEPT).await?).await
+}
+
+/// GET a JSON answer from a ready-made API URL.
+pub async fn get_json<T: DeserializeOwned>(
+    app: &AppHandle,
+    url: Url,
+    what: &str,
+) -> Result<T, String> {
+    json_answer(what, onshape(app).get(app, url, JSON_ACCEPT).await?).await
 }
 
 /// The JSON body of a response, or its error.

@@ -9,8 +9,10 @@ use crate::configs;
 use crate::data;
 use crate::model::*;
 use crate::onshape::Onshape;
+use crate::pinned;
 use crate::settings;
 use crate::slicers::{self, Slicers};
+use crate::source;
 
 #[tauri::command]
 pub async fn get_docs(app: AppHandle, refresh: Refresh) -> Result<DocsResult, String> {
@@ -82,6 +84,26 @@ pub async fn get_configured_parts(
     configuration: String,
 ) -> Result<PartsResult, String> {
     data::get_configured_parts(&app, &doc, &el, &configuration, false).await
+}
+
+/// Repeatable exports of `picked` (parts of a studio, or instances of an
+/// assembly), one per distinct part, for use in a project. A document that
+/// changed costs 2 calls, a part that changed 1.
+#[tauri::command]
+pub async fn export_linked(
+    app: AppHandle,
+    doc: Doc,
+    el: Element,
+    configuration: configs::Configuration,
+    picked: Vec<Part>,
+) -> Result<Vec<Result<pinned::Pinned, String>>, String> {
+    let listed = data::get_configured_parts(&app, &doc, &el, &configuration.value, false).await?;
+    let sources = source::part_sources(&doc, &el, &configuration, &listed.data.items, &picked)?;
+    let dir = pinned::cache_dir(&app)?;
+    let remote = pinned::Live(&app);
+    let state = pinned::snapshot(&remote, &dir, &doc).await?;
+    let snapshots = [(doc.id.clone(), state)].into();
+    Ok(pinned::export_all(&remote, &dir, &sources, &snapshots).await)
 }
 
 /// The part instances of an assembly, shaped like a part list.

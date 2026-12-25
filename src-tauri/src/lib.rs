@@ -3,12 +3,15 @@ mod commands;
 mod configs;
 mod data;
 mod files;
+mod mesh;
 mod model;
 mod onshape;
+mod pinned;
 mod quota;
 mod selftest;
 mod settings;
 mod slicers;
+mod source;
 mod waf;
 
 use tauri::WebviewWindowBuilder;
@@ -34,6 +37,7 @@ pub fn run() {
             commands::get_inputs,
             commands::encode_configuration,
             commands::get_configured_parts,
+            commands::export_linked,
             commands::get_thumb,
             commands::get_item_thumb,
             commands::save_export,
