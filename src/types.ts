@@ -344,6 +344,8 @@ export interface CheckStatus {
   done: string | null;
   // Exports whose tab changed, by exportKey.
   stale: string[];
+  // For the program around the page.
+  toFront: number;
 }
 
 // invoke("update_project")

@@ -232,8 +232,9 @@ pub async fn listed_docs(app: &AppHandle) -> Result<Vec<Doc>, String> {
     Ok(cached.map(|c| c.items).unwrap_or_default())
 }
 
+/// `docs` is the list as it was last read; empty if it never was.
 fn list_helps(docs: &[Doc], followed: &BTreeSet<String>) -> bool {
-    docs.iter().any(|d| followed.contains(&d.id))
+    (docs.is_empty() && !followed.is_empty()) || docs.iter().any(|d| followed.contains(&d.id))
 }
 
 fn left_out<'a>(docs: &[Doc], ids: &'a BTreeSet<String>) -> Vec<&'a String> {
@@ -1466,6 +1467,8 @@ mod tests {
         assert_eq!(requests("a b", "a x y"), 3);
         assert_eq!(requests("a b", "x y"), 2, "no use reading the list");
         assert_eq!(requests("a b", ""), 0);
+        assert_eq!(requests("", ""), 0);
+        assert!(list_helps(&[], &ids("a")), "not read yet");
     }
 
     #[test]

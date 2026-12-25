@@ -13,6 +13,7 @@ use tauri::{AppHandle, Manager};
 use tokio::sync::{oneshot, watch};
 
 use crate::bridge;
+use crate::checks::Checks;
 use crate::receiver::{self, Pick, Received};
 use crate::server::{self, Answer, Backend, CallError, Passed, Pending, WebCheck};
 use crate::waf;
@@ -257,6 +258,7 @@ impl Backend for Engine {
 
 /// Binds the port, tells the host, and serves until the host is gone.
 pub fn start(app: &AppHandle) -> Result<(), String> {
+    crate::onshape::check_stand_in()?;
     let state = app.state::<Embedded>();
     let bind = || {
         let listener = std::net::TcpListener::bind(("127.0.0.1", state.options.port))?;
@@ -284,7 +286,14 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
         .and_then(|()| out.flush())
         .map_err(|e| format!("cannot tell the host the port: {e}"))?;
     let picks = app.clone();
-    receiver::start(move |pick| picks.state::<Embedded>().picked(pick, Instant::now()));
+    receiver::start(move |pick| {
+        let now = Instant::now();
+        let received = picks.state::<Embedded>().picked(pick, now);
+        if received != Received::Dropped {
+            picks.state::<Checks>().to_front(now);
+        }
+        received
+    });
     exit_with_host(app.clone());
     Ok(())
 }

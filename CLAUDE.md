@@ -36,6 +36,8 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
 - `node scripts/signed-in-check.mjs` - what only a real sign-in shows, step by step with a person (see its head)
 - `scripts/stand-in-engine.mjs serve --port 0` - the real engine with a made-up document, no sign-in and no call to
   Onshape; takes the place of the engine for work on the program around it (see its head)
+- `scripts/counting-engine.mjs serve --port 0` - the real engine on a made-up Onshape server that logs each request (see its
+  head); takes the place of the engine like the stand-in, but needs a debug build
 - `ONSLICER_FAKE_ONSHAPE=http://127.0.0.1:<port>` - a debug build asks a made-up Onshape there instead, to count requests
   (use `--data-dir` and a made-up session, never a real sign-in); `ONSLICER_MADE_UP=1` - never asks Onshape, reads only
   the caches (what the stand-in sets)

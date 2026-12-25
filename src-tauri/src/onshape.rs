@@ -61,11 +61,23 @@ pub fn http_client() -> reqwest::Client {
         .expect("failed to build the HTTP client")
 }
 
+const STAND_IN: &str = "ONSLICER_FAKE_ONSHAPE";
+
+/// So that nobody who asks for the made-up one reaches the real one.
+pub fn check_stand_in() -> Result<(), String> {
+    if std::env::var_os(STAND_IN).is_some() && stand_in().is_none() {
+        return Err(format!(
+            "{STAND_IN} needs a debug build and http://127.0.0.1:<port>"
+        ));
+    }
+    Ok(())
+}
+
 /// A made-up Onshape on this computer, to see what is asked and how often.
 /// Never in a release build: the sign-in goes there.
 fn stand_in() -> Option<&'static str> {
     static URL: LazyLock<Option<String>> = LazyLock::new(|| {
-        let url = std::env::var("ONSLICER_FAKE_ONSHAPE").ok()?;
+        let url = std::env::var(STAND_IN).ok()?;
         (cfg!(debug_assertions) && url.starts_with("http://127.0.0.1:")).then_some(url)
     });
     URL.as_deref()
