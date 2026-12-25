@@ -239,18 +239,28 @@ fn text(v: &Value) -> String {
 }
 
 /// Refusals where the text of the tool asks for what no user of the page can do.
-fn refusal(code: &str, said: String) -> String {
-    match code {
+fn refusal(finding: &Value, said: String) -> String {
+    let why = match (finding["code"].as_str(), finding["reason"].as_str()) {
         // The slicer itself can do it.
-        "cut-body-added" => said + " (This part was split. Open the project and update it there.)",
-        // We gave the old mesh if there was one.
-        "split-part" | "old-mesh-differs" => {
-            "The mesh that this part was made from is missing, so it cannot be updated. Delete \
-             it in the slicer, save, and add the part again."
-                .into()
+        (Some("cut-body-added"), _) => {
+            return said + " (This part was split. Open the project and update it there.)";
         }
-        _ => said,
-    }
+        (Some("old-mesh-differs"), _) | (Some("split-part"), Some("not-in-old-file")) => {
+            "It no longer matches the mesh that it was made from"
+        }
+        (Some("split-part"), Some("no-old-file")) => "The mesh that it was made from is missing",
+        (Some("split-part"), Some("equal-bodies")) => {
+            "It is one of several equal bodies of its mesh, and nothing says which one"
+        }
+        // Tools before contract 4 give no reason.
+        (Some("split-part"), _) => {
+            "It was split off from its mesh, and nothing says which body of it this is"
+        }
+        _ => return said,
+    };
+    format!(
+        "{why}, so it cannot be updated. Delete it in the slicer, save, and add the part again."
+    )
 }
 
 /// The findings of one of `levels`, with the part each is about.
@@ -261,9 +271,8 @@ fn findings(json: &Value, levels: &[&str]) -> Vec<String> {
         .filter(|f| levels.contains(&f["level"].as_str().unwrap_or_default()))
         .map(|f| {
             let mut said = text(&f["text"]);
-            let code = f["code"].as_str().unwrap_or_default();
             if f["level"] == "refuse" {
-                said = refusal(code, said);
+                said = refusal(f, said);
             }
             match f["name"].as_str() {
                 Some(part) => format!("{part}: {said}"),
@@ -404,20 +413,29 @@ mod tests {
 
     #[test]
     fn a_refused_split_part_says_what_can_be_done() {
-        let why = |code: &str| {
-            let finding = json!({ "level": "refuse", "code": code, "text": "no", "name": "a.stl" });
+        let why = |code: &str, reason: Option<&str>| {
+            let finding = json!({ "level": "refuse", "code": code, "reason": reason, "text": "no",
+                "name": "a.stl" });
             match outcome(3, &json!({ "findings": [finding] })) {
                 Outcome::Refused { reasons } => reasons.join(""),
                 other => panic!("{other:?}"),
             }
         };
-        assert!(why("cut-body-added").starts_with("a.stl: no"));
-        assert!(why("cut-body-added").contains("Open the project"));
-        for code in ["split-part", "old-mesh-differs"] {
-            assert!(why(code).starts_with("a.stl: The mesh"));
-            assert!(!why(code).contains("Open the project"));
+        let added = why("cut-body-added", None);
+        assert!(added.starts_with("a.stl: no") && added.contains("Open the project"));
+        for (code, reason, said) in [
+            ("split-part", Some("no-old-file"), "is missing"),
+            ("split-part", Some("not-in-old-file"), "no longer matches"),
+            ("old-mesh-differs", None, "no longer matches"),
+            ("split-part", Some("equal-bodies"), "equal bodies"),
+            ("split-part", None, "which body"),
+            ("split-part", Some("of a later tool"), "which body"),
+        ] {
+            let text = why(code, reason);
+            assert!(text.starts_with("a.stl: ") && text.contains(said), "{text}");
+            assert!(text.contains("add the part again"), "{text}");
         }
-        assert_eq!(why("cut-bodies-merged"), "a.stl: no");
+        assert_eq!(why("cut-bodies-merged", None), "a.stl: no");
         // Later tools only warn of it: they have done it themselves.
         let added = json!({ "level": "warn", "code": "cut-body-added", "text": "new" });
         let warnings = vec!["new".to_string()];
