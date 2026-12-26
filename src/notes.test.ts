@@ -71,8 +71,9 @@ describe("notes", () => {
     // The same words, about a newer mesh.
     const again = addNote(first, note(["lid: read off"], cut("l1", "2")));
     expect(shown(again)).toEqual([[cut("l1", "2"), cut("l2", "1")]]);
-    const more = addNote(again, note(["lid: overlaps"], cut("l1", "3")));
-    expect(shown(more)).toEqual([[cut("l2", "1")], [cut("l1", "3")]]);
+    // It stays with its words: the new ones can be about something else.
+    const more = addNote(again, note(["lid: read off", "paint"], cut("l1", "3"), cut("l3", "3")));
+    expect(shown(more)).toEqual([[cut("l1", "3"), cut("l2", "1")], [cut("l3", "3")]]);
     // Another project can have links of the same name.
     const other = { ...note(["lid: overlaps"], cut("l2", "9")), path: "b" };
     expect(shown(addNote(more, other)).slice(0, 2)).toEqual(shown(more));

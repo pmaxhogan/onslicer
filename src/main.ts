@@ -943,9 +943,12 @@ function drawNotes(): void {
       const text = document.createElement("span");
       text.textContent = [`${note.project}:`, ...note.lines, ...(note.refused ?? [])].join("\n");
       said.append(text);
-      if (note.pictures?.length) said.append(shownParts(note.path, note.pictures, CUT_LEGEND));
-      const { refusedPictures: old } = note;
-      if (old?.length) said.append(shownParts(note.path, old, REFUSED_LEGEND));
+      const shown = document.createElement("div");
+      shown.className = "shown";
+      const { pictures: cuts, refusedPictures: refused } = note;
+      if (cuts?.length) shown.append(shownParts(note.path, cuts, CUT_LEGEND));
+      if (refused?.length) shown.append(shownParts(note.path, refused, REFUSED_LEGEND));
+      if (shown.hasChildNodes()) said.append(shown);
       const close = document.createElement("button");
       close.textContent = "Dismiss";
       close.onclick = () => showNotes(notes.filter((n) => n !== note));
@@ -955,23 +958,30 @@ function drawNotes(): void {
   );
 }
 
-// What was drawn for the notes, null when that is nothing: they are made again whenever
+// What was drawn for the notes, or the words in its place: they are made again whenever
 // one is added or dismissed.
-const partsDrawn = new Map<string, Promise<Uint8ClampedArray<ArrayBuffer> | null>>();
+const partsDrawn = new Map<string, Promise<Uint8ClampedArray<ArrayBuffer> | string>>();
 
 function drawShown(path: string, { link, sig, plane }: Shown) {
   const key = [path, link, sig, JSON.stringify(plane)].join("\n");
   const draw = async () => {
     const mesh = await api.getKeptMesh(path, link, sig);
     const cut = { planes: plane ? [plane] : [], sides: true };
-    return cutPictures(mesh, [cut], CHANGE.width, CHANGE.height)?.[0] ?? null;
+    if (isTooLarge(mesh)) return TOO_LONG;
+    const pictures = cutPictures(mesh, [cut], CHANGE.width, CHANGE.height);
+    // The page moves before the next one.
+    await new Promise((r) => setTimeout(r));
+    return pictures?.[0] ?? NO_PREVIEW;
   };
   const failed = (e: unknown) => {
-    // Anything else may work the next time.
-    if (!(e instanceof TooSlow)) partsDrawn.delete(key);
-    return null;
+    if (e instanceof TooSlow) return TOO_LONG;
+    // It may work the next time.
+    partsDrawn.delete(key);
+    return NO_PREVIEW;
   };
-  const drawn = partsDrawn.get(key) ?? draw().catch(failed);
+  // Remembered when the note is gone, too.
+  const place: Place = { front: 1, isOpen: () => true };
+  const drawn = partsDrawn.get(key) ?? changes.ask(place, draw).catch(failed);
   partsDrawn.set(key, drawn);
   for (const old of partsDrawn.keys()) if (partsDrawn.size > 60) partsDrawn.delete(old);
   return drawn;
@@ -981,14 +991,13 @@ function drawShown(path: string, { link, sig, plane }: Shown) {
 // nothing can be drawn: the buttons of the list below must not move.
 function shownParts(path: string, parts: Shown[], text: string): HTMLElement {
   const box = document.createElement("div");
-  box.className = "shown";
   for (const part of parts) {
     const figure = document.createElement("figure");
     figure.innerHTML = `${canvasHtml(CHANGE)}<figcaption>${esc(part.name)}</figcaption>`;
     box.append(figure);
     const canvas = figure.querySelector("canvas") as HTMLCanvasElement;
     void drawShown(path, part).then((picture) =>
-      picture ? putPicture(canvas, picture) : sayNoPreview(canvas),
+      typeof picture === "string" ? sayNoPreview(canvas, picture) : putPicture(canvas, picture),
     );
   }
   const legend = document.createElement("span");
@@ -1093,13 +1102,16 @@ function putPicture(canvas: HTMLCanvasElement, pixels: Uint8ClampedArray<ArrayBu
   pen.putImageData(new ImageData(pixels, canvas.width, canvas.height), 0, 0);
 }
 
-function sayNoPreview(canvas: HTMLCanvasElement): void {
+const NO_PREVIEW = "no preview";
+const TOO_LONG = "too long to draw";
+
+function sayNoPreview(canvas: HTMLCanvasElement, why = NO_PREVIEW): void {
   const pen = canvas.getContext("2d");
   if (!pen) return;
   pen.clearRect(0, 0, canvas.width, canvas.height);
   const { color, fontFamily } = getComputedStyle(canvas);
   Object.assign(pen, { fillStyle: color, font: `22px ${fontFamily}`, textAlign: "center" });
-  pen.fillText("no preview", canvas.width / 2, canvas.height / 2);
+  pen.fillText(why, canvas.width / 2, canvas.height / 2);
 }
 
 // The meshes of the links of one project: as it has them, and as they would be.
@@ -1141,7 +1153,7 @@ async function drawPart(
     pictures.forEach((p, i) => putPicture(canvases[i], p));
   } catch {
     box.classList.add("unpictured");
-    canvases.forEach(sayNoPreview);
+    canvases.forEach((c) => sayNoPreview(c));
   }
 }
 

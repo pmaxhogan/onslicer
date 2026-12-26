@@ -339,14 +339,16 @@
         font-size: 13px;
         white-space: pre-line;
       }
+      /* Two rows; the list below has the buttons. */
       #notes .shown {
+        max-height: 250px;
+        overflow-y: auto;
+      }
+      #notes .shown div {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
         gap: 10px;
-        /* Two rows; the list below has the buttons. */
-        max-height: 250px;
-        overflow-y: auto;
         margin-top: 8px;
         color: var(--muted);
         font-size: 12.5px;

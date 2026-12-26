@@ -1017,6 +1017,36 @@ describe("projects", () => {
       expect(one("#notes").textContent).not.toContain("Yellow");
     });
 
+    it("say so when a part is too large for a picture", async () => {
+      const head = mesh(10).slice(0, 84);
+      await update({
+        update_project: () => done(),
+        get_kept_mesh: ({ sig }) => (sig ? head : mesh(20)),
+      });
+      expect(one("#notes").textContent).toContain(read);
+      expect(drawn).toEqual(["too long to draw"]);
+    });
+
+    it("are as they were after a reload", async () => {
+      const shown = { link: "l1", sig: "e:1", name: "lid", plane: null };
+      const note = {
+        path: "/lib/box/box.3mf",
+        project: "box",
+        lines: [read],
+        pictures: [{ ...shown, plane }],
+        refused: ["lid: no"],
+        refusedPictures: [shown],
+      };
+      sessionStorage.setItem("onslicer-notes", JSON.stringify([note]));
+      await start(own);
+      one("#view-projects").click();
+      await settle();
+      expect(one("#notes").textContent).toContain(read);
+      expect(all("#notes figure").map((f) => f.textContent)).toEqual(["lid", "lid"]);
+      expect(withSig().every((c) => c.args.sig === "e:1")).toBe(true);
+      expect(drawn.filter((d) => typeof d !== "string")).toHaveLength(2);
+    });
+
     it("show neither when an update does not come to its end", async () => {
       const parts = [{ link: "l2", meshFile: "lid 2.stl", cut: false, stay: "s", follow: "f" }];
       const refusedParts = [{ link: "l1", sig: "e:1", plane: null }];

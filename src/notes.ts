@@ -33,21 +33,16 @@ function withoutRefusals(notes: Note[], path: string): Note[] {
     .filter((n) => n.lines.length || n.refused?.length);
 }
 
-// With `pictures` in place of older ones of the same parts: only the last cut holds. When
-// they get a note of their own (`isNew`), the older ones only go. The same array when
-// nothing changes.
-function withPictures(notes: Note[], { path, pictures = [] }: Note, isNew: boolean): Note[] {
-  const next = notes.map((n) => {
-    if (n.path !== path || !n.pictures) return n;
-    const now = n.pictures.flatMap((old) => {
-      const last = pictures.find((p) => p.link === old.link);
-      if (last && isNew) return [];
-      return [last && last.sig !== old.sig ? last : old];
-    });
-    return now.length === n.pictures.length && now.every((p, i) => p === n.pictures?.[i])
-      ? n
-      : { ...n, pictures: now };
-  });
+// With `pictures` in place of older ones of the same parts, beside the words that they came
+// with: only the last cut holds. The same array when nothing changes.
+function withPictures(notes: Note[], { path, pictures = [] }: Note): Note[] {
+  const last = (old: Shown) =>
+    pictures.find((p) => p.link === old.link && p.sig !== old.sig) ?? old;
+  const next = notes.map((n) =>
+    n.path === path && n.pictures?.some((p) => last(p) !== p)
+      ? { ...n, pictures: n.pictures.map(last) }
+      : n,
+  );
   return next.every((n, i) => n === notes[i]) ? notes : next;
 }
 
@@ -61,8 +56,9 @@ export function addNote(notes: Note[], said: Note): Note[] {
   const refused = said.refused ?? before;
   const lines = said.lines.filter((l) => !there.includes(l));
   const isNew = lines.length > 0;
-  const old = withPictures(notes, said, isNew);
-  const own = { ...said, lines, pictures: isNew ? said.pictures : undefined };
+  const old = withPictures(notes, said);
+  const isThere = (p: Shown) => mine.some((n) => n.pictures?.some((o) => o.link === p.link));
+  const own = { ...said, lines, pictures: said.pictures?.filter((p) => !isThere(p)) };
   if (refused.join("\n") === before.join("\n"))
     return isNew ? [...old, { ...own, ...NO_REFUSAL }] : old;
   const rest = withoutRefusals(old, said.path);
