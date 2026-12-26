@@ -44,7 +44,8 @@ const SHORT_WAIT: Duration = Duration::from_secs(10);
 const FEW_LEFT: u32 = 100;
 /// How long background work pauses after a 429 without a Retry-After.
 const DEFAULT_PAUSE: Duration = Duration::from_secs(60);
-/// The longest such pause.
+/// The shortest and the longest pause, whatever Retry-After says.
+const MIN_PAUSE: Duration = Duration::from_secs(5);
 const MAX_PAUSE: Duration = Duration::from_secs(3600);
 
 /// The shared HTTP client. Redirects are followed by hand in [`Onshape::get`].
@@ -259,9 +260,12 @@ impl Onshape {
         self.set_used_up(None);
     }
 
-    fn pause(&self, wait: Duration) {
-        let until = Instant::now() + wait.min(MAX_PAUSE);
+    /// How long the pause is that Onshape gets when it asks for `wait`.
+    fn pause(&self, wait: Duration) -> Duration {
+        let wait = wait.clamp(MIN_PAUSE, MAX_PAUSE);
+        let until = Instant::now() + wait;
         *self.paused_until.lock().unwrap_or_else(|e| e.into_inner()) = Some(until);
+        wait
     }
 
     /// When the last pause ends or ended.
@@ -433,9 +437,7 @@ impl Onshape {
                     hops = 0;
                     continue;
                 }
-                let wait = wait.unwrap_or(DEFAULT_PAUSE);
-                self.pause(wait);
-                return Err(too_many(wait));
+                return Err(too_many(self.pause(wait.unwrap_or(DEFAULT_PAUSE))));
             }
             if onshape {
                 if status == StatusCode::PAYMENT_REQUIRED && metered {
@@ -639,7 +641,11 @@ mod tests {
         o.pause(Duration::from_secs(1_000_000));
         let left = o.paused().unwrap();
         assert!(left <= MAX_PAUSE && left > MAX_PAUSE - Duration::from_secs(5));
-        o.pause(Duration::ZERO);
+        // "0" is one too, else every picture is asked for at once again.
+        assert_eq!(o.pause(Duration::ZERO), MIN_PAUSE);
+        let left = o.paused().unwrap();
+        assert!(left <= MIN_PAUSE && left > MIN_PAUSE - Duration::from_secs(1));
+        o.end_pause();
         assert_eq!(o.paused(), None);
     }
 
@@ -682,7 +688,7 @@ mod tests {
         assert_eq!(o.used_up(), None);
         o.note_status(StatusCode::OK, true).unwrap();
         assert!(o.no_pictures().is_some());
-        o.pause(Duration::ZERO);
+        o.end_pause();
         assert_eq!(o.no_pictures(), None);
     }
 

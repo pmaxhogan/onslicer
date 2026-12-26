@@ -19,6 +19,8 @@ struct Made {
     pictures: usize,
     /// Every address with this in it is answered with that status.
     refuse: Option<(&'static str, u16)>,
+    /// The Retry-After of a 429.
+    wait: &'static str,
 }
 
 struct Onshape {
@@ -45,6 +47,11 @@ impl Onshape {
         self.made.lock().unwrap().refuse = Some((what, status));
     }
 
+    fn pause(&self, what: &'static str, wait: &'static str) {
+        self.made.lock().unwrap().wait = wait;
+        self.refuse(what, 429);
+    }
+
     fn take_all(&self) {
         self.made.lock().unwrap().refuse = None;
     }
@@ -66,6 +73,7 @@ fn serve(mut stream: TcpStream, port: u16, made: &Mutex<Made>) {
     let mut made = made.lock().unwrap();
     made.pictures += usize::from(path.contains("/thumbnails/"));
     let refused = made.refuse.filter(|(what, _)| path.contains(what));
+    let wait = made.wait;
     drop(made);
     let (status, body) = match (refused, answer(&path, port)) {
         (Some((_, status)), _) => (status, vec![]),
@@ -73,9 +81,9 @@ fn serve(mut stream: TcpStream, port: u16, made: &Mutex<Made>) {
         (None, None) => (404, vec![]),
     };
     let wait = if status == 429 {
-        "retry-after: 60\r\n"
+        format!("retry-after: {wait}\r\n")
     } else {
-        ""
+        String::new()
     };
     let head = format!(
         "HTTP/1.1 {status} x\r\n{wait}content-length: {}\r\nconnection: close\r\n\r\n",
@@ -336,13 +344,23 @@ fn no_more_pictures_after_a_402_or_429(keys: bool) {
     // A 429 stops the pictures, and not what the user asks for.
     onshape.take_all();
     tabs(2, "full").unwrap();
-    onshape.refuse("/thumbnails/", 429);
+    onshape.pause("/thumbnails/", "60");
     assert_eq!(refused_from(2, "(429)"), 1);
     tabs(3, "full").unwrap();
     assert_eq!(refused_from(3, "(429)"), 0);
     let stats = engine.stats();
     assert_eq!(stats["usedUp"], Value::Null);
     assert!((1..=60).contains(&stats["pausedSecs"].as_u64().unwrap()));
+
+    // However long or short a pause Onshape names: what the user is told is how long it is,
+    // and there is one.
+    onshape.pause("", "1000000000");
+    let said = tabs(3, "full").unwrap_err();
+    assert!(said.contains("try again in 60 min"), "{said}");
+    onshape.pause("", "0");
+    let said = tabs(3, "full").unwrap_err();
+    assert!(said.contains("try again in 5 s"), "{said}");
+    assert_eq!(refused_from(3, "(429)"), 0);
 }
 
 #[test]
