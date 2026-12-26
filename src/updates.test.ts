@@ -382,6 +382,17 @@ it("shows a refusal in full, with its way out", () => {
   expect(beside.text).toBe(`1 part updated in box\n${reason}`);
 });
 
+// It sends only sizes with a question, and knows no answer about a name.
+it("never asks about a name in an open project", () => {
+  const part = { linkId: "l_lid", meshFile: "lid.stl", sizeBefore: [1], sizeAfter: [2], stayed: 1 };
+  const asked = question({ kind: "unsure", parts: [part as unknown as UnsurePart] }, true);
+  expect(asked?.parts.every((p) => !p.options)).toBe(true);
+  expect(asked?.choices.map((c) => toSend(c.answers))).toEqual([
+    { whenUnsure: "skip" },
+    { whenUnsure: "apply" },
+  ]);
+});
+
 describe("answers about parts of one file", () => {
   const entry = (link: string, ids: string[]): UnsurePart => ({
     ...unsure(link),

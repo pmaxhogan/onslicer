@@ -135,6 +135,8 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
 - `--when-moved` holds for the whole call of the tool, so an update with both answers takes two calls (`update_by_move`), each
   with a backup of its own. Without a user only the moved parts wait (`Answers::alone`). An open project takes one answer for
   all of them (`oneAnswer` in `updates.ts`).
+- Beside a whole part, `project::target` names the pieces of every cut, also of one without a record: a piece that is not
+  named stays old and nobody is told. Only split-off ones without a record are left out, since the tool notes those.
 - `bind.left` of a link: pieces that stayed old although the link has the new revision. The list names them while a part with
   that guid is in the saved project. Tools without that field leave no trace of such a piece.
 - A link in the tool's `skipped[]` can still have a part that was changed: count by `parts[]` (`tool::changed`).

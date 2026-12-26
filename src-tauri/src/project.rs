@@ -594,14 +594,14 @@ fn target(seen: &Value, link: &str) -> Target {
     };
     let whole: Vec<_> = list(&entry["parts"]).iter().filter_map(find).collect();
     let pieces: Vec<_> = list(&entry["pieces"]).iter().filter_map(find).collect();
-    let cut = pieces
-        .iter()
-        .filter(|(_, p)| !p["source"]["cut_from"].is_null());
-    let mut parts: Vec<_> = whole.iter().chain(cut).collect();
-    if parts.is_empty() {
-        // Split off: the tool says what it cannot do with them.
-        parts = pieces.iter().collect();
-    }
+    // A piece of a cut without a record is asked about only when it is named. One
+    // that was split off without a record can stop the update, and the tool notes
+    // it when it is left out: it is named only when there is nothing else.
+    let recorded = |p: &Value| !p["source"]["cut_from"].is_null();
+    let alone = whole.is_empty() && !pieces.iter().any(|(_, p)| recorded(p));
+    let named = |p: &Value| alone || recorded(p) || p["source"]["split_from"].is_null();
+    let pieces = pieces.iter().filter(|(_, p)| named(p));
+    let mut parts: Vec<_> = whole.iter().chain(pieces).collect();
     // Only the name says that they belong to it: the tool asks about them.
     let undecided = list(&entry["undecided"]);
     let undecided: Vec<_> = undecided.iter().filter_map(find).collect();
@@ -2290,6 +2290,7 @@ pub mod tests {
             json!({ "index": i, "guid": guid,
             "source": { "cut_from": cut, "split_from": { "by": split } } })
         };
+        let unrecorded = |i: u32, guid: &str| json!({ "index": i, "guid": guid, "source": { "cut_from": null, "split_from": null } });
         let link = |state: &str, parts: Value, pieces: Value| json!({ "id": "l_1", "state": state, "parts": parts, "pieces": pieces });
         let at = |i: u32| json!({ "object_id": 7, "part": i });
         let of = |link: Value| {
@@ -2298,6 +2299,8 @@ pub mod tests {
                 part(1, "b", json!("lid.stl"), ""),
                 part(2, "c", json!(null), "name"),
                 part(3, "", json!(null), "mesh"),
+                unrecorded(4, "e"),
+                unrecorded(5, "f"),
             ];
             let seen = json!({ "links": [link], "objects": [{ "id": 7, "parts": parts }] });
             target(&seen, "l_1").parts.join(",")
@@ -2310,6 +2313,13 @@ pub mod tests {
         // Nothing but split-off bodies.
         let split = link("only-pieces", json!([]), json!([at(2), at(3)]));
         assert_eq!(of(split.clone()), "guid:c,part:7/3");
+        // A cut without a record beside a whole part: nobody else asks about it.
+        let beside = link("applied", json!([at(0)]), json!([at(4), at(5)]));
+        assert_eq!(of(beside), "guid:a,guid:e,guid:f");
+        // A split-off body is only noted there, but is not lost beside a cut.
+        let mixed = |parts: Value| link("applied", parts, json!([at(4), at(2)]));
+        assert_eq!(of(mixed(json!([at(0)]))), "guid:a,guid:e");
+        assert_eq!(of(mixed(json!([]))), "guid:e,guid:c");
         assert_eq!(of(link("no-part", json!([]), json!([]))), "");
         assert_eq!(target(&json!({}), "l_1"), Target::default());
 
@@ -3492,6 +3502,16 @@ pub mod tests {
         });
     }
 
+    /// The pieces with a cut id, as after a cut with a dowel or a groove. `inspect`
+    /// then lists them as pieces, also without a record of the cut.
+    fn with_cut_id(project: &Path) {
+        rewrite(project, "Metadata/cut_information.xml", |text| {
+            let none = "<cut_id id=\"0\" check_sum=\"1\"";
+            assert_eq!(text.matches(none).count(), 2, "{text}");
+            text.replace(none, "<cut_id id=\"77\" check_sum=\"2\"")
+        });
+    }
+
     /// The same mesh with its far end 3 mm nearer.
     fn shorter(mesh: &[u8]) -> Vec<u8> {
         let mut mesh = mesh.to_vec();
@@ -3522,19 +3542,17 @@ pub mod tests {
         let count = u32::try_from(left.len()).unwrap().to_le_bytes();
         let replaced = meshes.0.join("replaced.stl");
         std::fs::write(&replaced, [&new[..80], &count, &left.concat()].concat()).unwrap();
+        let longer = sample.join("readings/longer/part.stl");
         let cases = [
-            (
-                "readings.3mf",
-                "readings",
-                sample.join("readings/longer/part.stl"),
-            ),
-            ("cut.3mf", "", sample.join("large/part.stl")),
-            ("split-not-recorded.3mf", "split", replaced),
+            ("readings.3mf", "readings", longer.clone(), false),
+            ("readings.3mf", "readings", longer, true),
+            ("cut.3mf", "", sample.join("large/part.stl"), false),
+            ("split-not-recorded.3mf", "split", replaced, false),
         ];
-        for (name, old, mesh) in cases {
+        for (name, old, mesh, cut_id) in cases {
             let old = std::fs::read(sample.join(old).join("part.stl")).unwrap();
             for same in [true, false] {
-                let what = format!("{name} {same}");
+                let what = format!("{name} {cut_id} {same}");
                 if same && name.starts_with("split") {
                     // The page does not send that, see `yesBesideSplit` there.
                     continue;
@@ -3542,6 +3560,9 @@ pub mod tests {
                 let dir = TempDir::new();
                 let project = dir.0.join("p.3mf");
                 with_named(&tool, &sample.join(name), &shorter(&old), &project).await;
+                if cut_id {
+                    with_cut_id(&project);
+                }
                 // The link has known a part before.
                 rewrite(&project, LINK_ENTRY, |text| {
                     let mut data: Value = serde_json::from_str(&text).unwrap();
@@ -3602,7 +3623,54 @@ pub mod tests {
                     panic!("{what}: {asked:?}");
                 };
                 assert!(parts[0].same_name.is_empty(), "{what}: {asked:?}");
+                assert_eq!(parts[0].unclear, name == "readings.3mf", "{what}");
+                assert_eq!(linked(&project).links[0].sig, link.sig, "{what}");
             }
+        }
+    }
+
+    /// A whole part, and another copy of it that was cut without a record.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_asks_about_an_old_cut_beside_a_whole_copy() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap());
+        for cut_id in [false, true] {
+            let dir = TempDir::new();
+            let project = dir.0.join("p.3mf");
+            let old = std::fs::read(sample.join("readings/part.stl")).unwrap();
+            with_named(&tool, &sample.join("readings.3mf"), &old, &project).await;
+            if cut_id {
+                with_cut_id(&project);
+            }
+            let link = linked(&project).links[0].clone();
+            let mesh = sample.join("readings/longer/part.stl");
+            let new = [new_mesh(&dir.0.join("cache"), &link.id, &mesh).await];
+            let ask = async |answers| update(&tool, &project, &new, &answers).await.unwrap();
+            let before = std::fs::read(&project).unwrap();
+            let asked = ask(Answers::default()).await;
+            let Outcome::Unsure { parts } = &asked.outcome else {
+                panic!("{cut_id}: {asked:?}");
+            };
+            assert!(parts[0].unclear, "{asked:?}");
+            assert!(std::fs::read(&project).unwrap() == before);
+
+            let was = widths(&tool, &project).await;
+            let done = ask(Answers {
+                readings: vec![Chosen {
+                    link: link.id.clone(),
+                    n: parts[0].readings[0].n,
+                }],
+                project_state: asked.project_state.clone(),
+                ..Answers::default()
+            })
+            .await;
+            assert_eq!((done.updated, done.skipped), (1, 0), "{cut_id}: {done:?}");
+            let now = widths(&tool, &project).await;
+            // One piece has the longer end, and so has the whole part.
+            let grown = was.iter().zip(&now).filter(|(a, b)| *b - *a > 1.0).count();
+            assert_eq!(grown, 2, "{cut_id}: {was:?} {now:?}");
+            assert_ne!(linked(&project).links[0].sig, link.sig);
         }
     }
 
