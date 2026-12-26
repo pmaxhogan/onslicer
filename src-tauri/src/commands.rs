@@ -507,8 +507,9 @@ pub async fn get_item_thumb(
     doc: Doc,
     el: Element,
     part: Option<Part>,
+    may_ask: bool,
 ) -> Result<Response, String> {
-    let bytes = data::get_item_thumb(&app, &doc, &el, part.as_ref()).await?;
+    let bytes = data::get_item_thumb(&app, &doc, &el, part.as_ref(), may_ask).await?;
     Ok(Response::new(bytes.unwrap_or_default()))
 }
 

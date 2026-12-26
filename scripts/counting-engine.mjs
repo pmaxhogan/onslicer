@@ -13,7 +13,7 @@
 // projects are in "library". A --data-dir is ignored.
 //
 // Two documents, "sample box" and "other box", each with a tab "parts" with
-// the part "lid". To change one, write a higher number, up to 59, into
+// the part "lid", which has a picture. To change one, write a higher number, up to 59, into
 // <folder>/version-doc1 or <folder>/version-doc2: the lid gets 0.5 mm taller
 // with each. The made-up sign-in is deleted at the end.
 import { spawn } from "node:child_process";
@@ -47,6 +47,15 @@ const document = (id) => ({
   defaultWorkspace: { id: "ws1" },
 });
 
+// The smallest PNG there is: one pixel. The page makes it larger.
+const picture = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+  "base64",
+);
+const thumbnail = (id) => ({
+  sizes: [{ size: "300x170", href: `/api/v6/thumbnails/d/${id}/lid/${version(id)}` }],
+});
+
 function answer(path) {
   if (path === "/api/v6/documents") {
     const items = Object.keys(names).map(document);
@@ -55,7 +64,9 @@ function answer(path) {
   const id = Object.keys(names).find((n) => path.split("/").includes(n));
   if (!id) return null;
   if (path.endsWith(`/documents/${id}`)) return document(id);
-  if (path.includes("/parts/")) return [{ partId: "JHD", name: "lid", bodyType: "solid" }];
+  if (path.includes("/thumbnails/")) return picture;
+  if (path.includes("/parts/"))
+    return [{ partId: "JHD", name: "lid", bodyType: "solid", thumbnailInfo: thumbnail(id) }];
   switch (path.split("/").at(-1)) {
     case "currentmicroversion":
       return { microversion: `mid${version(id)}` };

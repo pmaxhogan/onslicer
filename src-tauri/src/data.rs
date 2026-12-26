@@ -718,17 +718,26 @@ pub async fn get_configured_parts(
 /// or changed docs.
 pub async fn get_thumb(app: &AppHandle, doc: &Doc) -> Result<Option<Vec<u8>>, String> {
     check_id("document", &doc.id)?;
-    cached_thumb(app, "cache/thumbs", &doc.id, doc.thumb_href.as_deref()).await
+    cached_thumb(
+        app,
+        "cache/thumbs",
+        &doc.id,
+        doc.thumb_href.as_deref(),
+        true,
+    )
+    .await
 }
 
 /// PNG bytes of a tab's thumbnail (`part` None) or of one part's, or None when
 /// it has none. Cached like document thumbnails, in their own directories so a
-/// document thumbnail's cleanup never touches them.
+/// document thumbnail's cleanup never touches them. Without `may_ask` only from
+/// there, never from Onshape.
 pub async fn get_item_thumb(
     app: &AppHandle,
     doc: &Doc,
     el: &Element,
     part: Option<&Part>,
+    may_ask: bool,
 ) -> Result<Option<Vec<u8>>, String> {
     check_id("document", &doc.id)?;
     check_id("element", &el.id)?;
@@ -740,12 +749,14 @@ pub async fn get_item_thumb(
                 "cache/thumbs/elements",
                 &prefix,
                 el.thumb_href.as_deref(),
+                may_ask,
             )
             .await
         }
         Some(p) => {
             let prefix = format!("{}-{}-{}", doc.id, el.id, part_file_id(&p.part_id));
-            cached_thumb(app, "cache/thumbs/parts", &prefix, p.thumb_href.as_deref()).await
+            let href = p.thumb_href.as_deref();
+            cached_thumb(app, "cache/thumbs/parts", &prefix, href, may_ask).await
         }
     }
 }
@@ -758,6 +769,7 @@ async fn cached_thumb(
     dir: &str,
     prefix: &str,
     href: Option<&str>,
+    may_ask: bool,
 ) -> Result<Option<Vec<u8>>, String> {
     let Some(href) = href else {
         return Ok(None);
@@ -766,6 +778,7 @@ async fn cached_thumb(
     let path = data_path(app, &format!("{dir}/{key}.png"))?;
     match tokio::fs::read(&path).await {
         Ok(bytes) => return Ok(Some(bytes)),
+        Err(e) if e.kind() == ErrorKind::NotFound && !may_ask => return Ok(None),
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     }

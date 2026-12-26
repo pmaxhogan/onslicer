@@ -60,7 +60,8 @@ pub async fn call(app: &AppHandle, command: &str, args: Value) -> Result<Answer,
         ),
         "get_thumb" => done(commands::get_thumb(h, a.get("doc")?).await),
         "get_item_thumb" => {
-            done(commands::get_item_thumb(h, a.get("doc")?, a.get("el")?, a.get("part")?).await)
+            let (doc, el, part) = (a.get("doc")?, a.get("el")?, a.get("part")?);
+            done(commands::get_item_thumb(h, doc, el, part, a.get("mayAsk")?).await)
         }
         "save_export" => done(commands::save_export(h, a.get("target")?).await),
 

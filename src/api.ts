@@ -239,10 +239,12 @@ export const getKeptMesh = (path: string, link: string) =>
 export const getNewMesh = (path: string, link: string) =>
   invoke<ArrayBuffer>("get_new_mesh", { path, link });
 
-// A tab's thumbnail (part null) or one part's.
-export const getItemThumb = (doc: Doc, el: Element, part: Part | null) =>
+// A tab's thumbnail (part null) or one part's. Without `mayAsk` only one that is on
+// this computer; then "none" is not remembered as "Onshape has none".
+export const getItemThumb = (doc: Doc, el: Element, part: Part | null, mayAsk = true) =>
   thumbs.get(
-    part ? `part:${doc.id}:${el.id}:${part.partId}` : `el:${doc.id}:${el.id}`,
+    (mayAsk ? "" : "here:") +
+      (part ? `part:${doc.id}:${el.id}:${part.partId}` : `el:${doc.id}:${el.id}`),
     part ? part.thumbHref : el.thumbHref,
-    () => invoke<ArrayBuffer>("get_item_thumb", { doc, el, part }),
+    () => invoke<ArrayBuffer>("get_item_thumb", { doc, el, part, mayAsk }),
   );

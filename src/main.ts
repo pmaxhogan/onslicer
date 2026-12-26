@@ -329,6 +329,7 @@ interface Sending {
 }
 
 let sending: Sending | null = null;
+let sendThumbs: IntersectionObserver | null = null;
 let projectTool: ProjectTool | null = null;
 
 const OTHER_FILE = "";
@@ -394,14 +395,22 @@ async function openSend(entry: Entry, part: Part | null): Promise<boolean> {
   const label = sending.configuration?.label;
   $("#send-title").textContent = `Send ${entry.el.name}${label ? ` (${label})` : ""} to a project`;
   $("#send-all-row").hidden = rows.length < 2;
+  const pictured = rows.some((r) => r.parts[0].thumbHref);
   $("#send-parts").innerHTML = rows
     .map((r, i) => {
       const on = !part || r.parts.some((p) => p.partId === part.partId);
       const count = r.parts.length > 1 ? `${r.parts.length}x ` : "";
       const note = r.note ? ` <span class="hint">${esc(r.note)}</span>` : "";
-      return `<label><input type="checkbox" value="${i}"${on ? " checked" : ""} /><span>${esc(count + r.name)}${note}</span></label>`;
+      return `<label><input type="checkbox" value="${i}"${on ? " checked" : ""} />${pictured ? '<span class="noimg"></span>' : ""}<span>${esc(count + r.name)}${note}</span></label>`;
     })
     .join("");
+  // Limited calls are for what the user asked for, and nobody asked for a picture.
+  const mayAsk = readsAtOnce(authSettings);
+  sendThumbs?.disconnect();
+  sendThumbs = watchThumbs($("#send-parts"));
+  document.querySelectorAll<HTMLElement>("#send-parts label").forEach((row, i) => {
+    lazyThumb(row, () => api.getItemThumb(doc, entry.el, rows[i].parts[0], mayAsk), sendThumbs, "");
+  });
   fillSendTargets(doc);
   sendError(projectTool.missing);
   updateSendForm();
@@ -630,10 +639,14 @@ function render(): void {
 
 // Swaps the card's `.noimg` placeholder for the loaded image, or says there
 // is none.
-function fillThumb(card: HTMLElement, load: () => Promise<string | null>): void {
+function fillThumb(
+  card: HTMLElement,
+  load: () => Promise<string | null>,
+  none = "no preview",
+): void {
   const placeholder = card.querySelector<HTMLElement>(".noimg");
   if (!placeholder) return;
-  const noPreview = () => (placeholder.textContent = "no preview");
+  const noPreview = () => (placeholder.textContent = none);
   load()
     .then((url) => {
       if (!url) return noPreview();
@@ -1351,14 +1364,24 @@ let dlgGen = 0;
 const thumbLoads = new WeakMap<globalThis.Element, () => void>();
 let thumbObserver: IntersectionObserver | null = null;
 
-function lazyThumb(card: HTMLElement, load: () => Promise<string | null>): void {
-  thumbLoads.set(card, () => fillThumb(card, load));
-  thumbObserver?.observe(card);
+function lazyThumb(
+  card: HTMLElement,
+  load: () => Promise<string | null>,
+  observer = thumbObserver,
+  none = "no preview",
+): void {
+  thumbLoads.set(card, () => fillThumb(card, load, none));
+  observer?.observe(card);
 }
 
 function resetThumbObserver(): void {
   thumbObserver?.disconnect();
-  thumbObserver = new IntersectionObserver(
+  thumbObserver = watchThumbs($("#dlg-body"));
+}
+
+// Loads the picture of each card of `lazyThumb` that comes into view in `root`.
+function watchThumbs(root: HTMLElement): IntersectionObserver {
+  return new IntersectionObserver(
     (seen, obs) => {
       for (const s of seen) {
         if (!s.isIntersecting) continue;
@@ -1367,7 +1390,7 @@ function resetThumbObserver(): void {
         thumbLoads.delete(s.target);
       }
     },
-    { root: $("#dlg-body"), rootMargin: "200px" },
+    { root, rootMargin: "200px" },
   );
 }
 
