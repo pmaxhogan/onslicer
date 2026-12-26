@@ -41,6 +41,7 @@ function project(name: string, links: LinkView[], extra: Partial<ProjectView> = 
     links,
     unreadable: 0,
     known: true,
+    pictureOld: false,
     error: null,
     ...extra,
   };
@@ -73,6 +74,13 @@ describe("filterProjects", () => {
     expect(names("", "d2")).toEqual(["lamp"]);
     expect(usesDocument(box, "d2")).toBe(false);
   });
+});
+
+it("says when the picture is from before an update", () => {
+  expect(projectHtml(box, "x")).not.toContain("picture");
+  expect(projectHtml({ ...box, pictureOld: true }, "x")).toContain(
+    "The picture is from before the last update.",
+  );
 });
 
 it("counts states and projects with updates", () => {

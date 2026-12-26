@@ -173,6 +173,8 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
 - A picture stands beside a sentence, never instead of it: without a mesh, the page is the same without the picture. The
   engine only hands over meshes it has (`get_kept_mesh`, `get_new_mesh`), never asking Onshape for one, and a question opens
   before its pictures are drawn. They show the part in Onshape, not what an update will write, and the page says so.
+- An update by the tool leaves the slicer's picture of the project as it was. That it is old is only in the times inside the
+  file: the slicer writes `_rels/.rels` last, the tool never (`link::has_old_picture`).
 - What the page changes by itself (a list, an error line) goes through `press.whenReleased`: a button that is made again or
   moved while it is pressed gets no click.
 - The menu item's address can be opened by any web page: it only fills in the send screen, one at a time (the page ends

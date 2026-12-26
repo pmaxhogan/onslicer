@@ -232,6 +232,8 @@ export interface ProjectView {
   error: string | null;
   // Made or opened on this computer; the others wait for that (library.rs).
   known: boolean;
+  // It was updated after the slicer made its picture.
+  pictureOld: boolean;
 }
 
 // invoke("list_projects")

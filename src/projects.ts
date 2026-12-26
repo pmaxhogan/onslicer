@@ -123,10 +123,13 @@ export function projectHtml(p: ProjectView, revealLabel: string, busy = false): 
     ? `<div class="error">${esc(p.error)}</div>`
     : `<ul class="links">${p.links.map(linkHtml).join("")}</ul>${unreadable}`;
   const folder = p.folder && p.folder !== p.name ? ` &middot; ${esc(p.folder)}` : "";
+  const old = p.pictureOld
+    ? '<div class="hint">The picture is from before the last update.</div>'
+    : "";
   return `<div class="noimg">...</div>
     <div class="project-main">
       <div class="project-head"><span class="name">${esc(p.name)}</span>${projectChips(p)}</div>
-      <div class="date">${esc(fmtWhen(new Date(p.modifiedMs).toISOString()))}${folder}</div>
+      <div class="date">${esc(fmtWhen(new Date(p.modifiedMs).toISOString()))}${folder}</div>${old}
       ${body}
     </div>
     <div class="project-actions">

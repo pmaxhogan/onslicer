@@ -31,6 +31,9 @@ pub struct LinkedProject {
     pub links: Vec<Link>,
     /// Links that could not be read.
     pub unreadable: usize,
+    /// See [`has_old_picture`].
+    #[serde(default)]
+    pub picture_old: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -224,6 +227,7 @@ pub fn parse(data: &Value) -> Result<LinkedProject, String> {
         project_id: text(&data["project_id"]).unwrap_or_default(),
         unreadable: raw.len() - links.len(),
         links,
+        picture_old: false,
     })
 }
 
@@ -249,6 +253,26 @@ fn read_entry(file: &Path, name: &str, max: u64) -> Result<Option<Vec<u8>>, Stri
     Ok(Some(bytes))
 }
 
+const PICTURE: &str = "Metadata/plate_1.png";
+
+/// Whether the parts were changed after the slicer made the picture of them:
+/// `onslicer-cli` cannot draw a new one. The slicer writes "_rels/.rels" as the
+/// last entry of all, however long a save takes, and the tool leaves it alone.
+/// So a newer model is from the tool. None when the file does not say.
+fn has_old_picture(file: &Path) -> Option<bool> {
+    let mut zip = zip::ZipArchive::new(BufReader::new(File::open(file).ok()?)).ok()?;
+    zip.index_for_name(PICTURE)?;
+    let saved = zip.by_name("_rels/.rels").ok()?.last_modified()?;
+    let mut newest = None;
+    for i in 0..zip.len() {
+        let entry = zip.by_index_raw(i).ok()?;
+        if entry.name().ok()?.ends_with(".model") {
+            newest = newest.max(entry.last_modified());
+        }
+    }
+    Some(newest? > saved)
+}
+
 /// The raw link data of a project file; None for a project without any.
 pub fn read_data(file: &Path) -> Result<Option<Value>, String> {
     let Some(bytes) = read_entry(file, LINK_ENTRY, MAX_LINK_DATA)? else {
@@ -265,6 +289,7 @@ pub fn read(file: &Path) -> Result<Option<LinkedProject>, String> {
         return Ok(None);
     };
     let mut project = parse(&data)?;
+    project.picture_old = has_old_picture(file).unwrap_or_default();
     if project.links.iter().any(|l| !l.left.is_empty()) {
         // Without that list a part too many is the safe answer.
         let parts = read_entry(file, PARTS_ENTRY, MAX_PARTS).ok().flatten();
@@ -331,7 +356,7 @@ pub fn read_kept_mesh(
 
 /// The picture of the first plate, which the slicer writes when it saves.
 pub fn read_thumb(file: &Path) -> Result<Option<Vec<u8>>, String> {
-    read_entry(file, "Metadata/plate_1.png", MAX_THUMB)
+    read_entry(file, PICTURE, MAX_THUMB)
 }
 
 #[cfg(test)]
@@ -486,6 +511,34 @@ pub mod tests {
         assert!(newer.unwrap_err().contains("newer"));
         assert!(parse(&json!({})).is_err());
         assert!(parse(&json!({ "schema": SCHEMA })).is_err());
+    }
+
+    #[test]
+    fn a_picture_from_before_an_update() {
+        let dir = TempDir::new();
+        let file = dir.0.join("a.3mf");
+        let picture = "Metadata/plate_1.png";
+        let (model, last) = ("3D/Objects/object_1.model", "_rels/.rels");
+        let links = json!({ "schema": SCHEMA, "links": [] }).to_string();
+        let is_old = |entries: &[(&str, u8)]| {
+            let mut zip = zip::ZipWriter::new(File::create(&file).unwrap());
+            for (name, minute) in entries.iter().chain(&[(LINK_ENTRY, 59)]) {
+                let at = zip::DateTime::from_date_and_time(2026, 12, 1, 9, *minute, 0).unwrap();
+                let options = zip::write::SimpleFileOptions::default().last_modified_time(at);
+                zip.start_file(*name, options).unwrap();
+                zip.write_all(links.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+            read(&file).unwrap().unwrap().picture_old
+        };
+        assert!(is_old(&[(picture, 1), (model, 5), (last, 1)]));
+        // A save that took minutes: the slicer writes that entry last.
+        assert!(!is_old(&[(picture, 1), (model, 5), (last, 6)]));
+        assert!(!is_old(&[(picture, 1), (model, 1), (last, 1)]));
+        // Only the link data is newer: the parts are as they were.
+        assert!(!is_old(&[(picture, 1), (last, 1)]));
+        assert!(!is_old(&[(model, 5), (last, 1)]));
+        assert!(!is_old(&[(picture, 1), (model, 5)]));
     }
 
     #[test]

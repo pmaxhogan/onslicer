@@ -328,6 +328,7 @@ pub struct ProjectView {
     error: Option<String>,
     /// Made or opened on this computer, see [`know`].
     known: bool,
+    picture_old: bool,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -420,9 +421,9 @@ async fn view(
     let mut projects = vec![];
     for (path, row) in index {
         // Without links and readable: some other project in the folder.
-        let (links, unreadable) = match row.project {
-            Some(p) => (p.links, p.unreadable),
-            None if row.error.is_some() => (vec![], 0),
+        let (links, unreadable, picture_old) = match row.project {
+            Some(p) => (p.links, p.unreadable, p.picture_old),
+            None if row.error.is_some() => (vec![], 0, false),
             None => continue,
         };
         let loose = loose.as_ref().filter(|(open, _)| *open == path);
@@ -463,6 +464,7 @@ async fn view(
             unreadable,
             error: row.error,
             known: ours.contains(&path),
+            picture_old,
             path,
         });
     }
