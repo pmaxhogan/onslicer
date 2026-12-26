@@ -705,15 +705,24 @@ impl Sum {
     fn add(&mut self, done: Updated) -> Option<Outcome> {
         self.updated += done.updated;
         self.skipped += done.skipped;
-        self.left.extend(done.left);
         self.cuts.extend(done.cuts);
+        // `end` puts the refusals to the others again, once.
+        let other = |said: &String| !done.refused.contains(said);
+        self.left.extend(done.left.into_iter().filter(other));
         match done.outcome {
-            Outcome::Done { warnings } => self.said.extend(warnings),
+            Outcome::Done { warnings } => {
+                self.said.extend(warnings.into_iter().filter(other));
+                self.refused.extend(done.refused);
+            }
+            Outcome::Refused { reasons } => {
+                self.said.extend(done.warnings);
+                self.refused.extend(reasons);
+            }
             outcome => {
                 // What was written before the question.
                 self.said.extend(done.warnings);
+                self.refused.extend(done.refused);
                 match outcome {
-                    Outcome::Refused { reasons } => self.refused.extend(reasons),
                     Outcome::Moved { parts } => self.moved.extend(parts),
                     Outcome::Unsure { parts } => self.unsure.extend(parts),
                     outcome => return Some(outcome),
@@ -2291,6 +2300,51 @@ pub mod tests {
         let p = linked(&project);
         let sigs: Vec<_> = p.links.iter().map(|l| l.sig.as_deref()).collect();
         assert_eq!(sigs, [Some("e:t1"), Some("e:t2")]);
+    }
+
+    /// Parts that move and parts that stay take a call each. What was refused in one of
+    /// them is a refusal of the whole update, too, said once.
+    #[tokio::test]
+    async fn a_refusal_stays_one_beside_another_answer_about_moved_parts() {
+        let no = json!({ "findings": [{ "level": "refuse", "text": "no" }] });
+        let warned = json!({ "findings": [{ "level": "warn", "text": "paint is lost" }] });
+        for asks in [false, true] {
+            let dir = TempDir::new();
+            let tool = FakeTool::default();
+            let (project, first) = with_update(&dir.0, &tool).await;
+            let second = linked(&project).links[1].id.clone();
+            let changes = [
+                change("l_gone", &first.part),
+                change(&second, &first.part),
+                first,
+            ];
+            let answers = Answers {
+                moves: [("l_gone", "follow"), (&second, "stay")]
+                    .map(|(id, answer)| (id.to_string(), answer.to_string()))
+                    .into(),
+                project_state: project_state(&project, &changes).await,
+                ..Answers::default()
+            };
+            let last = match asks {
+                true => (
+                    4,
+                    json!({ "decision": { "unsure": [{ "link": "l", "mesh_file": "x" }] } }),
+                ),
+                false => (6, warned.clone()),
+            };
+            // The two that stay: at once, then one by one.
+            *tool.answers.lock().unwrap() = vec![(3, no.clone()), (3, no.clone()), last];
+            let done = update(&tool, &project, &changes, &answers).await.unwrap();
+            assert_eq!(done.updated, usize::from(!asks), "{done:?}");
+            let gone = "JHD: the project has no part of it any more";
+            assert_eq!(done.refused, [gone, "no"], "{done:?}");
+            // As with one call: a question leaves them out.
+            let expected: &[&str] = match asks {
+                true => &[],
+                false => &["paint is lost", gone, "no"],
+            };
+            assert_eq!(done.warnings, expected);
+        }
     }
 
     #[tokio::test]
