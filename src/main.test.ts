@@ -50,20 +50,21 @@ const stats: CallStats = {
 };
 const list = (items: unknown[]) => ({ fetchedAt: "2026-12-01T00:00:00Z", items, fromCache: true });
 
-// A tetrahedron as a binary STL file.
-function mesh(size: number): ArrayBuffer {
+// A tetrahedron as a binary STL file, `times` over each other.
+function mesh(size: number, times = 1): ArrayBuffer {
   const [o, x, y, z] = [
     [0, 0, 0],
     [size, 0, 0],
     [0, size, 0],
     [0, 0, size],
   ];
-  const faces = [
+  const sides = [
     [o, y, x],
     [o, x, z],
     [o, z, y],
     [x, y, z],
   ];
+  const faces = Array.from({ length: times }, () => sides).flat();
   const file = new ArrayBuffer(84 + 50 * faces.length);
   const data = new DataView(file);
   data.setUint32(80, faces.length, true);
@@ -166,6 +167,7 @@ beforeEach(() => {
       this.dispatchEvent(new Event("close"));
     },
   });
+  vi.restoreAllMocks();
   HTMLCanvasElement.prototype.getContext = (() => pen()) as never;
   vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:picture");
 });
@@ -446,6 +448,79 @@ describe("projects", () => {
     expect(first).toBe(false);
     expect(asked("get_new_mesh").map((c) => c.args.link)).toEqual(["l1", "l2"]);
     expect(all(".change")[1].textContent).toContain("Blue is new");
+  });
+
+  // Enough work that the clock is looked at.
+  const large = { get_kept_mesh: () => mesh(10, 400), get_new_mesh: () => mesh(20, 400) };
+  // A clock that jumps as often as told: each time a drawing takes too long.
+  const slowFor = (times: number) => {
+    let [ms, left, looks] = [0, 2 * times, 0];
+    vi.spyOn(performance, "now").mockImplementation(() => {
+      looks++;
+      if (left-- > 0) ms += 4000;
+      return ms;
+    });
+    return () => looks;
+  };
+  const openAgain = async () => {
+    one("#view-docs").click();
+    await settle();
+    one("#view-projects").click();
+    await settle();
+  };
+
+  it("try once more to draw a change that took too long", async () => {
+    await start({ ...own, ...large });
+    slowFor(1);
+    one("#view-projects").click();
+    await settle();
+    // Of the two, only the first one was slow.
+    expect(all(".change canvas")).toHaveLength(1);
+    await openAgain();
+    expect(all(".change canvas")).toHaveLength(2);
+  });
+
+  it("do not try for ever, as the page stands still meanwhile", async () => {
+    await start({ ...own, ...large });
+    const looks = slowFor(1000);
+    for (let i = 0; i < 2; i++) await openAgain();
+    const before = looks();
+    expect(before).toBeGreaterThan(0);
+    await openAgain();
+    expect(all(".change canvas")).toHaveLength(0);
+    expect(looks()).toBe(before);
+  });
+
+  it("try once more to draw the picture of a project that took too long", async () => {
+    const plain = { ...library, projects: [{ ...library.projects[0], links: [link(1)] }] };
+    plain.projects[0].links[0] = { ...link(1), state: "current" as never };
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) =>
+      done({ arrayBuffer: async () => PNG } as Blob),
+    );
+    await start({
+      ...own,
+      ...large,
+      list_projects: () => plain,
+      get_project_thumb: () => NONE,
+    });
+    slowFor(1);
+    one("#view-projects").click();
+    await settle();
+    expect(all(".project img")).toHaveLength(0);
+    await openAgain();
+    expect(all(".project img")).toHaveLength(1);
+  });
+
+  it("show the next part of a project when drawing the first one takes too long", async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) =>
+      done({ arrayBuffer: async () => PNG } as Blob),
+    );
+    outOfView = ".change";
+    await start({ ...own, ...large, get_project_thumb: () => NONE });
+    slowFor(1);
+    one("#view-projects").click();
+    await settle();
+    expect(all(".project img")).toHaveLength(1);
   });
 
   it("keep the room for pictures in a question when there is no mesh", async () => {

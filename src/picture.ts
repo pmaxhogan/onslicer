@@ -110,6 +110,8 @@ export interface Drawn {
 const ENOUGH = 500_000_000;
 
 class TooMuch extends Error {}
+// Other than too much work, this can be the moment.
+export class TooSlow extends Error {}
 
 // The page stands still meanwhile, and one browser needs many times as long as another for the
 // same work, or a busy computer. In ms.
@@ -134,11 +136,11 @@ export class Work {
     if (this.left < 0) throw new TooMuch();
     if (this.left > this.nextLook) return;
     this.nextLook = this.left - LOOK;
-    if (this.now() > this.end) throw new TooMuch();
+    if (this.now() > this.end) throw new TooSlow("the drawing took too long");
   }
 }
 
-// What `draw` makes, or null when that is too much work.
+// What `draw` makes, or null when that is too much work. Fails when it takes too long.
 export function within<T>(pixels: number, draw: (work: Work) => T, now?: () => number): T | null {
   try {
     return draw(new Work(pixels, now));

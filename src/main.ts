@@ -17,7 +17,7 @@ import {
   unsaid,
   writeNotes,
 } from "./notes";
-import { comparePicture, type Comparison, cutPictures } from "./picture";
+import { comparePicture, type Comparison, cutPictures, TooSlow } from "./picture";
 import { Press } from "./press";
 import { emptyText, filterProjects, projectHtml, updatable, usesDocument } from "./projects";
 import {
@@ -1186,14 +1186,35 @@ async function drawMesh(mesh: ArrayBuffer): Promise<ArrayBuffer> {
   return png ? png.arrayBuffer() : new ArrayBuffer(0);
 }
 
+const slowOnce = new Set<string>();
+
+// What took too long to draw fails, so that it is tried again: it can have been the moment.
+// But only once, as the page stands still meanwhile; then there is none.
+async function twice<T>(key: string, draw: () => T | Promise<T>): Promise<T | null> {
+  try {
+    return await draw();
+  } catch (e) {
+    if (!(e instanceof TooSlow)) throw e;
+    if (slowOnce.has(key)) return null;
+    slowOnce.add(key);
+    throw e;
+  }
+}
+
 // A project that the slicer has not saved yet has no picture of its own: its first
 // part then. Empty when there is none that can be drawn.
 async function drawFirst(p: ProjectView): Promise<ArrayBuffer> {
+  let slow: unknown = null;
   for (const link of p.links.slice(0, 3)) {
     const mesh = await api.getKeptMesh(p.path, link.id).catch(() => new ArrayBuffer(0));
-    const picture = await drawMesh(mesh);
-    if (picture.byteLength) return picture;
+    const key = ["first", p.path, p.modifiedMs, link.id].join("\n");
+    const picture = await twice(key, () => drawMesh(mesh)).catch((e: unknown) => {
+      slow = e;
+      return null;
+    });
+    if (picture?.byteLength) return picture;
   }
+  if (slow) throw slow;
   return new ArrayBuffer(0);
 }
 
@@ -1238,10 +1259,12 @@ function showChange(box: HTMLElement, p: ProjectView): void {
     const meshes = await Promise.all([kept(link.id), next(link.id)]).catch(() => null);
     // Read again when the list is made the next time.
     if (!meshes) return show(null);
-    const seen = comparePicture(...meshes, CHANGE.width, CHANGE.height);
-    changesDrawn.set(key, seen);
+    const seen = await twice(key, () =>
+      comparePicture(...meshes, CHANGE.width, CHANGE.height),
+    ).catch(() => undefined);
+    if (seen !== undefined) changesDrawn.set(key, seen);
     for (const old of changesDrawn.keys()) if (changesDrawn.size > 60) changesDrawn.delete(old);
-    show(seen);
+    show(seen ?? null);
     await new Promise((r) => setTimeout(r));
   };
   const list: Place = { front: 0, isOpen: () => box.isConnected };

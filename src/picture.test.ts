@@ -10,6 +10,7 @@ import {
   ORANGE,
   paint,
   readStl,
+  TooSlow,
   VIOLET,
   within,
   type Work,
@@ -339,7 +340,8 @@ describe("a picture of before and after", () => {
       return within(1_000_000_000, steps, () => ms);
     };
     expect(draw(50)).toBe("drawn");
-    expect(draw(100)).toBeNull();
+    // Not "there is none", which is kept.
+    expect(() => draw(100)).toThrow(TooSlow);
     // Soon, not at the end.
     expect(ms).toBeLessThan(4000);
   });
