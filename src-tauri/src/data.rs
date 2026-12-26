@@ -309,9 +309,9 @@ pub async fn newest_docs(
     }
     let mut problems = vec![];
     let mut found = 0;
-    let left_out = left_out(&docs, now);
-    found += now.len() - left_out.len();
-    for id in left_out {
+    let unlisted = left_out(&docs, now);
+    found += now.len() - unlisted.len();
+    for id in unlisted {
         let key = format!("document:{id}");
         let doc = match updates::held_back(&key, "").filter(|_| patient) {
             Some(why) => Err(why),
@@ -331,6 +331,12 @@ pub async fn newest_docs(
     problems.dedup();
     if found == 0 && !problems.is_empty() {
         return Err(problems.join("\n"));
+    }
+    // What was wrong with the others is not solved because nobody asks this time.
+    let later: BTreeSet<String> = followed.difference(now).cloned().collect();
+    for id in left_out(&docs, &later) {
+        let why = updates::last_failure(&format!("document:{id}"));
+        problems.extend(why.filter(|why| !problems.contains(why)));
     }
     Ok(Newest {
         docs,

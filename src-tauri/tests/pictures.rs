@@ -1,9 +1,9 @@
 //! The built engine on a made-up Onshape: how many pictures it asks for once that
-//! answers 402 or 429. The sign-in is made up and stays in the engine's memory.
+//! answers 402 or 429, and what its checks say. The sign-in is made up and stays in the engine's memory.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -93,7 +93,8 @@ fn serve(mut stream: TcpStream, port: u16, made: &Mutex<Made>) {
 }
 
 /// Documents "d1" to "d9", each with a part studio "plain", another one with
-/// configurations, "sizes", and an assembly "all" of a part of each.
+/// configurations, "sizes", and an assembly "all" of a part of each. "shared" is
+/// one more, which the list does not have.
 fn answer(path: &str, port: u16) -> Option<Vec<u8>> {
     if path.contains("/thumbnails/") {
         return Some(PNG.into());
@@ -118,7 +119,9 @@ fn answer(path: &str, port: u16) -> Option<Vec<u8>> {
     let body = if path == "/api/v6/documents" {
         json!({ "items": ids.iter().map(|id| document(id)).collect::<Vec<_>>() })
     } else {
-        let id = ids.iter().find(|id| path.split('/').any(|p| p == *id))?;
+        let shared = SHARED.to_string();
+        let mut all = ids.iter().chain([&shared]);
+        let id = all.find(|id| path.split('/').any(|p| p == *id))?;
         let last = path.rsplit('/').next()?;
         match last {
             "currentmicroversion" => json!({ "microversion": "m1" }),
@@ -160,6 +163,39 @@ fn answer(path: &str, port: u16) -> Option<Vec<u8>> {
     Some(body.to_string().into_bytes())
 }
 
+const SHARED: &str = "shared";
+
+/// A project in the library, made here, with a part of the shared document.
+fn project_of_shared(data: &Path) {
+    let source = json!({
+        "kind": "part", "document_id": SHARED, "document_name": "n", "wvm": "w", "wvm_id": "w1",
+        "element_id": "plain", "element_name": "plain", "element_type": "PARTSTUDIO",
+        "part_id": "P", "part_name": "lid", "body_type": "solid",
+    });
+    let link = json!({
+        "id": "l_1", "source": source, "request_key": "rk_1", "mesh_file": "lid.stl",
+        "applied": { "sig": "e:t1", "fp": { "cad": "c" } },
+        "bind": { "guids": ["g1"], "object_names": [], "pieces": [] },
+    });
+    let links = json!({ "schema": "onslicer.link/1", "project_id": "p_1", "links": [link] });
+    let folder = data.join("library").join("box");
+    std::fs::create_dir_all(&folder).unwrap();
+    let project = folder.join("box.3mf");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&project).unwrap());
+    let entries = [
+        ("3D/3dmodel.model", "<model/>".to_string()),
+        ("Auxiliaries/Onshape/link.json", links.to_string()),
+    ];
+    for (name, text) in entries {
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file(name, options).unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+    let known = json!([project]).to_string();
+    std::fs::write(data.join("known-projects.json"), known).unwrap();
+}
+
 struct Engine {
     child: Child,
     port: u16,
@@ -168,6 +204,11 @@ struct Engine {
 
 impl Engine {
     fn start(onshape: &Onshape, name: &str) -> Self {
+        Self::start_with(onshape, name, "60")
+    }
+
+    /// `check_secs`: how often it looks for changes by itself.
+    fn start_with(onshape: &Onshape, name: &str, check_secs: &str) -> Self {
         let data = std::env::temp_dir().join(format!("onslicer-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&data).unwrap();
         // Its projects go there too, not into the user's folder for documents.
@@ -181,6 +222,7 @@ impl Engine {
                 format!("http://127.0.0.1:{}", onshape.port),
             )
             .env("ONSLICER_SEND_PORT", "0")
+            .env("ONSLICER_CHECK_SECS", check_secs)
             .env_remove("ONSLICER_SELFTEST")
             .env_remove("ONSLICER_MADE_UP")
             .stdin(Stdio::piped())
@@ -236,6 +278,32 @@ impl Engine {
             "session": session,
         });
         self.json("save_auth_settings", json!({ "input": input }));
+    }
+
+    fn status(&self) -> Value {
+        self.json("get_check_status", json!({}))
+    }
+
+    /// The status once `is` holds for it.
+    fn wait_for(&self, is: impl Fn(&Value) -> bool) -> Value {
+        for _ in 0..600 {
+            let status = self.status();
+            if is(&status) {
+                return status;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("{}", self.status());
+    }
+
+    /// The status after two more checks by itself.
+    fn two_checks_later(&self) -> Value {
+        let mut status = self.status();
+        for _ in 0..2 {
+            let next = status["nextCheck"].clone();
+            status = self.wait_for(|s| s["nextCheck"].is_string() && s["nextCheck"] != next);
+        }
+        status
     }
 
     fn stats(&self) -> Value {
@@ -405,6 +473,32 @@ fn a_check_ends_a_pause_only_when_onshape_takes_requests_again() {
     onshape.take_all();
     check();
     assert!(!paused());
+}
+
+/// A check by itself looks for a document outside of the list only every quarter of an
+/// hour, unless its project is open. The checks in between ask nothing here.
+#[test]
+fn a_check_that_asks_nothing_says_nothing_new() {
+    let onshape = Onshape::start();
+    let engine = Engine::start_with(&onshape, "asks-nothing", "1");
+    project_of_shared(&engine.data);
+    engine.sign_in(false);
+    let seen = engine.wait_for(|s| s["lastCheck"].is_string());
+    let later = engine.two_checks_later();
+    assert_eq!(later["lastCheck"], seen["lastCheck"], "{later}");
+    assert_eq!(later["error"], Value::Null);
+
+    onshape.refuse("/documents/shared", 404);
+    let _ = engine.call("check_projects", json!({}));
+    let why = engine.status()["error"].take();
+    assert!(why.as_str().unwrap().contains("document 404"), "{why}");
+    let later = engine.two_checks_later();
+    assert_eq!(later["error"], why, "nobody asked for it again");
+
+    onshape.take_all();
+    engine.call("check_projects", json!({})).unwrap();
+    assert_eq!(engine.status()["error"], Value::Null);
+    assert_eq!(engine.two_checks_later()["error"], Value::Null);
 }
 
 #[test]

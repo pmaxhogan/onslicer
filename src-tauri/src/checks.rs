@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use futures_util::{stream, StreamExt};
@@ -25,13 +25,20 @@ use crate::data;
 use crate::embedded;
 use crate::library::{self, LibraryView, UpdatePolicy};
 use crate::link::{InOpen, Link, Unsaved};
-use crate::onshape::Onshape;
+use crate::onshape::{self, Onshape};
 use crate::pinned;
 use crate::settings::{iso, now_iso};
 use crate::tool::{Answers, Outcome as Updated};
 use crate::updates;
 
 const LIST: Duration = Duration::from_secs(60);
+/// `LIST`, or what a test of the whole program with a made-up Onshape wants.
+static EVERY: LazyLock<Duration> = LazyLock::new(|| {
+    let secs = std::env::var("ONSLICER_CHECK_SECS").ok();
+    let secs = secs.filter(|_| onshape::stand_in().is_some());
+    let secs = secs.and_then(|s| s.parse().ok());
+    secs.map_or(LIST, Duration::from_secs)
+});
 /// The same once the user has been in other programs for `AWAY`.
 const LIST_AWAY: Duration = Duration::from_secs(5 * 60);
 const AWAY: Duration = Duration::from_secs(10 * 60);
@@ -78,7 +85,7 @@ impl Schedule {
             return Some(now);
         };
         let wait = |every: Duration| (every * 2u32.pow(self.failures.min(10))).min(LONGEST);
-        let near = last + wait(LIST);
+        let near = last + wait(*EVERY);
         let far = last + wait(LIST_AWAY);
         Some(match self.away_since {
             // The first check that comes after `AWAY` is the first late one.
@@ -95,7 +102,7 @@ impl Schedule {
     /// followed up, which is worth a request even right after the last check.
     fn look(&mut self, changed: bool, now: Instant) {
         self.last_all = None;
-        if changed || self.last.is_none_or(|t| now >= t + LIST) {
+        if changed || self.last.is_none_or(|t| now >= t + *EVERY) {
             self.last = None;
         }
     }

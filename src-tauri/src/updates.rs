@@ -178,13 +178,20 @@ fn failures() -> MutexGuard<'static, SaveFailures> {
     FAILURES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Why `key` failed at the state `sig`, while it is too early to try again.
+/// Why the last try of a key failed.
 static REASONS: LazyLock<Mutex<BTreeMap<String, String>>> = LazyLock::new(Mutex::default);
 
+/// Why `key` failed at the state `sig`, while it is too early to try again.
 pub fn held_back(key: &str, sig: &str) -> Option<String> {
     let due = failures().due(key, Some(sig), Instant::now());
     let reasons = REASONS.lock().unwrap_or_else(|e| e.into_inner());
     (!due).then(|| reasons.get(key).cloned().unwrap_or_default())
+}
+
+/// Why the last try of `key` failed, if it did.
+pub fn last_failure(key: &str) -> Option<String> {
+    let reasons = REASONS.lock().unwrap_or_else(|e| e.into_inner());
+    reasons.get(key).cloned()
 }
 
 /// Remembers how a try went, and gives back the reason of a failure.

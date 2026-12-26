@@ -42,8 +42,8 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
 - `scripts/counting-engine.mjs serve --port 0` - the real engine on a made-up Onshape server that logs each request (see its
   head); takes the place of the engine like the stand-in, but needs a debug build
 - `ONSLICER_FAKE_ONSHAPE=http://127.0.0.1:<port>` - a debug build asks a made-up Onshape there instead, to count requests
-  (use `--data-dir` and a made-up session, never a real sign-in); `ONSLICER_MADE_UP=1` - never asks Onshape, reads only
-  the caches (what the stand-in sets)
+  (use `--data-dir` and a made-up session, never a real sign-in), with `ONSLICER_CHECK_SECS=1` one check a second;
+  `ONSLICER_MADE_UP=1` - never asks Onshape, reads only the caches (what the stand-in sets)
 - `ci/build-helper.sh`, `ci/test.sh` - for the CI of the program around the engine
 
 ## Layout
