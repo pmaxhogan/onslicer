@@ -409,6 +409,45 @@ describe("the page to send parts", () => {
       expect(one("#send-pictures").hidden).toBe(!keys);
       expect(all("#send-parts img")).toHaveLength(keys ? 0 : 1);
     });
+
+  it("goes on by itself only twice while Onshape wants one pause after another", async () => {
+    let pausedUntil = 0;
+    let takesAll = false;
+    outOfView = "#dlg";
+    const left = () => (pausedUntil - Date.now()) / 1000;
+    await start({
+      get_call_stats: () => ({ ...stats, pausedSecs: left() > 0 ? left() : null }),
+      get_item_thumb: ({ mayAsk }) => {
+        if (!mayAsk) return NONE;
+        if (takesAll) return PNG;
+        pausedUntil = Date.now() + 100;
+        throw "too many (429)";
+      },
+    });
+    const pictures = () => asked("get_item_thumb").filter((c) => c.args.mayAsk).length;
+    const [button, note] = [one("#send-pictures"), one("#send-pictures-note")];
+    await open(0);
+    expect(note.textContent).toContain("(429)");
+    await vi.waitFor(() => expect(button.hidden).toBe(false));
+    expect(pictures()).toBe(3);
+    expect(note.hidden).toBe(true);
+    expect(button.textContent).toBe("Show pictures (Onshape had too many requests)");
+    await new Promise((done) => setTimeout(done, 400));
+    expect(pictures()).toBe(3);
+
+    // A click is one more try.
+    button.click();
+    await settle();
+    expect([button.hidden, note.hidden]).toEqual([true, false]);
+    await vi.waitFor(() => expect(button.hidden).toBe(false));
+    await new Promise((done) => setTimeout(done, 400));
+    expect(pictures()).toBe(4);
+    takesAll = true;
+    button.click();
+    await settle();
+    expect([button.hidden, note.hidden]).toEqual([true, true]);
+    expect(all("#send-parts img")).toHaveLength(1);
+  });
 });
 
 describe("projects", () => {

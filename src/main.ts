@@ -1065,10 +1065,14 @@ async function askQuestion(name: string, asked: Question, meshes?: Meshes): Prom
 }
 
 let openings = 0;
+// How often the page goes on by itself after a pause that Onshape wanted: with a sign-in it
+// would ask again after each one for as long as it is open.
+const GOES_ON = 2;
 
 // The pictures of the parts that can be sent, for the rows in view: what is on this
-// computer, else from Onshape. Where its calls are limited, only after a click.
-function showSendPictures(opened: Sending): void {
+// computer, else from Onshape. Where its calls are limited, only after a click. `wentOn`:
+// how often it was called again for the same opening.
+function showSendPictures(opened: Sending, wentOn = 0): void {
   const { doc, el, configuration, rows } = opened;
   const list = $("#send-parts");
   const button = $<HTMLButtonElement>("#send-pictures");
@@ -1109,11 +1113,19 @@ function showSendPictures(opened: Sending): void {
   const opening = ++openings;
   const change = `send pictures ${opening}`;
   let pause: ReturnType<typeof setTimeout> | undefined;
+  // The pause is over, and the user has to say that it goes on.
+  let waits = false;
   // As if the page was opened again; rows with a picture keep it.
   const again = () => {
     if (sending !== opened || opening !== openings) return;
     sendView?.disconnect();
-    showSendPictures(opened);
+    showSendPictures(opened, wentOn + 1);
+  };
+  const pauseOver = () => {
+    // With keys nothing is asked for without a click anyway.
+    if (!atOnce || wentOn < GOES_ON) return again();
+    waits = true;
+    showOffer();
   };
   // Label and click are changed together: a click costs what the button says.
   const showOffer = () =>
@@ -1121,11 +1133,15 @@ function showSendPictures(opened: Sending): void {
       // A slow look for a picture can end after the page was opened for something else.
       if (sending !== opened || opening !== openings) return;
       const now = offer.now();
-      button.hidden = !now;
-      note.hidden = !offer.refusal;
+      button.hidden = !now && !waits;
+      note.hidden = !offer.refusal || waits;
       setText(note, offer.refusal?.short ?? "");
       note.title = offer.refusal?.text ?? "";
-      if (offer.refusal?.overIn) pause ??= setTimeout(again, offer.refusal.overIn);
+      if (offer.refusal?.overIn) pause ??= setTimeout(pauseOver, offer.refusal.overIn);
+      if (waits) {
+        setText(button, "Show pictures (Onshape had too many requests)");
+        button.onclick = again;
+      }
       if (!now) return;
       setText(button, now.label);
       button.onclick = () => {
