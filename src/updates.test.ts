@@ -5,9 +5,11 @@ import {
   appliedText,
   closedText,
   linkWarnings,
+  compareLegend,
   NO_PREVIEW,
   nextAnswers,
   notKept,
+  partHtml,
   question,
   skippedYes,
   toSend,
@@ -122,16 +124,18 @@ describe("an old cut that can be read in several ways", () => {
       { planes: [plane(3)], sides: true },
       none,
     ]);
-    expect(both?.legend).toMatch(/^Green and blue are the two sides of the cut\.$/);
+    expect(both?.legend).toMatch(/^Yellow and violet are the two sides of the cut\.$/);
     expect(NO_PREVIEW).toContain("not what the update will make");
 
     const apart = about(at(1, ["bar_A"]), at(3, ["bar_B"]));
     expect(cuts(apart)?.map((c) => c?.sides)).toEqual([false, false, false]);
-    expect(apart?.legend).toMatch(/^Green is the piece that the choice names, grey is the rest\.$/);
+    expect(apart?.legend).toMatch(
+      /^Yellow is the piece that the choice names, grey is the rest\.$/,
+    );
     // Its name is not in the choices then.
-    expect(about(at(1, ["bar_B"]), at(3, ["bar_B"]))?.legend).toMatch(/^Green is bar_B, grey is/);
+    expect(about(at(1, ["bar_B"]), at(3, ["bar_B"]))?.legend).toMatch(/^Yellow is bar_B, grey is/);
     const mixed = about(at(1, ["bar_A", "bar_B"]), at(3, ["bar_B"]));
-    expect(mixed?.legend).toMatch(/sides of the cut\. If a choice names one piece, green is that/);
+    expect(mixed?.legend).toMatch(/sides of the cut\. If a choice names one piece, yellow is that/);
     // Between two cuts there is one piece, however many have that place.
     const middle = about(at(1, ["bar_A", "bar_B"], [plane(1), plane(3)]));
     expect(cuts(middle)?.[0]?.sides).toBe(false);
@@ -746,5 +750,50 @@ describe("warnings about an open project", () => {
     ];
     const said = linkWarnings(results, new Map([["l_1", "lid"]]));
     expect(said).toEqual(["lid: a", "lid: b", "A part: c"]);
+  });
+});
+
+describe("a part of a question on the page", () => {
+  const cut = { planes: [], sides: false };
+  const part = {
+    name: "<lid>",
+    lines: ["Before: 1 mm"],
+    legend: "Yellow is the piece.",
+    options: [
+      { label: "cut at 1 mm", answers: {}, first: true, cut },
+      { label: "Leave it", answers: {}, first: false },
+    ],
+  };
+
+  it("has the picture of a choice in its label, so a click on it is that choice", () => {
+    const html = partHtml(part, 3, "<canvas></canvas>");
+    const labels = html.match(/<label>.*?<\/label>/g) ?? [];
+    expect(labels).toHaveLength(2);
+    expect(labels[0]).toMatch(
+      /^<label><input [^>]*value="0" checked \/>.*<canvas><\/canvas><\/label>$/,
+    );
+    expect(labels[0]).toContain('name="question-part-3"');
+    expect(labels[1]).not.toContain("canvas");
+    expect(labels[1]).not.toContain("checked");
+    expect(html).toContain("&lt;lid&gt;");
+    expect(html).toContain("Yellow is the piece.");
+  });
+
+  it("says and offers the same without pictures", () => {
+    const words = (html: string) => html.replace(/<[^>]*>/g, "|");
+    const html = partHtml(part, 0, "");
+    expect(html).not.toMatch(/canvas|legend|pictured/);
+    for (const said of ["Before: 1 mm", "cut at 1 mm", "Leave it"])
+      expect(words(html)).toContain(said);
+    expect(html.match(/<input /g)).toHaveLength(2);
+    expect(partHtml({ name: "a", lines: [], compare: true }, 0, "<canvas></canvas>")).toMatch(
+      /canvas/,
+    );
+  });
+
+  it("says that a change is shown from two sides", () => {
+    expect(compareLegend(true, 1)).not.toContain("Two sides");
+    expect(compareLegend(true, 2)).toContain("Two sides of the part.");
+    expect(compareLegend(false, 1)).toBe("No difference can be seen from outside.");
   });
 });

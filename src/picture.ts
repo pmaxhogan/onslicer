@@ -177,10 +177,15 @@ export function drawPart(
 
 type Colour = readonly [number, number, number];
 
-export const GREEN: Colour = [70, 200, 110];
-export const BLUE: Colour = [90, 150, 240];
+// Told from each other, and from grey in any light, also by people who cannot tell
+// green from red; and none is the colour of buttons.
+export const YELLOW: Colour = [245, 220, 80];
+export const VIOLET: Colour = [185, 120, 235];
 export const GREY: Colour = [165, 172, 180];
+// Only for before and after.
+export const BLUE: Colour = [90, 150, 240];
 export const ORANGE: Colour = [255, 140, 30];
+export const LINE: Colour = [22, 24, 29];
 
 // Where a cut is. `sides`: both of its sides are asked about, so both get a colour.
 // Without a plane the part is whole.
@@ -208,7 +213,7 @@ function brightness(drawn: Drawn, at: number): number {
   return edge ? light[at] * 0.55 : light[at];
 }
 
-// The pixels of the part, four numbers each. Green is the piece, and where it ends the
+// The pixels of the part, four numbers each. Yellow is the piece, and where it ends the
 // cut is marked.
 export function paint(drawn: Drawn, { planes, sides }: Cut): Uint8ClampedArray<ArrayBuffer> {
   const { width, height, triangle, place } = drawn;
@@ -221,10 +226,10 @@ export function paint(drawn: Drawn, { planes, sides }: Cut): Uint8ClampedArray<A
   for (let at = 0; at < triangle.length; at++) isIn[at] = triangle[at] >= 0 && inside(at) ? 1 : 0;
   for (let at = 0; at < triangle.length; at++) {
     if (triangle[at] < 0) continue;
-    let colour = !planes.length ? GREY : isIn[at] ? GREEN : sides ? BLUE : GREY;
+    let colour = !planes.length ? GREY : isIn[at] ? YELLOW : sides ? VIOLET : GREY;
     let bright = brightness(drawn, at);
     const cut = (n: number) => isIn[n] !== isIn[at] && !isApart(drawn, at, n);
-    if (neighbours(drawn, at).some(cut)) [colour, bright] = [ORANGE, 1];
+    if (neighbours(drawn, at).some(cut)) [colour, bright] = [LINE, 1];
     for (let k = 0; k < 3; k++) out[4 * at + k] = colour[k] * bright;
     out[4 * at + 3] = 255;
   }
@@ -289,34 +294,122 @@ function change({ before, after }: Pair, at: number): number {
   return Math.abs(apart) < SAME ? 0 : Math.sign(nearer);
 }
 
-function changedPixels(pair: Pair): number {
-  let count = 0;
-  for (let at = 0; at < pair.after.triangle.length; at++) if (change(pair, at)) count += 1;
-  return count;
+// A place that changed, as a number: which cell of a grid it is in, and whether it is
+// new or gone there.
+const CELLS = 24;
+const CELL_SIDE = CELLS + 4;
+
+function cellOf(place: Float32Array, at: number, size: number, from: Vec, isNew: boolean): number {
+  const [x, y, z] = [0, 1, 2].map((k) => 1 + Math.floor((place[3 * at + k] - from[k]) / size));
+  return 2 * (x + CELL_SIDE * (y + CELL_SIDE * z)) + Number(isNew);
 }
 
-// The side from which most of the change is seen, also from below. Large parts are
-// looked at from fewer sides, so that the page does not stand still.
-function changeView(before: Float32Array, after: Float32Array): View {
-  const usual = viewFrom(-60, 30);
-  const views = [30, 50, -30].flatMap((height) =>
-    [-60, 30, 120, 210].map((turn) => viewFrom(turn, height)),
+// How many pixels are seen of each cell that changed.
+type Seen = Map<number, number>;
+
+interface Side {
+  view: View;
+  seen: Seen;
+  count: number;
+}
+
+// The least corner and the size of what holds both parts.
+function room(...meshes: Float32Array[]): [Vec, number] {
+  const least: [number, number, number] = [Infinity, Infinity, Infinity];
+  const most = [-Infinity, -Infinity, -Infinity];
+  for (const mesh of meshes)
+    for (let i = 0; i < mesh.length; i++) {
+      least[i % 3] = Math.min(least[i % 3], mesh[i]);
+      most[i % 3] = Math.max(most[i % 3], mesh[i]);
+    }
+  return [least, Math.max(...most.map((x, k) => x - least[k]))];
+}
+
+// Cells that touch are one place, by the number of its first cell.
+function changedPlaces(sides: Side[]): Map<number, number> {
+  const cells = new Set(sides.flatMap((s) => [...s.seen.keys()]));
+  const steps = [-1, 0, 1].flatMap((x) =>
+    [-1, 0, 1].flatMap((y) => [-1, 0, 1].map((z) => 2 * (x + CELL_SIDE * (y + CELL_SIDE * z)))),
   );
-  const triangles = (before.length + after.length) / 9;
-  const some = views.slice(0, Math.max(1, Math.floor(1_000_000 / triangles)));
-  let best = usual;
-  let most = 0;
-  for (const view of some) {
-    // The usual side, unless another one shows clearly more.
-    const seen =
-      changedPixels(drawPair(before, after, view, 80, 48)) / (view === some[0] ? 1 : 1.2);
-    if (seen > most) [best, most] = [view, seen];
+  const places = new Map<number, number>();
+  for (const first of cells) {
+    if (places.has(first)) continue;
+    places.set(first, first);
+    const open = [first];
+    for (let cell; (cell = open.pop()) !== undefined;)
+      for (const step of steps) {
+        const next = cell + step;
+        if (!cells.has(next) || places.has(next)) continue;
+        places.set(next, first);
+        open.push(next);
+      }
   }
-  return best;
+  return places;
+}
+
+// The side from which most of the change is seen, also from below, and another one
+// when a place that changed is hidden there: nobody would know that something is gone.
+// Large parts are looked at from only two sides, one opposite the other, so that the
+// page does not stand still.
+function changeViews(before: Float32Array, after: Float32Array): View[] {
+  const views = [
+    [-60, 30],
+    [120, -30],
+    [120, 30],
+    [-60, -30],
+    [30, 30],
+    [210, -30],
+    [210, 30],
+    [30, -30],
+    [-60, 50],
+    [30, 50],
+    [120, 50],
+    [210, 50],
+  ].map(([turn, height]) => viewFrom(turn, height));
+  const triangles = (before.length + after.length) / 9;
+  const [from, size] = room(before, after);
+  const sides = views.slice(0, Math.max(2, Math.floor(1_000_000 / triangles))).map((view) => {
+    const pair = drawPair(before, after, view, 80, 48);
+    const side: Side = { view, seen: new Map(), count: 0 };
+    for (let at = 0; at < pair.after.triangle.length; at++) {
+      const what = change(pair, at);
+      if (!what) continue;
+      const { place } = what > 0 ? pair.after : pair.before;
+      const cell = cellOf(place, at, size / CELLS, from, what > 0);
+      side.seen.set(cell, (side.seen.get(cell) ?? 0) + 1);
+      side.count += 1;
+    }
+    return side;
+  });
+  // The usual side, unless another one shows clearly more.
+  const [usual, ...others] = sides;
+  let best = usual;
+  for (const side of others) {
+    const least = best === usual ? 1.2 * usual.count : best.count;
+    if (side.count > least) best = side;
+  }
+  const places = changedPlaces(sides);
+  const byPlace = sides.map((side) => {
+    const sum: Seen = new Map();
+    for (const [cell, count] of side.seen) {
+      const place = places.get(cell) ?? cell;
+      sum.set(place, (sum.get(place) ?? 0) + count);
+    }
+    return sum;
+  });
+  const shown = byPlace[sides.indexOf(best)];
+  const hidden = [...new Set(places.values())].filter((place) => {
+    const most = Math.max(...byPlace.map((s) => s.get(place) ?? 0));
+    return most >= 6 && (shown.get(place) ?? 0) < most / 4;
+  });
+  const missing = byPlace.map((s) => hidden.reduce((sum, p) => sum + (s.get(p) ?? 0), 0));
+  const most = Math.max(...missing);
+  return most ? [best.view, sides[missing.indexOf(most)].view] : [best.view];
 }
 
 export interface Comparison {
-  pixels: Uint8ClampedArray<ArrayBuffer>;
+  // One, or two from different sides when one does not show all that changed.
+  pictures: Uint8ClampedArray<ArrayBuffer>[];
   // Whether any of the change can be seen.
   changed: boolean;
 }
@@ -331,17 +424,20 @@ export function comparePicture(
 ): Comparison | null {
   const [before, after] = [readStl(beforeFile), readStl(afterFile)];
   if (!before || !after) return null;
-  const pair = drawPair(before, after, changeView(before, after), width, height);
-  const pixels = new Uint8ClampedArray(4 * width * height);
   let changed = false;
-  for (let at = 0; at < width * height; at++) {
-    if (pair.before.triangle[at] < 0 && pair.after.triangle[at] < 0) continue;
-    const what = change(pair, at);
-    changed ||= what !== 0;
-    const colour = what > 0 ? BLUE : what < 0 ? ORANGE : GREY;
-    const bright = brightness(what < 0 ? pair.before : pair.after, at);
-    for (let k = 0; k < 3; k++) pixels[4 * at + k] = colour[k] * bright;
-    pixels[4 * at + 3] = 255;
-  }
-  return { pixels, changed };
+  const pictures = changeViews(before, after).map((view) => {
+    const pair = drawPair(before, after, view, width, height);
+    const pixels = new Uint8ClampedArray(4 * width * height);
+    for (let at = 0; at < width * height; at++) {
+      if (pair.before.triangle[at] < 0 && pair.after.triangle[at] < 0) continue;
+      const what = change(pair, at);
+      changed ||= what !== 0;
+      const colour = what > 0 ? BLUE : what < 0 ? ORANGE : GREY;
+      const bright = brightness(what < 0 ? pair.before : pair.after, at);
+      for (let k = 0; k < 3; k++) pixels[4 * at + k] = colour[k] * bright;
+      pixels[4 * at + 3] = 255;
+    }
+    return pixels;
+  });
+  return { pictures, changed };
 }

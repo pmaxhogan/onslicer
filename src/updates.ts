@@ -12,7 +12,7 @@ import type {
   UnsurePart,
 } from "./types";
 import { problem } from "./send";
-import { plural } from "./ui";
+import { esc, plural } from "./ui";
 
 // One state of one part in one project.
 function updateKey(p: ProjectView, l: LinkView): string {
@@ -84,10 +84,29 @@ export const NO_PREVIEW =
 const NOT_PROJECT =
   "The pictures show the part in Onshape before and after, not your project with its cuts.";
 // `changed`: see `Comparison`.
-export const compareLegend = (changed: boolean): string =>
-  changed
-    ? "Blue is new, orange is gone, grey is as before."
-    : "No difference can be seen from outside.";
+export function compareLegend(changed: boolean, pictures: number): string {
+  if (!changed) return "No difference can be seen from outside.";
+  const sides = pictures > 1 ? " Two sides of the part." : "";
+  return `Blue is new, orange is gone, grey is as before.${sides}`;
+}
+
+// A part of a question. `canvas`: where pictures go, or empty without any. The one of a
+// choice is in its label, so a click on it is a click on the choice.
+export function partHtml(part: Question["parts"][number], i: number, canvas: string): string {
+  const options = (part.options ?? []).map((o, j) => {
+    const input = `<input type="radio" name="question-part-${i}" value="${j}"${o.first ? " checked" : ""} />`;
+    const picture = o.cut ? canvas : "";
+    return `<dd class="choice"><label>${input} <span>${esc(o.label)}</span>${picture}</label></dd>`;
+  });
+  return (
+    `<dl${canvas ? ' class="pictured"' : ""}><dt>${esc(part.name)}</dt>` +
+    part.lines.map((l) => `<dd class="line">${esc(l)}</dd>`).join("") +
+    (canvas ? `<dd class="legend">${esc(part.legend ?? "")}</dd>` : "") +
+    (canvas && part.compare ? `<dd class="choice">${canvas}</dd>` : "") +
+    options.join("") +
+    "</dl>"
+  );
+}
 
 function legend(part: UnsurePart): string | undefined {
   const cuts = readingCuts(part);
@@ -95,14 +114,14 @@ function legend(part: UnsurePart): string | undefined {
   const pieces = [...new Set(part.readings.flatMap((r) => r.pieces))];
   const sides = cuts.filter((c) => c.sides).length;
   return [
-    ...(sides ? ["Green and blue are the two sides of the cut."] : []),
+    ...(sides ? ["Yellow and violet are the two sides of the cut."] : []),
     ...(sides === cuts.length
       ? []
       : sides
-        ? ["If a choice names one piece, green is that piece and grey is the rest."]
+        ? ["If a choice names one piece, yellow is that piece and grey is the rest."]
         : pieces.length === 1
-          ? [`Green is ${pieces[0]}, grey is the rest.`]
-          : ["Green is the piece that the choice names, grey is the rest."]),
+          ? [`Yellow is ${pieces[0]}, grey is the rest.`]
+          : ["Yellow is the piece that the choice names, grey is the rest."]),
   ].join(" ");
 }
 

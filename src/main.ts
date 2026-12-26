@@ -26,6 +26,7 @@ import {
   compareLegend,
   nextAnswers,
   notKept,
+  partHtml,
   toSend,
   skippedYes,
   type Picked,
@@ -914,7 +915,7 @@ function showAbout(asked: Question): void {
   line.hidden = !asked.pictures || !document.querySelector("#question-parts canvas");
 }
 
-const PICTURE = { width: 400, height: 240 };
+const PICTURE = { width: 400, height: 208 };
 
 const canvasHtml = ({ width, height }: { width: number; height: number }) =>
   `<canvas width="${width}" height="${height}" aria-hidden="true"></canvas>`;
@@ -951,9 +952,15 @@ async function drawPart(
       const [kept, next] = await Promise.all([meshes.kept(link), meshes.next(link)]);
       const seen = comparePicture(kept, next, width, height);
       if (!seen) throw new Error("nothing to draw");
-      putPicture(canvases[0], seen.pixels);
+      const first = canvases[0].parentElement;
+      if (seen.pictures.length > 1 && first) {
+        const second = first.cloneNode(true) as HTMLElement;
+        first.after(second);
+        canvases.push(...second.querySelectorAll("canvas"));
+      }
+      seen.pictures.forEach((p, i) => putPicture(canvases[i], p));
       const legend = box.querySelector(".legend");
-      if (legend) legend.textContent = compareLegend(seen.changed);
+      if (legend) legend.textContent = compareLegend(seen.changed, seen.pictures.length);
       return;
     }
     const cuts = (part.options ?? []).flatMap((o) => (o.cut ? [o.cut] : []));
@@ -976,20 +983,7 @@ async function askQuestion(name: string, asked: Question, meshes?: Meshes): Prom
   // The label says the same as the picture.
   const canvas = canvasHtml(PICTURE);
   $("#question-parts").innerHTML = asked.parts
-    .map(
-      (part, i) =>
-        `<dl${drawn(part) ? ' class="pictured"' : ""}><dt>${esc(part.name)}</dt>` +
-        part.lines.map((l) => `<dd>${esc(l)}</dd>`).join("") +
-        (drawn(part) ? `<dd class="legend">${esc(part.legend ?? "")}</dd>` : "") +
-        (drawn(part) && part.compare ? `<dd class="choice">${canvas}</dd>` : "") +
-        (part.options ?? [])
-          .map(
-            (o, j) =>
-              `<dd class="choice"><label><input type="radio" name="question-part-${i}" value="${j}"${o.first ? " checked" : ""} /> <span>${esc(o.label)}</span>${drawn(part) && o.cut ? canvas : ""}</label></dd>`,
-          )
-          .join("") +
-        "</dl>",
-    )
+    .map((part, n) => partHtml(part, n, drawn(part) ? canvas : ""))
     .join("");
   showAbout(asked);
   let answer: Picked | null = null;
@@ -1055,9 +1049,9 @@ function showChange(box: HTMLElement, p: ProjectView): void {
   const key = [p.path, p.modifiedMs, link.id, link.newest].join("\n");
   const show = (seen: Comparison | null) => {
     if (!seen) return press.whenReleased(`change ${key}`, () => box.remove());
-    box.innerHTML = `${canvasHtml(CHANGE)}<span>${esc(compareLegend(seen.changed))}</span>`;
-    const canvas = box.querySelector("canvas");
-    if (canvas) putPicture(canvas, seen.pixels);
+    const legend = compareLegend(seen.changed, seen.pictures.length);
+    box.innerHTML = `${seen.pictures.map(() => canvasHtml(CHANGE)).join("")}<span>${esc(legend)}</span>`;
+    box.querySelectorAll("canvas").forEach((c, i) => putPicture(c, seen.pictures[i]));
   };
   const drawn = changesDrawn.get(key);
   if (drawn !== undefined) return show(drawn);

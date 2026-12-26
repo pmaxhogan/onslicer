@@ -5,11 +5,13 @@ import {
   cutPictures,
   drawPart,
   goodView,
-  GREEN,
   GREY,
+  LINE,
   ORANGE,
   paint,
   readStl,
+  VIOLET,
+  YELLOW,
   type Cut,
   type Drawn,
 } from "./picture";
@@ -47,7 +49,8 @@ function draw(planes: Plane[] = []): Drawn {
 // Which of the colours a pixel is made of, however bright it is.
 function colourAt(pixels: Uint8ClampedArray, at: number): string {
   const p = [...pixels.slice(4 * at, 4 * at + 3)];
-  const names = { GREEN, BLUE, GREY, CUT: ORANGE };
+  if (p.join() === LINE.join()) return "LINE";
+  const names = { YELLOW, VIOLET, BLUE, GREY, ORANGE };
   const near = Object.entries(names).map(([name, c]) => {
     const bright = Math.max(...p) / Math.max(...c);
     return { name, off: Math.max(...c.map((x, k) => Math.abs(x * bright - p[k]))) };
@@ -85,31 +88,31 @@ describe("readStl", () => {
 });
 
 describe("a picture of a cut", () => {
-  it("has the piece in green up to the plane, and the rest in grey", () => {
+  it("has the piece in yellow up to the plane, and the rest in grey", () => {
     const seen = places({ planes: [across(15)], sides: false });
-    expect(Object.keys(seen).sort()).toEqual(["CUT", "GREEN", "GREY"]);
-    expect(seen.GREEN.from).toBeCloseTo(-30, 0);
-    expect(seen.GREEN.to).toBeLessThanOrEqual(15);
+    expect(Object.keys(seen).sort()).toEqual(["GREY", "LINE", "YELLOW"]);
+    expect(seen.YELLOW.from).toBeCloseTo(-30, 0);
+    expect(seen.YELLOW.to).toBeLessThanOrEqual(15);
     expect(seen.GREY.from).toBeGreaterThan(15);
     expect(seen.GREY.to).toBeCloseTo(30, 0);
     // The cut is a line where the colours meet.
-    expect(seen.CUT.from).toBeGreaterThan(13);
-    expect(seen.CUT.to).toBeLessThan(17);
+    expect(seen.LINE.from).toBeGreaterThan(13);
+    expect(seen.LINE.to).toBeLessThan(17);
     // The other side of the same plane.
     const other = places({ planes: [across(-15, -1)], sides: false });
-    expect(other.GREEN.from).toBeGreaterThanOrEqual(15);
+    expect(other.YELLOW.from).toBeGreaterThanOrEqual(15);
     expect(other.GREY.to).toBeLessThan(15);
   });
 
   it("has a colour for each side when both pieces are asked about", () => {
     const seen = places({ planes: [across(15)], sides: true });
-    expect(Object.keys(seen).sort()).toEqual(["BLUE", "CUT", "GREEN"]);
-    expect(seen.GREEN.count).toBeGreaterThan(2 * seen.BLUE.count);
+    expect(Object.keys(seen).sort()).toEqual(["LINE", "VIOLET", "YELLOW"]);
+    expect(seen.YELLOW.count).toBeGreaterThan(2 * seen.VIOLET.count);
   });
 
   it("has a piece between two cuts", () => {
     const seen = places({ planes: [across(15), across(10, -1)], sides: false });
-    expect([seen.GREEN.from, seen.GREEN.to].map((x) => Math.round(x / 5) * 5)).toEqual([-10, 15]);
+    expect([seen.YELLOW.from, seen.YELLOW.to].map((x) => Math.round(x / 5) * 5)).toEqual([-10, 15]);
   });
 
   it("has a part without a cut in grey", () => {
@@ -178,13 +181,16 @@ describe("a picture of before and after", () => {
   function compare(before: ArrayBuffer, after: ArrayBuffer) {
     const seen = comparePicture(before, after, 160, 110);
     if (!seen) throw new Error("no picture");
-    const count: Record<string, number> = {};
-    for (let at = 0; at < 160 * 110; at++) {
-      if (!seen.pixels[4 * at + 3]) continue;
-      const name = colourAt(seen.pixels, at);
-      count[name] = (count[name] ?? 0) + 1;
-    }
-    return { changed: seen.changed, count };
+    const counts = seen.pictures.map((pixels) => {
+      const count: Record<string, number> = {};
+      for (let at = 0; at < 160 * 110; at++) {
+        if (!pixels[4 * at + 3]) continue;
+        const name = colourAt(pixels, at);
+        count[name] = (count[name] ?? 0) + 1;
+      }
+      return count;
+    });
+    return { changed: seen.changed, count: counts[0], other: counts[1] };
   }
 
   it("is grey when nothing changed, however it is made of triangles", () => {
@@ -199,11 +205,11 @@ describe("a picture of before and after", () => {
     const grown = compare(bar, longer);
     expect(grown.changed).toBe(true);
     expect(grown.count.BLUE).toBeGreaterThan(200);
-    expect(grown.count.CUT).toBeUndefined();
+    expect(grown.count.ORANGE).toBeUndefined();
     expect(grown.count.GREY).toBeGreaterThan(grown.count.BLUE);
     // The other way round it is the same place, gone.
     const shorter = compare(longer, bar);
-    expect(shorter.count.CUT).toBeGreaterThan(200);
+    expect(shorter.count.ORANGE).toBeGreaterThan(200);
     expect(shorter.count.BLUE).toBeUndefined();
   });
 
@@ -216,6 +222,29 @@ describe("a picture of before and after", () => {
     expect(compare(bar, back).count.BLUE).toBeGreaterThan(50);
   });
 
+  const front = box([-3, -3, 3], [3, 0, 6]);
+  const back = box([-3, 20, 3], [3, 23, 6]);
+
+  it("has a second side when what is gone is behind the part", () => {
+    const [a, b] = [boxes(bar, back), boxes(bar, front)];
+    for (const seen of [compare(a, b), compare(b, a)]) {
+      const [one, other] = [seen.count, seen.other];
+      const most = (name: string) => Math.max(one[name] ?? 0, other?.[name] ?? 0);
+      expect(most("ORANGE")).toBeGreaterThan(50);
+      expect(most("BLUE")).toBeGreaterThan(50);
+    }
+    // Also when both are gone: one of them says nothing of the other.
+    expect(compare(boxes(bar, front, back), bar).other?.ORANGE).toBeGreaterThan(50);
+  });
+
+  it("has one side when that shows each place that changed", () => {
+    const longer = box([-30, 0, 0], [40, 20, 12]);
+    const along = box([-18, 0, 0], [42, 20, 12]);
+    for (const after of [bar, longer, along, boxes(bar, back), box([-31, -1, -1], [31, 21, 13])])
+      expect(compare(bar, after).other).toBeUndefined();
+    expect(compare(longer, bar).other).toBeUndefined();
+  });
+
   it("says when no change can be seen from outside", () => {
     const hollow = boxes(bar, box([-5, 5, 3], [5, 15, 8]));
     expect(compare(bar, hollow)).toMatchObject({ changed: false });
@@ -224,7 +253,7 @@ describe("a picture of before and after", () => {
   it("shows a part that moved in both places", () => {
     const moved = compare(bar, box([60, 0, 0], [120, 20, 12]));
     expect(moved.count.BLUE).toBeGreaterThan(200);
-    expect(moved.count.CUT).toBeGreaterThan(200);
+    expect(moved.count.ORANGE).toBeGreaterThan(200);
     expect(moved.count.GREY).toBeUndefined();
   });
 
