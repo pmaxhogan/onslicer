@@ -1316,7 +1316,7 @@ const inView = (e: HTMLElement): Promise<void> =>
 function showChange(box: HTMLElement, p: ProjectView): void {
   const link = p.links.find((l) => l.id === box.dataset.change);
   if (!link) return;
-  const key = [p.path, p.modifiedMs, link.id, link.newest].join("\n");
+  const key = [p.path, p.modifiedMs, link.id, link.sig, link.newest].join("\n");
   const show = (seen: Comparison | null) => {
     if (!seen) return press.whenReleased(`change ${key}`, () => box.remove());
     const legend = besideLegend(seen.changed, seen.pictures.length, seen.marked);

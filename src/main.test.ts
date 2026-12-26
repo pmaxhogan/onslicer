@@ -796,6 +796,28 @@ describe("projects", () => {
     expect(one("#notes").textContent).toContain(error);
   });
 
+  it("show no old picture when the open project has another revision by now", async () => {
+    let [sig, kept] = ["e:1", mesh(10)];
+    const view = () => ({
+      ...library,
+      projects: [{ ...library.projects[0], links: [{ ...link(1), sig }] }],
+    });
+    await start({ ...own, list_projects: view, get_kept_mesh: () => kept });
+    one("#view-projects").click();
+    await settle();
+    expect(all(".change canvas")).toHaveLength(2);
+    // The same file, and the same version waits.
+    const again = async (now: string, mesh: ArrayBuffer) => {
+      [sig, kept] = [now, mesh];
+      one("#view-docs").click();
+      one("#view-projects").click();
+      await settle();
+      return all(".change canvas").length;
+    };
+    expect(await again("e:2", NONE)).toBe(0);
+    expect(await again("e:1", mesh(10))).toBe(2);
+  });
+
   it("say that the changes of an open part are not marked", async () => {
     const open = mesh(20).slice(0, -50);
     new DataView(open).setUint32(80, 3, true);

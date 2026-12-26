@@ -220,6 +220,8 @@ export interface LinkView {
   // Parts that stayed old when the rest was updated.
   left: { name: string }[];
   state: LinkState;
+  // The revision that the project has, or the open one when that is ahead of its file.
+  sig?: string | null;
   // The newest state known of the source, to tell one update from the next.
   newest: string | null;
 }
