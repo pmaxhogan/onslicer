@@ -731,6 +731,37 @@ describe("projects", () => {
     expect(asked("update_project")).toHaveLength(0);
   });
 
+  it("show what the project has as the old one, and what waits as the new one", async () => {
+    vi.stubGlobal(
+      "ImageData",
+      class {
+        constructor(readonly data: Uint8ClampedArray) {}
+      },
+    );
+    const drawn: Uint8ClampedArray[] = [];
+    pen = () => ({ putImageData: (image: ImageData) => drawn.push(image.data) });
+    // The larger one has all of the smaller one in it.
+    await start({
+      ...ofLinks(link(1)),
+      get_kept_mesh: () => mesh(20),
+      get_new_mesh: () => mesh(30),
+    });
+    one("#view-projects").click();
+    await settle();
+    const count = (pixels: Uint8ClampedArray, is: (r: number, b: number) => boolean) => {
+      let n = 0;
+      for (let at = 0; at < pixels.length; at += 4)
+        if (pixels[at + 3] && is(pixels[at], pixels[at + 2])) n++;
+      return n;
+    };
+    const orange = (r: number, b: number) => r > 2 * b;
+    const blue = (r: number, b: number) => b > 2 * r;
+    const [old, new_] = drawn.map((p) => [count(p, orange), count(p, blue)]);
+    expect(old).toEqual([0, 0]);
+    expect(new_[0]).toBe(0);
+    expect(new_[1]).toBeGreaterThan(1000);
+  });
+
   it("keep why nothing could be written, as in a locked folder", async () => {
     const error = "cannot write lid.stl: Permission denied";
     await start({
