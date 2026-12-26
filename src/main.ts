@@ -728,7 +728,9 @@ async function refreshProjects(): Promise<void> {
   const btn = $<HTMLButtonElement>("#refresh");
   btn.disabled = true;
   try {
-    showLibrary(await api.checkProjects());
+    const checked = await api.checkProjects();
+    tryGivenUpAgain();
+    showLibrary(checked);
     const count = updateKeys(library?.projects ?? []).length;
     // Those go in now, and that is said when it is done.
     if (count && projectSettings?.updates === "automatic") return;
@@ -1200,17 +1202,20 @@ async function drawMesh(mesh: ArrayBuffer): Promise<ArrayBuffer> {
   return png ? png.arrayBuffer() : new ArrayBuffer(0);
 }
 
-const slowOnce = new Set<string>();
+// How often a drawing took too long. That can have been the moment, so it is tried again,
+// but only once, as the page stands still meanwhile, and once more after each Refresh.
+const slow = new Map<string, number>();
+const givenUp = (key: string) => (slow.get(key) ?? 0) > 1;
 
-// What took too long to draw fails, so that it is tried again: it can have been the moment.
-// But only once, as the page stands still meanwhile; then there is none.
-async function twice<T>(key: string, draw: () => T | Promise<T>): Promise<T | null> {
+function tryGivenUpAgain(): void {
+  for (const key of slow.keys()) if (givenUp(key)) slow.set(key, 1);
+}
+
+async function timed<T>(key: string, draw: () => T | Promise<T>): Promise<T> {
   try {
     return await draw();
   } catch (e) {
-    if (!(e instanceof TooSlow)) throw e;
-    if (slowOnce.has(key)) return null;
-    slowOnce.add(key);
+    if (e instanceof TooSlow) slow.set(key, (slow.get(key) ?? 0) + 1);
     throw e;
   }
 }
@@ -1218,17 +1223,21 @@ async function twice<T>(key: string, draw: () => T | Promise<T>): Promise<T | nu
 // A project that the slicer has not saved yet has no picture of its own: its first
 // part then. Empty when there is none that can be drawn.
 async function drawFirst(p: ProjectView): Promise<ArrayBuffer> {
-  let slow: unknown = null;
+  let failed: unknown = null;
   for (const link of p.links.slice(0, 3)) {
-    const mesh = await api.getKeptMesh(p.path, link.id).catch(() => new ArrayBuffer(0));
     const key = ["first", p.path, p.modifiedMs, link.id].join("\n");
-    const picture = await twice(key, () => drawMesh(mesh)).catch((e: unknown) => {
-      slow = e;
+    if (givenUp(key)) {
+      failed ??= new TooSlow();
+      continue;
+    }
+    const mesh = await api.getKeptMesh(p.path, link.id).catch(() => new ArrayBuffer(0));
+    const picture = await timed(key, () => drawMesh(mesh)).catch((e: unknown) => {
+      failed = e;
       return null;
     });
     if (picture?.byteLength) return picture;
   }
-  if (slow) throw slow;
+  if (failed) throw failed;
   return new ArrayBuffer(0);
 }
 
@@ -1269,11 +1278,12 @@ function showChange(box: HTMLElement, p: ProjectView): void {
   const draw = async () => {
     const meanwhile = changesDrawn.get(key);
     if (meanwhile !== undefined) return show(meanwhile);
+    if (givenUp(key)) return show(null);
     const { kept, next } = meshesOf(p.path);
     const meshes = await Promise.all([kept(link.id), next(link.id)]).catch(() => null);
     // Read again when the list is made the next time.
     if (!meshes) return show(null);
-    const seen = await twice(key, () =>
+    const seen = await timed(key, () =>
       comparePicture(...meshes, CHANGE.width, CHANGE.height),
     ).catch(() => undefined);
     if (seen !== undefined) changesDrawn.set(key, seen);

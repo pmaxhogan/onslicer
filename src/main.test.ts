@@ -689,6 +689,45 @@ describe("projects", () => {
     expect(looks()).toBe(before);
   });
 
+  it("draw what took too long twice once more after a Refresh", async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) =>
+      done({ arrayBuffer: async () => PNG } as Blob),
+    );
+    const one1 = { ...library, projects: [{ ...library.projects[0], links: [link(1)] }] };
+    await start({
+      ...own,
+      ...large,
+      list_projects: () => one1,
+      check_projects: () => one1,
+      get_project_thumb: () => NONE,
+    });
+    // The project's own picture and the change, each twice, and each once after the first Refresh.
+    slowFor(6);
+    for (let i = 0; i < 4; i++) await openAgain();
+    expect(all(".change canvas, .project img")).toHaveLength(0);
+    const before = asked("get_kept_mesh").length;
+    one("#refresh").click();
+    await settle();
+    expect(all(".change canvas, .project img")).toHaveLength(0);
+    expect(asked("get_kept_mesh")).toHaveLength(before + 2);
+    // Only a Refresh gives another try.
+    await openAgain();
+    expect(asked("get_kept_mesh")).toHaveLength(before + 2);
+    one("#refresh").click();
+    await settle();
+    expect(all(".change canvas")).toHaveLength(1);
+    expect(all(".project img")).toHaveLength(1);
+  });
+
+  it("do not draw again after a Refresh what is too much work or has no mesh", async () => {
+    await start({ ...own, get_new_mesh: () => NONE, check_projects: () => library });
+    for (let i = 0; i < 2; i++) await openAgain();
+    const before = asked("get_new_mesh").length;
+    one("#refresh").click();
+    await settle();
+    expect(asked("get_new_mesh")).toHaveLength(before);
+  });
+
   it("try once more to draw the picture of a project that took too long", async () => {
     const plain = { ...library, projects: [{ ...library.projects[0], links: [link(1)] }] };
     plain.projects[0].links[0] = { ...link(1), state: "current" as never };
