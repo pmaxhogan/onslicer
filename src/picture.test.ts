@@ -340,6 +340,35 @@ describe("a picture of before and after", () => {
     );
   };
 
+  it("is grey when only the triangles of a round part are others", () => {
+    // With both ends, as a part from Onshape has.
+    const closed = (n: number) =>
+      boxes(
+        round(n, 5),
+        ...[0, 200].map((y) =>
+          stl(
+            Array.from({ length: n }, (_, k) => {
+              const p = (i: number) => {
+                const a = (2 * Math.PI * i) / n;
+                return [5 * Math.cos(a), y, 5 * Math.sin(a)];
+              };
+              return y ? [[0, y, 0], p(k + 1), p(k)] : [[0, y, 0], p(k), p(k + 1)];
+            }),
+          ),
+        ),
+      );
+    for (const [one, other] of [
+      [ball(60, 10), ball(61, 10)],
+      [closed(200), closed(201)],
+    ]) {
+      const { count, other: second } = compare(one, other);
+      const marked = (c: Record<string, number>) => (c.BLUE ?? 0) + (c.ORANGE ?? 0);
+      // Single pixels at the rim.
+      expect(marked(count)).toBeLessThan(0.01 * count.GREY);
+      expect(marked(second ?? {})).toBeLessThan(0.01 * count.GREY);
+    }
+  });
+
   // Written down before the drawing was made faster. When it is meant to look different,
   // look at the pictures, and write down the new ones.
   it("is the same byte for byte as before", () => {
@@ -463,6 +492,52 @@ describe("the old and the new part beside each other", () => {
     expect(extent(was, "BLUE").count).toBe(0);
     expect(extent(is, "BLUE").count).toBeGreaterThan(50);
     expect(extent(is, "ORANGE").count).toBe(0);
+  });
+
+  const plate = box([-30, -30, 0], [30, 30, 4]);
+
+  it("mark all of what moved, also where the old one was in front of it", () => {
+    const rib = (y: number) => boxes(plate, box([-20, y, 4], [20, y + 4, 20]));
+    for (const [from, to] of [
+      [-10, -2],
+      [-2, -10],
+      [-20, 16],
+    ]) {
+      const [was, is] = beside(rib(from), rib(to));
+      const [gone, added] = [extent(was, "ORANGE").count, extent(is, "BLUE").count];
+      // One is as large as the other, and nothing is in front of either.
+      expect(added).toBeGreaterThan(1000);
+      expect(Math.min(gone, added) / Math.max(gone, added)).toBeGreaterThan(0.85);
+    }
+  });
+
+  it("are grey only where the part was before and is still", () => {
+    const [was, is] = beside(bar, box([-40, 17, -10], [20, 37, 2]));
+    for (const [pixels, colour] of [
+      [was, "ORANGE"],
+      [is, "BLUE"],
+    ] as const)
+      expect(extent(pixels, colour).count / extent(pixels).count).toBeGreaterThan(0.8);
+  });
+
+  it("do not mark what was inside before as new", () => {
+    // A step cut out of a block: its floor and wall were there, only not to be seen.
+    const step = boxes(box([-30, -30, 4], [30, 0, 20]), plate);
+    const block = boxes(box([-30, -30, 4], [30, 30, 20]), plate);
+    const [was, is] = beside(block, step);
+    expect(extent(was, "ORANGE").count).toBeGreaterThan(1000);
+    expect(extent(is, "BLUE").count).toBe(0);
+    // And the other way round.
+    const [low, full] = beside(step, block);
+    expect(extent(low, "ORANGE").count).toBe(0);
+    expect(extent(full, "BLUE").count).toBeGreaterThan(1000);
+  });
+
+  it("mark a body that touches the back of one that goes", () => {
+    const at = (y: number) => boxes(plate, box([-20, y, 4], [20, y + 6, 20]));
+    const [was, is] = beside(at(-6), at(0));
+    expect(extent(was, "ORANGE").count).toBeGreaterThan(1000);
+    expect(extent(is, "BLUE").count).toBeGreaterThan(1000);
   });
 
   it("come as two pairs when one side does not show all that changed", () => {

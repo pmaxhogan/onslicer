@@ -103,7 +103,14 @@ export interface Drawn {
   scale: number;
   // Where the part has a surface at the place that another one shows there, seen or not.
   shares: Uint8Array;
+  // Whether the part is also there, just below what the other one shows: a surface at the same
+  // place that faces the same way, or else how many bodies begin before that place and do not end.
+  sameFace: Uint8Array;
+  bodies: Int16Array;
 }
+
+const isThereToo = ({ sameFace, bodies }: Drawn, at: number) =>
+  sameFace[at] > 0 || bodies[at] !== 0;
 
 // How much drawing is worth it, in pixels looked at: one to two seconds. A usual part with
 // half a million triangles needs a tenth of it.
@@ -178,6 +185,20 @@ function setNormal(out: [number, number, number], mesh: Float32Array, p: number)
   for (let k = 0; k < 3; k++) out[k] /= length;
 }
 
+// 1 when its triangles face outwards, as they should, -1 when all face inwards.
+function outwards(mesh: Float32Array): number {
+  let volume = 0;
+  // From a corner of the part: far from the origin, the sum would lose its last digits.
+  const [x, y, z] = mesh;
+  for (let p = 0; p < mesh.length; p += 9) {
+    const [ax, ay, az] = [mesh[p] - x, mesh[p + 1] - y, mesh[p + 2] - z];
+    const [bx, by, bz] = [mesh[p + 3] - x, mesh[p + 4] - y, mesh[p + 5] - z];
+    const [cx, cy, cz] = [mesh[p + 6] - x, mesh[p + 7] - y, mesh[p + 8] - z];
+    volume += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
+  }
+  return volume < 0 ? -1 : 1;
+}
+
 export function drawPart(
   mesh: Float32Array,
   view: View,
@@ -186,7 +207,7 @@ export function drawPart(
   // What has to fit in, when that is more than the part.
   box: Box = frame(mesh, view),
   work = new Work(ENOUGH),
-  // For `shares`: the other part, seen from the same side.
+  // For `shares` and what follows it: the other part, seen from the same side.
   other?: Drawn,
 ): Drawn {
   const size = width * height;
@@ -200,6 +221,8 @@ export function drawPart(
     place: new Float32Array(3 * size),
     scale: 1,
     shares: new Uint8Array(other ? size : 0),
+    sameFace: new Uint8Array(other ? size : 0),
+    bodies: new Int16Array(other ? size : 0),
   };
   const [x0, x1, y0, y1] = box;
   const room = 1 - 2 * MARGIN;
@@ -215,6 +238,7 @@ export function drawPart(
   // Of the three corners: where they are in the picture, and how near.
   const [x, y, z] = [0, 1, 2].map(() => new Float64Array(3));
   const flat: [number, number, number] = [0, 0, 0];
+  const outside = other ? outwards(mesh) : 1;
   const drawTriangle = (t: number) => {
     work.take(ROW);
     const p = 9 * t;
@@ -264,7 +288,19 @@ export function drawPart(
         if (a < 0 || b < 0 || c < 0) continue;
         const at = j * width + i;
         const depth = a * z[0] + b * z[1] + c * z[2];
-        if (other && isSame(depth - other.depth[at], facing, other.facing[at])) out.shares[at] = 1;
+        if (other && other.triangle[at] >= 0) {
+          const nearer = depth - other.depth[at];
+          const isFront = side === outside;
+          if (isSame(nearer, facing, other.facing[at])) {
+            out.shares[at] = 1;
+            if (isFront) out.sameFace[at] = 1;
+          }
+          // A body that ends just there ends before it only when the two faces touch: near an
+          // edge of the part, it is another face.
+          const touches = nearer > -ROUNDED && Math.abs(facing - other.facing[at]) < 1e-4;
+          if (nearer > 0 && (isFront || nearer > ROUNDED)) out.bodies[at] += isFront ? 1 : -1;
+          else if (!isFront && touches) out.bodies[at] -= 1;
+        }
         if (depth <= out.depth[at]) continue;
         out.depth[at] = depth;
         out.triangle[at] = t;
@@ -282,6 +318,8 @@ export function drawPart(
 
 // Curves are made of triangles, and not of the same ones each time. In mm.
 const SAME = 0.08;
+// Between two flat faces that touch. In mm.
+const ROUNDED = 0.002;
 
 // From one surface to the other, not along the way one looks.
 const isSame = (nearer: number, facing: number, other: number) =>
@@ -565,7 +603,7 @@ function paintPart(drawn: Drawn, colour: (at: number) => Colour): Uint8ClampedAr
 }
 
 // The old part and the new one beside each other, from the same side and in the same scale and
-// place: orange is what goes, blue is what is new. Two more, from another side, when one side
+// place: orange is where the new one has nothing, blue is where the old one had nothing. Two more, from another side, when one side
 // does not show all that changed. Null when one of the files is no mesh that can be drawn, or
 // more than `most` of work.
 export function besidePictures(
@@ -579,11 +617,17 @@ export function besidePictures(
     let changed = false;
     const pictures = changeViews(before, after, false, work).flatMap((view) => {
       const pair = drawPair(before, after, view, width, height, work);
-      const what = Array.from({ length: width * height }, (_, at) => change(pair, at));
-      changed ||= what.some((w) => w !== 0);
+      const box = pairFrame(before, after, view);
+      const again = drawPart(before, view, width, height, box, work, pair.after);
+      const mark = (other: Drawn, colour: Colour) => (at: number) => {
+        if (isThereToo(other, at)) return GREY;
+        changed = true;
+        return colour;
+      };
+      // Each is alone in its picture, so what counts is not which of the two is in front.
       return [
-        paintPart(pair.before, (at) => (what[at] < 0 ? ORANGE : GREY)),
-        paintPart(pair.after, (at) => (what[at] > 0 ? BLUE : GREY)),
+        paintPart(pair.before, mark(pair.after, ORANGE)),
+        paintPart(pair.after, mark(again, BLUE)),
       ];
     });
     return { pictures, changed };
