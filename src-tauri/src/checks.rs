@@ -522,7 +522,7 @@ pub async fn check(app: &AppHandle, all: bool, background: bool) -> Result<Libra
     let checks = app.state::<Checks>();
     let _one = checks.running.lock().await;
     let onshape = app.state::<Onshape>();
-    let pause = onshape.pause_end();
+    let pauses = onshape.pauses();
     let result = CHECK
         .scope(background, find_changes(app, all, background))
         .await;
@@ -530,7 +530,7 @@ pub async fn check(app: &AppHandle, all: bool, background: bool) -> Result<Libra
     let outcome = match &result {
         _ if refused => Outcome::Refused,
         // Parts that failed are in `problems`; they do not hold up the rest.
-        Ok(_) if onshape.pause_end() == pause => Outcome::Fine,
+        Ok(_) if onshape.pauses() == pauses => Outcome::Fine,
         _ => Outcome::Failed,
     };
     if outcome == Outcome::Fine && !background {

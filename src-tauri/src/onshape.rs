@@ -199,6 +199,8 @@ pub struct Onshape {
     waf_lock: AsyncMutex<()>,
     /// Set by a 429: background work leaves Onshape alone until then.
     paused_until: Mutex<Option<Instant>>,
+    /// How often Onshape asked for a pause.
+    pauses: AtomicU64,
     /// The text for the last answer, when it was a 402.
     used_up: Mutex<Option<&'static str>>,
     /// Pictures with API keys are asked for one after another.
@@ -215,6 +217,7 @@ impl Onshape {
             waf_agent: Mutex::new(None),
             waf_lock: AsyncMutex::new(()),
             paused_until: Mutex::new(None),
+            pauses: AtomicU64::new(0),
             used_up: Mutex::new(None),
             picture_turns: AsyncMutex::new(()),
         }
@@ -260,17 +263,21 @@ impl Onshape {
         self.set_used_up(None);
     }
 
-    /// How long the pause is that Onshape gets when it asks for `wait`.
+    /// How long the pause is that Onshape gets when it asks for `wait`: never less than
+    /// is left of the one before.
     fn pause(&self, wait: Duration) -> Duration {
-        let wait = wait.clamp(MIN_PAUSE, MAX_PAUSE);
-        let until = Instant::now() + wait;
-        *self.paused_until.lock().unwrap_or_else(|e| e.into_inner()) = Some(until);
-        wait
+        self.pauses.fetch_add(1, Ordering::Relaxed);
+        let now = Instant::now();
+        let mut paused = self.paused_until.lock().unwrap_or_else(|e| e.into_inner());
+        let until = (*paused).max(Some(now + wait.clamp(MIN_PAUSE, MAX_PAUSE)));
+        *paused = until;
+        until.map_or(MIN_PAUSE, |until| until - now)
     }
 
-    /// When the last pause ends or ended.
-    pub fn pause_end(&self) -> Option<Instant> {
-        *self.paused_until.lock().unwrap_or_else(|e| e.into_inner())
+    /// Tells whether Onshape asked for one meanwhile. When it ends does not: that stays
+    /// the same when the one before is longer.
+    pub fn pauses(&self) -> u64 {
+        self.pauses.load(Ordering::Relaxed)
     }
 
     /// Onshape takes requests again.
@@ -282,7 +289,10 @@ impl Onshape {
     /// (change checks, auto-save) has to respect it: something the user asked
     /// for is worth a try, and gets Onshape's own answer.
     pub fn paused(&self) -> Option<Duration> {
-        self.pause_end()?
+        self.paused_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()?
             .checked_duration_since(Instant::now())
             .filter(|d| !d.is_zero())
     }
@@ -642,6 +652,13 @@ mod tests {
         let left = o.paused().unwrap();
         assert!(left <= MAX_PAUSE && left > MAX_PAUSE - Duration::from_secs(5));
         // "0" is one too, else every picture is asked for at once again.
+        // But it does not end a longer one that another answer asked for.
+        assert_eq!(o.pauses(), 1);
+        assert!(o.pause(Duration::ZERO) > MAX_PAUSE - Duration::from_secs(5));
+        // Whoever looks whether there was one meanwhile sees it.
+        assert_eq!(o.pauses(), 2);
+        assert!(o.paused().unwrap() > MAX_PAUSE - Duration::from_secs(5));
+        o.end_pause();
         assert_eq!(o.pause(Duration::ZERO), MIN_PAUSE);
         let left = o.paused().unwrap();
         assert!(left <= MIN_PAUSE && left > MIN_PAUSE - Duration::from_secs(1));

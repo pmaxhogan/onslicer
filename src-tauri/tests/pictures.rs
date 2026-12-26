@@ -344,23 +344,21 @@ fn no_more_pictures_after_a_402_or_429(keys: bool) {
     // A 429 stops the pictures, and not what the user asks for.
     onshape.take_all();
     tabs(2, "full").unwrap();
-    onshape.pause("/thumbnails/", "60");
-    assert_eq!(refused_from(2, "(429)"), 1);
+    // With "0" the engine tries once more, and then there is a pause all the same.
+    onshape.pause("/thumbnails/", "0");
+    assert_eq!(refused_from(2, "(429)"), 2);
     tabs(3, "full").unwrap();
     assert_eq!(refused_from(3, "(429)"), 0);
     let stats = engine.stats();
     assert_eq!(stats["usedUp"], Value::Null);
-    assert!((1..=60).contains(&stats["pausedSecs"].as_u64().unwrap()));
+    assert!((1..=5).contains(&stats["pausedSecs"].as_u64().unwrap()));
 
-    // However long or short a pause Onshape names: what the user is told is how long it is,
-    // and there is one.
-    onshape.pause("", "1000000000");
-    let said = tabs(3, "full").unwrap_err();
-    assert!(said.contains("try again in 60 min"), "{said}");
-    onshape.pause("", "0");
-    let said = tabs(3, "full").unwrap_err();
-    assert!(said.contains("try again in 5 s"), "{said}");
-    assert_eq!(refused_from(3, "(429)"), 0);
+    // The longest one counts, up to an hour, and that is what the user is told.
+    for (wait, said) in [("60", "60 s"), ("1000000000", "60 min"), ("0", "60 min")] {
+        onshape.pause("", wait);
+        let why = tabs(3, "full").unwrap_err();
+        assert!(why.contains(&format!("try again in {said}")), "{why}");
+    }
 }
 
 #[test]
