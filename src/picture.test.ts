@@ -596,6 +596,19 @@ describe("the old and the new part beside each other", () => {
 
   it("have no colours when nothing says what is inside", () => {
     const long = box([-30, 0, 0], [60, 20, 12]);
+    // It faces the way the bar's faces do, and is seen from there, so only its open edges tell.
+    const sheet = (z: number) => {
+      const [p, q, r, t] = [
+        [-20, 5, z],
+        [20, 5, z],
+        [20, 15, z],
+        [-20, 15, z],
+      ];
+      return stl([
+        [p, r, q],
+        [p, t, r],
+      ]);
+    };
     const peg = (y: number) => box([-5, y, 12], [5, y + 6, 40]);
     const insideOut = (y: number) =>
       boxes(
@@ -608,8 +621,11 @@ describe("the old and the new part beside each other", () => {
       [bar, without(long, 1)],
       [bar, turned(long, (t) => t % 3 === 0)],
       [turned(bar, (t) => t % 3 === 0), turned(bar, (t) => t % 3 === 1)],
+      [boxes(bar, sheet(20)), bar],
+      [bar, boxes(bar, sheet(20))],
       // One of two bodies, each of them closed.
       [boxes(bar, peg(2)), insideOut(2)],
+      [insideOut(2), boxes(bar, peg(2))],
       [insideOut(2), insideOut(10)],
     ]) {
       const seen = besidePictures(before, after, width, height);
@@ -618,6 +634,27 @@ describe("the old and the new part beside each other", () => {
         expect(extent(pixels).count).toBeGreaterThan(300);
         expect(extent(pixels, "GREY").count).toBe(extent(pixels).count);
       }
+    }
+  });
+
+  it("have no colours when one of two sides shows a body inside out", () => {
+    // Something is gone on one side of the bar, and something is new on the other.
+    const at = (x: number, back: boolean) =>
+      back ? box([x, 20, 3], [x + 6, 23, 6]) : box([x, -3, 3], [x + 6, 0, 6]);
+    const drawn = (extra: ArrayBuffer) =>
+      besidePictures(
+        boxes(bar, at(-3, true), extra),
+        boxes(bar, at(-3, false), extra),
+        width,
+        height,
+      );
+    for (const back of [true, false]) {
+      expect(drawn(at(10, back))).toMatchObject({ marked: true, changed: true });
+      const seen = drawn(turned(at(10, back), () => true));
+      expect(seen?.pictures).toHaveLength(4);
+      expect(seen?.marked).toBe(false);
+      for (const pixels of seen?.pictures ?? [])
+        expect(extent(pixels, "GREY").count).toBe(extent(pixels).count);
     }
   });
 
