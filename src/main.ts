@@ -691,11 +691,13 @@ async function updateMeta(): Promise<void> {
   meta.title =
     `${c.total} API calls counted by onslicer${since}. ` +
     "Authoritative count: cad.onshape.com/user/developer";
-  // Once for all pictures of a page, for as long as Onshape refuses.
-  for (const line of document.querySelectorAll<HTMLElement>(".used-up")) {
-    line.hidden = !c.usedUp;
-    setText(line, c.usedUp ? noPictures(c.usedUp) : "");
-  }
+  // Once for all pictures of a page, for as long as Onshape refuses. It moves what is below.
+  press.whenReleased("used up", () => {
+    for (const line of document.querySelectorAll<HTMLElement>(".used-up")) {
+      line.hidden = !c.usedUp;
+      setText(line, c.usedUp ? noPictures(c.usedUp) : "");
+    }
+  });
 }
 
 function showDocs(data: DocsResult): void {
