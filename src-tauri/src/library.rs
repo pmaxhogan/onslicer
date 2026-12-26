@@ -727,6 +727,18 @@ mod tests {
             "error": null,
         });
         assert_eq!(row, expected);
+
+        // A picture that cannot be shown is not an old one.
+        let entries = entries.map(|(name, at)| match at {
+            1 if name.contains("plate_1") => ("Metadata/plate_3.png", at),
+            _ => (name, at),
+        });
+        write_linked(&file, &entries, &json!([]), parts);
+        let row = serde_json::to_value(&rescan(&dir.0)[&file]).unwrap();
+        let project = json!({
+            "projectId": "p_1", "links": [], "unreadable": 0, "pictureOld": false,
+        });
+        assert_eq!(row["project"], project);
     }
 
     #[test]
