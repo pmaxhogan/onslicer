@@ -224,8 +224,8 @@ const thumbs = memo(
 );
 
 // For all pictures that Onshape may be asked for. News and the state of the checks each
-// hold one of the six connections all the time; two are left for what the user does.
-const fromOnshape = new Line(2);
+// hold one of the six connections all the time; one is left for what the user does.
+const fromOnshape = new Line(3);
 const picture = (
   place: Place,
   key: string,

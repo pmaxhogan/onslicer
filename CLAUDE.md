@@ -21,7 +21,8 @@ only prints its usage.
   `~/.cargo/bin`: the Chocolatey cargo on PATH has no rustfmt/clippy and mixing the two in one
   target dir needs a `cargo clean`. On the Mac the cargo on PATH is rustup's
 - `npx tauri build --debug --no-bundle` then `src-tauri/target/debug/onslicer` - the real app
-  with the built frontend; a debug build never updates itself
+  with the built frontend; a debug build never updates itself. `cargo test` puts another one in its place (for
+  `tests/pictures.rs`), which reads its page from `dist/` as that is at the time: build again before keeping a copy
 - `gh workflow run ci.yml --ref <branch>` - tests a pushed branch on Windows and macOS without
   releasing (clippy for Windows cannot run on a Mac: ring needs the Windows C headers)
 - Live end-to-end check: run the app with `ONSLICER_SELFTEST=1` (headless, prints one JSON
@@ -185,7 +186,8 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   studio has no configurations (`Part::one_shape`): the id that Onshape gives for the one of a picture cannot be compared
   with an instance's.
 - In the page, every picture from Onshape goes through one `Line` (`line.ts`, used in `api.ts`): a web view has six
-  connections to the engine, two are taken for good, and a click must not wait behind forty pictures. What is on this
+  connections to the engine, two are taken for good, and a click must not wait behind forty pictures. Three at a time leave
+  one for clicks: never more. What is on this
   computer does not go through it.
 - An update by the tool leaves the slicer's picture of the project as it was. That it is old is only in the times inside the
   file: the slicer writes `_rels/.rels` last, the tool never (`link::has_old_picture`).

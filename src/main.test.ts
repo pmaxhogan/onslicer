@@ -198,7 +198,7 @@ describe("pictures from Onshape", () => {
     });
     expect(all("#grid .card")).toHaveLength(5);
     // The browser has six connections, and two are taken for good.
-    expect(pictures.waiting).toHaveLength(2);
+    expect(pictures.waiting).toHaveLength(3);
 
     all("#grid .card")[4].click();
     await settle();
@@ -206,7 +206,7 @@ describe("pictures from Onshape", () => {
     expect(ofTabs.waiting).toHaveLength(0);
     await pictures.next(PNG);
     expect(ofTabs.waiting).toHaveLength(1);
-    expect(asked("get_thumb")).toHaveLength(2);
+    expect(asked("get_thumb")).toHaveLength(3);
 
     await ofTabs.next(PNG);
     expect(all("#dlg-body .card.item img")).toHaveLength(1);
