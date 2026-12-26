@@ -1341,6 +1341,59 @@ describe("the first page", () => {
     expect(one("#toast").textContent).toContain(expired);
   });
 
+  it("has no word of missing documents below it when the projects are read first", async () => {
+    const later = new Promise((done) => setTimeout(() => done(nothing), 60));
+    await first({ get_auth_settings: () => later });
+    expect(asked("list_projects")).not.toHaveLength(0);
+    expect([one("#welcome").hidden, one("#empty").hidden]).toEqual([true, true]);
+    await later;
+    await settle();
+    expect([one("#welcome").hidden, one("#empty").hidden]).toEqual([false, true]);
+  });
+
+  it("is not there when the sign-in cannot be read, and that stays to be read", async () => {
+    let docs: Doc[] = [];
+    await first({
+      get_auth_settings: () => Promise.reject("reading session from the credential store: no"),
+      get_docs: () => ({ ...list(docs), newCalls: 0 }),
+    });
+    const line = one("#empty");
+    expect([one("#welcome").hidden, line.hidden]).toEqual([true, false]);
+    expect(line.textContent).toContain("sign-in could not be read");
+    expect(line.textContent).not.toContain("No documents");
+    // Neither below the projects.
+    one("#view-projects").click();
+    expect(line.hidden).toBe(true);
+    one("#view-docs").click();
+    // It could be read now, and there are none.
+    one("#refresh").click();
+    await settle();
+    expect(line.textContent).toContain("No documents");
+    docs = [doc(1)];
+    one("#refresh").click();
+    await settle();
+    expect([line.hidden, all("#grid .card").length]).toEqual([true, 1]);
+  });
+
+  it("says nothing more of a sign-in that the settings could read", async () => {
+    let read = false;
+    await first({ get_auth_settings: () => (read ? pasted : Promise.reject("no")) });
+    expect(one("#empty").textContent).toContain("could not be read");
+    read = true;
+    one("#open-settings").click();
+    await settle();
+    expect(one("#empty").textContent).toContain("No documents");
+  });
+
+  it("says that there are no documents only once they were asked for", async () => {
+    let fail = (_: string) => {};
+    await start({ get_docs: () => new Promise((_, no) => (fail = no)) });
+    expect(one("#empty").hidden).toBe(true);
+    fail("no network");
+    await settle();
+    expect(one("#empty").hidden).toBe(false);
+  });
+
   it("leaves the sign-in to open by itself when a part of it is missing", async () => {
     await first({ get_auth_settings: () => ({ ...nothing, username: "a@b.c" }) });
     expect([one("#welcome").hidden, isOpen()]).toEqual([true, true]);

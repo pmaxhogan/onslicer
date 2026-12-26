@@ -650,11 +650,24 @@ function toast(msg: string, isErr = false, ms = 3500, toRead = msg): void {
 // Behind all windows, and not drawn again when they are closed.
 const START_PAGE: Place = { front: 0, isOpen: () => true };
 
+// Whether the documents were asked for, or cannot be yet. Before, nothing is said about them.
+let answered = false;
+let signInUnread = false;
+
+function showEmpty(): void {
+  const line = $("#empty");
+  line.textContent = signInUnread
+    ? "The saved sign-in could not be read, so your documents are not shown. " +
+      "Hit \u27F3 Refresh to try again, or sign in again in Settings."
+    : "No documents. Hit \u27F3 Refresh to fetch from Onshape.";
+  const hasSome = $("#grid").childElementCount > 0;
+  line.hidden = view !== "docs" || hasSome || !answered || isFirst();
+}
+
 function render(): void {
   const shown = filterDocs(docs, $<HTMLInputElement>("#search").value);
   const grid = $("#grid");
   grid.innerHTML = "";
-  $("#empty").hidden = shown.length > 0 || isFirst();
   for (const d of shown) {
     const card = document.createElement("div");
     card.className = "card";
@@ -667,6 +680,7 @@ function render(): void {
     if (btn) card.querySelector(".info")?.appendChild(btn);
     grid.appendChild(card);
   }
+  showEmpty();
 }
 
 // Swaps the card's `.noimg` placeholder for the loaded image, or says there
@@ -761,10 +775,13 @@ async function loadDocs(refresh: Refresh = "none"): Promise<void> {
   btn.disabled = true;
   try {
     const data = await api.getDocs(refresh);
+    [answered, signInUnread] = [true, false];
     showDocs(data);
     if (refresh !== "none") toast(refreshSummary(data.changed, data.newCalls));
   } catch (e) {
     toast("Failed to load documents: " + errMsg(e), true, 6000);
+    answered = true;
+    showEmpty();
   } finally {
     btn.disabled = false;
     updateMeta().catch(() => {});
@@ -830,6 +847,7 @@ function showWelcome(): void {
   const wasHidden = box.hidden;
   box.hidden = !isFirst();
   showNote();
+  showEmpty();
   if (box.hidden || !wasHidden) return;
   const canvases = [...box.querySelectorAll("canvas")];
   try {
@@ -852,7 +870,6 @@ function asksToSignIn(auth: AuthSettings | null): boolean {
 function renderView(): void {
   showWelcome();
   if (view === "docs") return render();
-  $("#empty").hidden = true;
   renderProjects();
 }
 
@@ -2244,6 +2261,7 @@ function showModeFields(): void {
 
 function signedInWith(s: AuthSettings): void {
   authSettings = s;
+  signInUnread = false;
   api.setSignedIn(readsAtOnce(s));
   showWelcome();
 }
@@ -2521,10 +2539,14 @@ void (async () => {
     auth = await api.getAuthSettings();
   } catch (e) {
     toast("Cannot read the sign-in settings: " + errMsg(e), true, 6000);
+    [answered, signInUnread] = [true, true];
+    showEmpty();
     return;
   }
   signedInWith(auth);
   if (!authConfigured(auth)) {
+    answered = true;
+    showEmpty();
     // Only the first time does the sign-in wait for a click.
     if (!isFirst()) await openSettings();
     return;
