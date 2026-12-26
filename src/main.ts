@@ -5,18 +5,23 @@ import { configFormHtml, picksFrom } from "./config";
 import { Host, type ApplyResult } from "./host";
 import { ifFree, isLink, pickTarget, readsAtOnce } from "./pick";
 import { problem, sendRows, sendTargets, sentText, type SendRow } from "./send";
+import {
+  addNote,
+  label,
+  type Note,
+  readNotes,
+  refusals,
+  solved,
+  unsaid,
+  writeNotes,
+} from "./notes";
 import { comparePicture, type Comparison, cutPictures } from "./picture";
 import { Press } from "./press";
 import { emptyText, filterProjects, projectHtml, updatable, usesDocument } from "./projects";
 import {
   addAnswers,
-  addNote,
   appliedText,
   linkWarnings,
-  type Note,
-  readNotes,
-  refusals,
-  writeNotes,
   closedText,
   compareLegend,
   nextAnswers,
@@ -517,7 +522,7 @@ async function addToOpen(sent: Sent, staged: AddParts): Promise<void> {
   );
   const to = fileName(staged.projectPath).replace(/\.3mf$/i, "");
   const results = (await applyToOpen("host.addParts", staged, [...names.keys()], to)) ?? [];
-  keepWarnings(to, linkWarnings(results, names));
+  keepWarnings(staged.projectPath, to, linkWarnings(results, names));
   const { text, bad } = appliedText(results, names, "added");
   const rest = [
     ...sent.present.map((p) => `${p}: already there. ${SAVE_IF_DELETED}`),
@@ -570,7 +575,7 @@ async function send(thenOpen: boolean): Promise<void> {
       return;
     }
     const name = fileName(sent.path).replace(/\.3mf$/i, "");
-    if (sent.outcome.kind === "done") keepWarnings(name, sent.outcome.warnings);
+    if (sent.outcome.kind === "done") keepWarnings(sent.path, name, sent.outcome.warnings);
     const text = sentText(sent, name);
     toast(text, sent.failed.length > 0, text.includes("\n") ? 12000 : 5000);
     await loadProjects();
@@ -605,7 +610,8 @@ $("#send-pick").onclick = () =>
     .catch((e: unknown) => sendError(errMsg(e)));
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
-function toast(msg: string, isErr = false, ms = 3500): void {
+// `toRead`: the part of it that stands nowhere else, for which it stays longer.
+function toast(msg: string, isErr = false, ms = 3500, toRead = msg): void {
   const t = $("#toast");
   t.textContent = msg;
   t.className = "show" + (isErr ? " err" : "");
@@ -615,7 +621,7 @@ function toast(msg: string, isErr = false, ms = 3500): void {
     t.showPopover();
   }
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (t.className = ""), noticeTime(msg, ms));
+  toastTimer = setTimeout(() => (t.className = ""), noticeTime(toRead, ms));
 }
 
 function render(): void {
@@ -788,6 +794,8 @@ function showLibrary(next: LibraryView): void {
   badge.title = `${plural(count, "project")} with updates`;
   press.whenReleased("list", renderView);
   showInProjects();
+  const left = solved(notes, library.projects);
+  if (left !== notes) showNotes(left);
 }
 
 // In the window of a document: how many projects were made from it.
@@ -819,13 +827,17 @@ let notes: Note[] = [];
 function showNotes(next: Note[]): void {
   notes = next;
   writeNotes(sessionStorage, notes);
+  press.whenReleased("notes", drawNotes);
+}
+
+function drawNotes(): void {
   const box = $("#notes");
   box.hidden = !notes.length;
   box.replaceChildren(
     ...notes.map((note) => {
       const row = document.createElement("div");
       const text = document.createElement("span");
-      text.textContent = [`${note.project}:`, ...note.lines].join("\n");
+      text.textContent = [`${note.project}:`, ...note.lines, ...(note.refused ?? [])].join("\n");
       const close = document.createElement("button");
       close.textContent = "Dismiss";
       close.onclick = () => showNotes(notes.filter((n) => n !== note));
@@ -835,8 +847,9 @@ function showNotes(next: Note[]): void {
   );
 }
 
-function keepWarnings(project: string, lines: string[]): void {
-  if (lines.length) showNotes(addNote(notes, project, lines));
+function keepWarnings(path: string, project: string, lines: string[], refused?: string[]): void {
+  const next = addNote(notes, { path, project, lines, refused });
+  if (next !== notes) showNotes(next);
 }
 
 async function updateProject(p: ProjectView): Promise<void> {
@@ -845,6 +858,7 @@ async function updateProject(p: ProjectView): Promise<void> {
   renderView();
   // What is refused is said again after each answer.
   const warnings = new Set<string>();
+  let refused: string[] | undefined;
   try {
     if (openInHost(p.path)) return await updateOpen(p);
     let answers: Answers = {};
@@ -866,11 +880,13 @@ async function updateProject(p: ProjectView): Promise<void> {
       done.warnings.forEach((w) => warnings.add(w));
       updated += done.updated;
     }
-    refusals(done.outcome).forEach((w) => warnings.add(w));
+    refused = refusals(done);
+    refused?.forEach((w) => warnings.delete(w));
     const { text, bad } = updatedText({ ...done, updated }, p.name);
-    toast(text, bad, text.includes("\n") ? 12000 : 5000);
+    const rest = unsaid(text, [...warnings, ...(refused ?? [])]);
+    toast(text, bad, text.includes("\n") ? 12000 : 5000, rest);
   } finally {
-    keepWarnings(p.name, [...warnings]);
+    keepWarnings(p.path, label(p, library?.projects ?? []), [...warnings], refused);
     updating.delete(p.path);
     await loadProjects();
   }
@@ -884,7 +900,9 @@ async function updateOpen(p: ProjectView): Promise<void> {
   const results = await applyToOpen("host.reloadLinked", staged, ids, p.name);
   if (!results) return;
   const names = new Map(p.links.map((l) => [l.id, l.source.part_name]));
-  keepWarnings(p.name, linkWarnings(results, names));
+  const isDone = results.every((r) => r.ok);
+  const name = label(p, library?.projects ?? []);
+  keepWarnings(p.path, name, linkWarnings(results, names), isDone ? [] : undefined);
   const { text, bad } = appliedText(results, names, "updated");
   toast(text, bad, 8000);
 }

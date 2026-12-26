@@ -63,7 +63,7 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
 - For v2, in `src/`: `api.ts` is the only place that knows whether Tauri or HTTP is behind it, `engine.ts` HTTP,
   `host.ts` messages to the program around the page, `config.ts` the configuration form, `send.ts` / `projects.ts` /
   `updates.ts` / `pick.ts` the pure halves of sending, the list, updating and picks, `picture.ts` pictures of parts,
-  `memo.ts` pictures that were loaded, `press.ts` what waits while a mouse button is held
+  `memo.ts` pictures that were loaded, `notes.ts` warnings that stay, `press.ts` what waits while a mouse button is held
 - `.github/workflows/` - `ci.yml` (js, rust on Windows and macOS, coverage jobs on PRs and main), `build.yml`
   (release after green ci on main, Windows first, then macOS into the same release), Dependabot auto-merge
 
@@ -175,6 +175,8 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   before its pictures are drawn. They show the part in Onshape, not what an update will write, and the page says so.
 - An update by the tool leaves the slicer's picture of the project as it was. That it is old is only in the times inside the
   file: the slicer writes `_rels/.rels` last, the tool never (`link::has_old_picture`).
+- Why a part was refused stays as a note only until an update of that project (by path: two can have one name) ends without
+  it. That advice says to delete pieces, and later the same names can be good ones.
 - What the page changes by itself (a list, an error line) goes through `press.whenReleased`: a button that is made again or
   moved while it is pressed gets no click.
 - The menu item's address can be opened by any web page: it only fills in the send screen, one at a time (the page ends

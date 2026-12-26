@@ -419,6 +419,8 @@ export interface ProjectUpdate {
   outcome: Outcome;
   // Also of what was written before a question.
   warnings: string[];
+  // Why parts were not updated. After a question it is said again.
+  refused: string[];
   // Which parts are new and which are not, when it was stopped halfway.
   lastStep?: string | null;
   problems: string[];

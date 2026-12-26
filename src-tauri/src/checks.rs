@@ -922,6 +922,7 @@ mod tests {
                 skipped,
                 left: vec!["lid.stl: its name".into(), "pin.stl: its cut".into()],
                 outcome: Updated::Done { warnings: vec![] },
+                refused: vec![],
                 project_state: None,
                 warnings: vec![],
                 last_step: None,

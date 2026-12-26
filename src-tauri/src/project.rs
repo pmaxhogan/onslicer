@@ -523,6 +523,9 @@ pub struct Updated {
     /// About all that was written, also when the outcome is a question about
     /// the rest, and why some of the parts were refused.
     pub warnings: Vec<String>,
+    /// Why some of the parts were refused; a question about others leaves them
+    /// out of `warnings`.
+    pub refused: Vec<String>,
     /// Which parts are new and which are not, when it was stopped halfway. Only
     /// about this call.
     pub last_step: Option<String>,
@@ -537,6 +540,7 @@ impl Updated {
             outcome,
             project_state: None,
             warnings: vec![],
+            refused: vec![],
             last_step: None,
         }
     }
@@ -715,14 +719,14 @@ impl Sum {
             Outcome::Unsure { parts: self.unsure }
         } else if self.updated + self.skipped == 0 {
             Outcome::Refused {
-                reasons: self.refused,
+                reasons: self.refused.clone(),
             }
         } else {
             // With nothing new nobody looks at the warnings.
             if self.updated == 0 {
                 self.left.extend(self.refused.iter().cloned());
             }
-            self.said.extend(self.refused);
+            self.said.extend(self.refused.iter().cloned());
             Outcome::Done {
                 warnings: self.said.clone(),
             }
@@ -732,6 +736,7 @@ impl Sum {
             skipped: self.skipped,
             left: self.left,
             warnings: self.said,
+            refused: self.refused,
             ..Updated::none(outcome)
         }
     }
@@ -2226,7 +2231,7 @@ pub mod tests {
         let done = done.unwrap();
         assert_eq!(done.updated, 1);
         let warnings = vec!["no".to_string()];
-        assert_eq!(done.warnings, warnings);
+        assert_eq!((&done.warnings, &done.refused), (&warnings, &warnings));
         assert_eq!(done.outcome, Outcome::Done { warnings });
         let p = linked(&project);
         let sigs: Vec<_> = p.links.iter().map(|l| l.sig.as_deref()).collect();

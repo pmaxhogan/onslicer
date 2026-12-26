@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { LinkState, LinkView, ProjectView, UnsurePart } from "./types";
 import {
   addAnswers,
-  addNote,
   appliedText,
   closedText,
   linkWarnings,
@@ -10,13 +9,10 @@ import {
   nextAnswers,
   notKept,
   question,
-  readNotes,
-  refusals,
   skippedYes,
   toSend,
   updatedText,
   updateKeys,
-  writeNotes,
 } from "./updates";
 
 function project(name: string, states: LinkState[], newest = "s1"): ProjectView {
@@ -470,6 +466,7 @@ describe("updatedText", () => {
       warnings: [],
       problems: [],
       projectState: null,
+      refused: [],
     };
     expect(updatedText(done, "box").text).toBe("1 part updated in box, 2 left as before");
     const none = updatedText({ ...done, updated: 0 }, "box");
@@ -487,7 +484,15 @@ describe("updatedText", () => {
     const done = { kind: "done" as const, warnings: ["lid: paint lost"] };
     expect(
       updatedText(
-        { updated: 2, skipped: 0, outcome: done, warnings: [], problems: [], projectState: null },
+        {
+          updated: 2,
+          skipped: 0,
+          outcome: done,
+          warnings: [],
+          refused: [],
+          problems: [],
+          projectState: null,
+        },
         "box",
       ),
     ).toEqual({
@@ -502,6 +507,7 @@ describe("updatedText", () => {
         warnings: [],
         problems: ["pin: offline"],
         projectState: null,
+        refused: [],
       },
       "box",
     );
@@ -515,6 +521,7 @@ describe("updatedText", () => {
         warnings: [],
         problems: [],
         projectState: null,
+        refused: [],
       },
       "box",
     );
@@ -527,7 +534,15 @@ it("says that a yes is kept, and does not count its part as updated", () => {
   const kept = 'lid.stl: your "Yes" is kept. The next update comes back to this file.';
   const done = { kind: "done" as const, warnings: [kept] };
   const said = updatedText(
-    { updated: 0, skipped: 1, outcome: done, warnings: [kept], problems: [], projectState: null },
+    {
+      updated: 0,
+      skipped: 1,
+      outcome: done,
+      warnings: [kept],
+      refused: [],
+      problems: [],
+      projectState: null,
+    },
     "box",
   );
   expect(said).toEqual({ text: `Nothing updated in box, 1 left as before\n${kept}`, bad: false });
@@ -537,7 +552,7 @@ it("shows a refusal in full, with its way out", () => {
   const reason =
     "lid.stl: Nothing says where it was. Delete it in the slicer, save, and update again.";
   const refused = { kind: "refused" as const, reasons: [reason] };
-  const rest = { skipped: 0, warnings: [], problems: [], projectState: null };
+  const rest = { skipped: 0, warnings: [], refused: [], problems: [], projectState: null };
   const alone = updatedText({ ...rest, updated: 0, outcome: refused }, "box");
   expect(alone.bad).toBe(true);
   expect(alone.text).toContain(reason);
@@ -731,38 +746,5 @@ describe("warnings about an open project", () => {
     ];
     const said = linkWarnings(results, new Map([["l_1", "lid"]]));
     expect(said).toEqual(["lid: a", "lid: b", "A part: c"]);
-  });
-  it("are there again after a reload, and never stop the page", () => {
-    const saved = new Map<string, string>();
-    const store = {
-      getItem: (k: string) => saved.get(k) ?? null,
-      setItem: (k: string, v: string) => void saved.set(k, v),
-    };
-    expect(readNotes(store)).toEqual([]);
-    const notes = [{ project: "box", lines: ["lid: a"] }];
-    writeNotes(store, notes);
-    expect(readNotes(store)).toEqual(notes);
-    for (const bad of ["{", "{}"]) {
-      expect(readNotes({ ...store, getItem: () => bad })).toEqual([]);
-    }
-    const full = () => {
-      throw new Error("full");
-    };
-    expect(() => writeNotes({ ...store, setItem: full }, notes)).not.toThrow();
-  });
-
-  it("keeps why a part was refused, and once however often it is tried", () => {
-    const refused = refusals({ kind: "refused", reasons: ["lid: a piece of a cut"] });
-    expect(refused).toEqual(["lid: a piece of a cut"]);
-    expect(refusals({ kind: "done", warnings: ["pin: moved"] })).toEqual([]);
-    expect(refusals({ kind: "changed" })).toEqual([]);
-
-    const other = { project: "box", lines: ["pin: moved"] };
-    const once = addNote([other], "two", refused);
-    expect(once).toEqual([other, { project: "two", lines: refused }]);
-    expect(addNote(once, "two", refused)).toEqual(once);
-    expect(addNote(once, "box", refused)).toHaveLength(3);
-    expect(addNote(once, "two", ["another"])).toHaveLength(3);
-    expect(addNote(once, "two", [])).toEqual(once);
   });
 });
