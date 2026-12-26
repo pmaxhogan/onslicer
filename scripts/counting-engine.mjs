@@ -17,7 +17,9 @@
 // <folder>/version-doc1 or <folder>/version-doc2: the lid gets 0.5 mm taller
 // with each. With ONSLICER_COUNTING_PARTS=50 a tab has 49 more parts, each with a
 // picture. With ONSLICER_COUNTING_KEYS=1 the sign-in is with made-up API keys, else with a
-// made-up session. It is deleted at the end.
+// made-up session. It is deleted at the end. While there is a file <folder>/used-up,
+// each address with its text in it ("/thumbnails/", or "/" for all) is answered with 402,
+// as when the plan's calls are used up.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -70,6 +72,11 @@ const parts = (id) =>
     return { partId, name, bodyType: "solid", thumbnailInfo: thumbnail(id, partId) };
   });
 
+const usedUp = (path) => {
+  const file = join(dir, "used-up");
+  return existsSync(file) && path.includes(readFileSync(file, "utf8").trim());
+};
+
 function answer(path) {
   if (path === "/api/v6/documents") {
     const items = Object.keys(names).map(document);
@@ -99,8 +106,9 @@ function answer(path) {
 
 const onshape = createServer((request, response) => {
   const path = new URL(request.url, "http://localhost").pathname;
-  const body = answer(path);
-  const status = body === null ? 404 : 200;
+  const refused = usedUp(path);
+  const body = refused ? null : answer(path);
+  const status = refused ? 402 : body === null ? 404 : 200;
   const line = `${new Date().toISOString()} ${request.method} ${path} ${status}\n`;
   appendFileSync(join(dir, "requests.log"), line);
   const raw = Buffer.isBuffer(body);
