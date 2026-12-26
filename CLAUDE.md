@@ -139,8 +139,10 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   named stays old and nobody is told. Only split-off bodies without a record are left out, also those of a cut piece, since
   the tool notes them.
 - The tool can make a cut without a record again only if flat cuts of the mesh that the project keeps give its pieces. If
-  not (a groove, or a kept mesh that is newer than the pieces), it refuses the whole link ("cut-part"), also its whole
-  parts, until the pieces are deleted.
+  not (a groove, or a piece that the change to a newer kept mesh touched), it refuses the whole link ("cut-part"), also its
+  whole parts, until the pieces are deleted. But pieces older than the kept mesh can still fit it, each for itself: then it
+  asks, and no place may be right (`fitsNoneTogether` in `updates.ts`), or it cuts them again with only a warning, and what
+  the part grew by is missing between them.
 - `bind.left` of a link: pieces that stayed old although the link has the new revision. The list names them while a part with
   that guid is in the saved project. Tools without that field leave no trace of such a piece.
 - A link in the tool's `skipped[]` can still have a part that was changed: count by `parts[]` (`tool::changed`).

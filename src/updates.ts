@@ -75,6 +75,14 @@ function readingOptions(part: UnsurePart): Option[] {
   ];
 }
 
+// Whether each place fits only one of the pieces, although there are more. A cut
+// has the same place for both sides, so the mesh that the project keeps may not be
+// the one that was cut. A hint and no proof.
+function fitsNoneTogether({ readings }: UnsurePart): boolean {
+  const all = new Set(readings.flatMap((r) => r.pieces));
+  return all.size > 1 && readings.every((r) => new Set(r.pieces).size < 2);
+}
+
 // Never proposes that it is the same: only the user can know.
 function sameOptions(part: UnsurePart): Option[] {
   const { link, replaced, replacedId, sameName } = part;
@@ -306,7 +314,17 @@ export function question(outcome: Outcome, oneAnswer = false): Question | null {
         ...unclear.map((p) => ({
           link: p.link,
           name: partName(p.meshFile),
-          lines: p.stuck ? [p.stuck] : [],
+          lines: [
+            ...(p.stuck ? [p.stuck] : []),
+            ...(fitsNoneTogether(p)
+              ? [
+                  "No place fits more than one piece, so the part in the project may be newer " +
+                    "than the pieces. Then none of these places is right: leave the part as it " +
+                    "is, or delete the pieces in the slicer, save, and update again. The update " +
+                    "does not bring them back.",
+                ]
+              : []),
+          ],
           options: readingOptions(p),
         })),
         ...replaced.map((p) => ({

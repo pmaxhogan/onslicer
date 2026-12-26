@@ -76,6 +76,23 @@ describe("an old cut that can be read in several ways", () => {
     expect(open?.parts[0].options?.[1].label).toBe("cut at x = 2 (bar_C)");
   });
 
+  it("says that all places can be wrong when none fits both halves", () => {
+    const about = (...of: string[][]) => {
+      const readings = of.map((pieces, i) => reading(i + 1, false, pieces));
+      return ask({ ...bar, readings })?.parts[0];
+    };
+    const apart = about(["bar_A"], ["bar_B"], ["bar_A"], ["bar_B"]);
+    expect(apart?.lines).toHaveLength(1);
+    expect(apart?.lines[0]).toContain("none of these places is right: leave the part as it is, or");
+    expect(apart?.lines[0]).toContain("delete the pieces in the slicer, save, and update again.");
+    // What is offered stays the same.
+    expect(apart?.options).toHaveLength(5);
+    expect(apart?.options?.map((o) => o.first)).toEqual([false, false, false, false, true]);
+    // One place for both, or only one half that fits in more than one.
+    expect(about(["bar_A", "bar_B"], ["bar_A"], ["bar_B"])?.lines).toEqual([]);
+    expect(about(["bar_B"], ["bar_B"])?.lines).toEqual([]);
+  });
+
   it("cannot be answered when nobody can tell", () => {
     const [part] = ask({ ...bar, readings: [], stuck: "too old" })?.parts ?? [];
     expect(part.options).toHaveLength(1);
