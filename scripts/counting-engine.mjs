@@ -55,12 +55,13 @@ const picture = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
   "base64",
 );
-// As at Onshape, the address changes with the picture.
+// As at Onshape, a full address that changes with the picture.
 const thumbnail = (id, part) => {
   const hash = createHash("sha256")
     .update(`${id} ${part} ${version(id)}`)
     .digest("hex");
-  return { sizes: [{ size: "300x170", href: `/api/thumbnails/${hash}/s/300x170` }] };
+  const base = `http://127.0.0.1:${onshape.address().port}`;
+  return { sizes: [{ size: "300x170", href: `${base}/api/thumbnails/${hash}/s/300x170` }] };
 };
 const count = Number(process.env.ONSLICER_COUNTING_PARTS) || 1;
 const parts = (id) =>
