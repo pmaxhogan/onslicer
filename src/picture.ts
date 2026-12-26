@@ -670,3 +670,46 @@ export function comparePicture(
     return { pictures, changed };
   });
 }
+
+// The triangles of a box between two corners.
+function boxOf(a: Vec, b: Vec): number[] {
+  const corner = (i: number) => [0, 1, 2].map((k) => ((i >> k) & 1 ? b[k] : a[k]));
+  const sides = ["0462", "1375", "0154", "2673", "0231", "4576"];
+  return sides.flatMap((side) => {
+    const [p, q, r, s] = [...side].map((c) => corner(Number(c)));
+    return [p, q, r, p, r, s].flat();
+  });
+}
+
+const PLATE: Colour = [84, 92, 110];
+
+// For somebody who has no part here yet: a made-up part, the same part on a plate, and there
+// with something new on it. All from one side and in one scale.
+export function firstPictures(
+  width: number,
+  height: number,
+): Uint8ClampedArray<ArrayBuffer>[] | null {
+  const plate = boxOf([-42, -34, -2], [42, 34, 0]);
+  const part = [
+    ...boxOf([-24, -14, 0], [24, 14, 6]),
+    ...boxOf([-24, -14, 6], [-18, 14, 26]),
+    ...boxOf([-18, -3, 6], [-8, 3, 16]),
+  ];
+  const added = boxOf([12, -14, 6], [18, 14, 20]);
+  const view = viewFrom(-60, 30);
+  const box = frame(new Float32Array([...plate, ...part]), view);
+  return within(ENOUGH, (work) =>
+    [
+      [[], part, []],
+      [plate, part, []],
+      [plate, part, added],
+    ].map((bodies) => {
+      const drawn = drawPart(new Float32Array(bodies.flat()), view, width, height, box, work);
+      const [first, second] = [bodies[0].length / 9, (bodies[0].length + part.length) / 9];
+      return paintPart(drawn, (at) => {
+        const t = drawn.triangle[at];
+        return t < first ? PLATE : t < second ? GREY : BLUE;
+      });
+    }),
+  );
+}

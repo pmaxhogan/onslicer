@@ -3,7 +3,15 @@
 // and what is in view can only be seen in a browser.
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CallStats, Doc, LibraryView, Part, ProjectView } from "./types";
+import type {
+  AuthSettings,
+  CallStats,
+  Doc,
+  LibraryView,
+  Part,
+  Pending,
+  ProjectView,
+} from "./types";
 
 type Args = Record<string, unknown>;
 type Answer = (args: Args) => unknown;
@@ -102,6 +110,8 @@ let calls: { command: string; args: Args }[] = [];
 const asked = (command: string) => calls.filter((c) => c.command === command);
 let answers: Record<string, Answer> = {};
 let pen: () => object | null;
+// What the engine has for the page from the start.
+let pending: Pending | null = null;
 
 async function start(own: Record<string, Answer>, keys = false): Promise<void> {
   answers = {
@@ -132,6 +142,7 @@ async function start(own: Record<string, Answer>, keys = false): Promise<void> {
     ...own,
   };
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (url === "/api/pending" && pending) return Response.json(pending);
     if (url.startsWith("/api/pending")) return forever();
     if (url === "/api/health") return Response.json({ version: "1" });
     const command = url.replace("/api/call/", "");
@@ -151,6 +162,7 @@ async function start(own: Record<string, Answer>, keys = false): Promise<void> {
 beforeEach(() => {
   vi.resetModules();
   calls = [];
+  pending = null;
   pen = () => ({ putImageData() {}, clearRect() {}, fillText() {} });
   document.documentElement.innerHTML = html.replace(/^[^]*?<html[^>]*>/, "");
   sessionStorage.clear();
@@ -1087,5 +1099,127 @@ describe("projects", () => {
     expect(one("#question-parts dl").className).toContain("unpictured");
     expect(room()).toEqual(before);
     expect(line.style.visibility).toBe("hidden");
+  });
+});
+
+describe("the first page", () => {
+  const nothing: AuthSettings = {
+    mode: "password",
+    hasApiKeys: false,
+    username: "",
+    hasPassword: false,
+    hasSession: false,
+  };
+  const pasted = { ...nothing, mode: "session" as const, hasSession: true };
+  const signIn = () => one("#welcome button");
+  const isOpen = () => one("#settings").matches("[open]");
+  const first = async (own: Record<string, Answer> = {}) =>
+    start({ get_auth_settings: () => nothing, ...own });
+  const pick = {
+    documentId: "d1",
+    workspaceId: "w",
+    elementId: "e1",
+    partId: null,
+    configuration: "",
+    instance: null,
+  };
+
+  it("is there while nobody has signed in, in place of the sign-in and the documents", async () => {
+    await first();
+    expect(one("#welcome").hidden).toBe(false);
+    expect(isOpen()).toBe(false);
+    expect(all("#welcome button").map((b) => b.textContent)).toEqual(["Sign in to Onshape"]);
+    // Neither how to refresh documents, nor that there are none.
+    expect([one("#note").hidden, one("#empty").hidden]).toEqual([true, true]);
+    expect(asked("get_docs")).toHaveLength(0);
+    signIn().click();
+    await settle();
+    expect(isOpen()).toBe(true);
+    // Not signed in after all.
+    one("#settings-close").click();
+    expect(one("#welcome").hidden).toBe(false);
+  });
+
+  it("has three pictures of a made-up part, each with its line", async () => {
+    let drawn = 0;
+    pen = () => ({ putImageData: () => drawn++ });
+    await first();
+    expect(all("#welcome figure canvas")).toHaveLength(3);
+    expect(drawn).toBe(3);
+    const lines = all("#welcome figcaption").map((f) => f.textContent?.trim());
+    expect(lines.filter(Boolean)).toHaveLength(3);
+    expect(calls.filter((c) => /mesh|thumb|export/.test(c.command))).toEqual([]);
+  });
+
+  it("is as useful where nothing can be drawn", async () => {
+    pen = () => null;
+    await first();
+    expect(one("#welcome").hidden).toBe(false);
+    expect(all("#welcome figcaption")).toHaveLength(3);
+    expect(all("#welcome canvas")).toHaveLength(0);
+    expect(one("#toast").textContent).toBe("");
+    signIn().click();
+    await settle();
+    expect(isOpen()).toBe(true);
+  });
+
+  it("is of the documents only: projects are there without a sign-in", async () => {
+    await first();
+    one("#view-projects").click();
+    await settle();
+    expect([one("#welcome").hidden, one("#projects").hidden]).toEqual([true, false]);
+    one("#view-docs").click();
+    await settle();
+    expect([one("#welcome").hidden, one("#empty").hidden]).toEqual([false, true]);
+  });
+
+  it("goes when the user has signed in", async () => {
+    await first({ save_auth_settings: () => pasted });
+    signIn().click();
+    await settle();
+    one("#settings-save").click();
+    await settle();
+    expect([one("#welcome").hidden, isOpen()]).toEqual([true, false]);
+    expect(all("#grid .card")).toHaveLength(5);
+    expect(one("#note").hidden).toBe(false);
+  });
+
+  it("is not there with a sign-in, also with one that ran out", async () => {
+    const expired = "Onshape session expired or invalid - paste a fresh one in Settings";
+    for (const get_docs of [
+      () => ({ ...list([doc(1)]), newCalls: 0 }),
+      () => Promise.reject(expired),
+    ]) {
+      vi.resetModules();
+      document.documentElement.innerHTML = html.replace(/^[^]*?<html[^>]*>/, "");
+      await first({ get_auth_settings: () => pasted, get_docs });
+      expect([one("#welcome").hidden, isOpen()]).toEqual([true, false]);
+    }
+    expect(one("#toast").textContent).toContain(expired);
+  });
+
+  it("leaves the sign-in to open by itself when a part of it is missing", async () => {
+    await first({ get_auth_settings: () => ({ ...nothing, username: "a@b.c" }) });
+    expect([one("#welcome").hidden, isOpen()]).toEqual([true, true]);
+  });
+
+  it("asks to sign in when a part is sent here from Onshape, and reads nothing", async () => {
+    pending = { version: 1, webCheck: null, picked: pick, menuProblem: null, toolProblem: null };
+    await first();
+    expect(isOpen()).toBe(true);
+    expect(one("#toast").textContent).toContain("Sign in to Onshape first");
+    expect(asked("find_doc")).toHaveLength(0);
+    // The next one can come.
+    expect(asked("pick_closed").at(-1)?.args).toEqual({ failed: true });
+  });
+
+  it("asks to sign in when a link is pasted, and reads nothing", async () => {
+    await first({ read_link: () => pick });
+    const search = one("#search") as HTMLInputElement;
+    search.value = "https://cad.onshape.com/documents/d1/w/w/e/e1";
+    search.dispatchEvent(new Event("input"));
+    await settle();
+    expect(isOpen()).toBe(true);
+    expect(asked("find_doc")).toHaveLength(0);
   });
 });

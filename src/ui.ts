@@ -113,6 +113,11 @@ export function authConfigured(s: AuthSettings): boolean {
   }
 }
 
+// Nothing of any sign-in is stored. A session that ran out is, and so is half of a sign-in.
+export function neverSignedIn(s: AuthSettings): boolean {
+  return !(s.hasApiKeys || s.username || s.hasPassword || s.hasSession);
+}
+
 export interface AuthForm {
   mode: AuthMode;
   accessKey: string;

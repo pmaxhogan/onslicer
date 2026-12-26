@@ -1068,6 +1068,38 @@
           transform: rotate(360deg);
         }
       }
+      #welcome:not([hidden]) {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 22px;
+        max-width: 1000px;
+        margin: 0 auto;
+        padding: 32px 22px;
+        text-align: center;
+      }
+      #welcome h2 {
+        margin: 0;
+        font-size: 20px;
+      }
+      #welcome .steps {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 18px;
+        width: 100%;
+      }
+      #welcome figure {
+        margin: 0;
+      }
+      #welcome canvas {
+        display: block;
+        box-sizing: border-box;
+        width: 100%;
+        margin-bottom: 10px;
+        background: var(--panel-2);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+      }
       #empty {
         color: var(--muted);
         text-align: center;
@@ -1147,6 +1179,27 @@
       </div>
     </div>
 
+    <!-- As long as nobody has signed in. The lines say all that the pictures show. -->
+    <section id="welcome" hidden>
+      <h2>From Onshape to the plate, and up to date</h2>
+      <div class="steps">
+        <figure>
+          <canvas width="400" height="260" aria-hidden="true"></canvas>
+          <figcaption>Choose a part from your Onshape documents.</figcaption>
+        </figure>
+        <figure>
+          <canvas width="400" height="260" aria-hidden="true"></canvas>
+          <figcaption>Put it into a project, and arrange the plate as you like.</figcaption>
+        </figure>
+        <figure>
+          <canvas width="400" height="260" aria-hidden="true"></canvas>
+          <figcaption>
+            When the part changes in Onshape, update the project instead of starting again.
+          </figcaption>
+        </figure>
+      </div>
+      <button class="primary">Sign in to Onshape</button>
+    </section>
     <div id="grid"></div>
     <div class="no-pictures hint" hidden></div>
     <div id="projects" hidden>

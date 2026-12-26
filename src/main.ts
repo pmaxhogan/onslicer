@@ -17,7 +17,14 @@ import {
   unsaid,
   writeNotes,
 } from "./notes";
-import { besidePictures, comparePicture, type Comparison, cutPictures, TooSlow } from "./picture";
+import {
+  besidePictures,
+  comparePicture,
+  type Comparison,
+  cutPictures,
+  firstPictures,
+  TooSlow,
+} from "./picture";
 import { Press } from "./press";
 import { emptyText, filterProjects, projectHtml, updatable, usesDocument } from "./projects";
 import {
@@ -78,6 +85,7 @@ import {
   fmtWhen,
   keyUsageSummary,
   listWord,
+  neverSignedIn,
   parseCallLimit,
   plural,
   refreshSummary,
@@ -225,6 +233,7 @@ async function showPicked(pick: Pick): Promise<boolean> {
     async () => authSettings ?? (await api.getAuthSettings().catch(() => null)),
   );
   if (auth === undefined) return notOpened();
+  if (asksToSignIn(auth)) return false;
   if (!readsAtOnce(auth) && !(await confirmPicked(pick))) return true;
   const opened = await openPick(pick);
   // Then the send screen comes later, from the same dialog, or not at all.
@@ -261,6 +270,7 @@ async function confirmPicked(pick: Pick): Promise<boolean> {
 }
 
 async function openLink(text: string): Promise<void> {
+  if (asksToSignIn(authSettings)) return;
   try {
     await openPick(await api.readLink(text));
   } catch (e) {
@@ -642,7 +652,7 @@ function render(): void {
   const shown = filterDocs(docs, $<HTMLInputElement>("#search").value);
   const grid = $("#grid");
   grid.innerHTML = "";
-  $("#empty").hidden = shown.length > 0;
+  $("#empty").hidden = shown.length > 0 || isFirst();
   for (const d of shown) {
     const card = document.createElement("div");
     card.className = "card";
@@ -799,7 +809,6 @@ function showView(next: "docs" | "projects"): void {
   $("#view-docs").classList.toggle("on", !projects);
   $("#view-projects").classList.toggle("on", projects);
   $("#grid").hidden = projects;
-  showNote();
   $("#projects").hidden = !projects;
   $<HTMLInputElement>("#search").placeholder = projects
     ? "Search projects and sources..."
@@ -810,7 +819,36 @@ function showView(next: "docs" | "projects"): void {
   api.lookAtProjects().catch(() => {});
 }
 
+// Nobody has signed in here yet, so there is nothing to show of Onshape.
+const isFirst = (): boolean =>
+  view === "docs" && !docs.length && authSettings !== null && neverSignedIn(authSettings);
+
+function showWelcome(): void {
+  const box = $("#welcome");
+  const wasHidden = box.hidden;
+  box.hidden = !isFirst();
+  showNote();
+  if (box.hidden || !wasHidden) return;
+  const canvases = [...box.querySelectorAll("canvas")];
+  try {
+    const { width, height } = canvases[0] ?? { width: 0, height: 0 };
+    firstPictures(width, height)?.forEach((p, i) => putPicture(canvases[i], p));
+  } catch {
+    // The lines below them say the same.
+    canvases.forEach((c) => c.remove());
+  }
+}
+
+// True when it asked for a sign-in, as nothing can be read from Onshape without one.
+function asksToSignIn(auth: AuthSettings | null): boolean {
+  if (!auth || !neverSignedIn(auth)) return false;
+  toast("Sign in to Onshape first, then try again.", true, 8000);
+  void openSettings();
+  return true;
+}
+
 function renderView(): void {
+  showWelcome();
   if (view === "docs") return render();
   $("#empty").hidden = true;
   renderProjects();
@@ -2191,6 +2229,7 @@ function showModeFields(): void {
 function signedInWith(s: AuthSettings): void {
   authSettings = s;
   api.setSignedIn(readsAtOnce(s));
+  showWelcome();
 }
 
 function fillAuthForm(s: AuthSettings): void {
@@ -2310,7 +2349,8 @@ const NOTE_HIDDEN = "noteHidden";
 
 // The note is about the document list.
 function showNote(): void {
-  $("#note").hidden = view !== "docs" || localStorage.getItem(NOTE_HIDDEN) === "1";
+  const hidden = view !== "docs" || isFirst() || localStorage.getItem(NOTE_HIDDEN) === "1";
+  $("#note").hidden = hidden;
 }
 
 function hideNote(): void {
@@ -2411,6 +2451,7 @@ $("#set-objects").onchange = (e) =>
   void saveProjectSettings({
     objects: (e.target as HTMLSelectElement).value as ProjectSettings["objects"],
   });
+$("#welcome button").onclick = () => void openSettings();
 $("#open-settings").onclick = () => void openSettings();
 $("#slicer-banner-settings").onclick = () => void openSettings();
 $("#settings-close").onclick = () => $<HTMLDialogElement>("#settings").close();
@@ -2468,7 +2509,8 @@ void (async () => {
   }
   signedInWith(auth);
   if (!authConfigured(auth)) {
-    await openSettings();
+    // Only the first time does the sign-in wait for a click.
+    if (!isFirst()) await openSettings();
     return;
   }
   await loadDocs();

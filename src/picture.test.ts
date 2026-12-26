@@ -6,6 +6,7 @@ import {
   comparePicture,
   cutPictures,
   drawPart,
+  firstPictures,
   goodView,
   GREY,
   LINE,
@@ -94,6 +95,28 @@ describe("readStl", () => {
     const odd = bar.slice(0);
     new DataView(odd).setFloat32(84 + 12, NaN, true);
     expect(readStl(odd)).toBeNull();
+  });
+});
+
+describe("the pictures of the first page", () => {
+  it("are a part, the same on a plate, and with something new", () => {
+    const pictures = firstPictures(160, 110) ?? [];
+    const counts = pictures.map((pixels) => {
+      const count: Record<string, number> = {};
+      for (let at = 0; at < 160 * 110; at++) {
+        if (!pixels[4 * at + 3]) continue;
+        const name = colourAt(pixels, at);
+        count[name] = (count[name] ?? 0) + 1;
+      }
+      return count;
+    });
+    expect(counts).toHaveLength(3);
+    const all = counts.map((c) => Object.values(c).reduce((a, b) => a + b, 0));
+    expect(all[0]).toBeGreaterThan(1000);
+    expect(all[1]).toBeGreaterThan(all[0] + 1000);
+    expect(counts.map((c) => (c.BLUE ?? 0) > 200)).toEqual([false, false, true]);
+    // The plate stays where it is.
+    expect(pictures[1].slice(-4 * 160 * 30)).toEqual(pictures[2].slice(-4 * 160 * 30));
   });
 });
 

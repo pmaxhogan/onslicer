@@ -202,6 +202,9 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   it. That advice says to delete pieces, and later the same names can be good ones.
 - What the page changes by itself (a list, an error line) goes through `press.whenReleased`: a button that is made again or
   moved while it is pressed gets no click.
+- As long as nothing of any sign-in is stored (`neverSignedIn`), the documents view is a first page with one button, and
+  the settings do not open by themselves; a pick or a pasted link opens them and reads nothing. Half of a sign-in, or one
+  that ran out, is not "never". A debug build with `ONSLICER_FAKE_ONSHAPE` has no sign-in stored either: it shows the page.
 - The menu item's address can be opened by any web page: it only fills in the send screen, one at a time (the page ends
   it with `pick_closed`), and with API keys nothing is read from Onshape before a click. Never log its user or company
   id.

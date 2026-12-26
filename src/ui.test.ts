@@ -16,6 +16,7 @@ import {
   fmtDate,
   fmtWhen,
   keyUsageSummary,
+  neverSignedIn,
   plural,
   refreshSummary,
   secretPlaceholder,
@@ -124,6 +125,22 @@ describe("elementTypeLabel", () => {
     expect(elementTypeLabel({ elementType: "BLOB", name: "Bracket.stl" })).toBe("stl");
     expect(elementTypeLabel({ elementType: "BLOB", name: "README" })).toBe("file");
     expect(elementTypeLabel({ elementType: "ASSEMBLY", name: "Asm" })).toBe("assembly");
+  });
+});
+
+describe("neverSignedIn", () => {
+  it("is only when nothing at all is stored", () => {
+    for (const mode of ["password", "session", "apiKey"] as const) {
+      expect(neverSignedIn(auth({ mode }))).toBe(true);
+      // Part of a sign-in, or one of another kind: somebody was here before.
+      for (const some of [
+        { username: "a@b.c" },
+        { hasPassword: true },
+        { hasSession: true },
+        { hasApiKeys: true },
+      ])
+        expect(neverSignedIn(auth({ mode, ...some }))).toBe(false);
+    }
   });
 });
 
