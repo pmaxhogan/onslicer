@@ -1,0 +1,460 @@
+// @vitest-environment jsdom
+// The page as it is, with a made-up engine behind it. There is no layout here: what moves
+// and what is in view can only be seen in a browser.
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CallStats, Doc, LibraryView, Part } from "./types";
+
+type Args = Record<string, unknown>;
+type Answer = (args: Args) => unknown;
+
+const html = readFileSync("src/index.html", "utf8").replace(/<script.*?<\/script>/gs, "");
+const forever = () => new Promise(() => {});
+const settle = async () => {
+  for (let i = 0; i < 12; i++) await new Promise((done) => setTimeout(done));
+};
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47]).buffer;
+const NONE = new ArrayBuffer(0);
+
+const doc = (n: number): Doc => ({
+  id: `d${n}`,
+  name: `box ${n}`,
+  modifiedAt: "2026-12-01T00:00:00Z",
+  workspaceId: "w",
+  thumbHref: `https://cad.onshape.com/d${n}`,
+});
+const tab = (n: number) => ({
+  id: `e${n}`,
+  name: `parts ${n}`,
+  elementType: "PARTSTUDIO",
+  dataType: null,
+  microversionId: "m",
+  printable: true,
+  thumbHref: null as string | null,
+});
+const part = (n: number): Part => ({
+  partId: `p${n}`,
+  name: `lid ${n}`,
+  bodyType: "solid",
+  isMesh: false,
+  thumbHref: `https://cad.onshape.com/p${n}`,
+});
+const stats: CallStats = {
+  session: 0,
+  total: 0,
+  since: null,
+  keys: { today: 0, year: 0, limit: 1, dayBudget: 1, refused: false },
+  requests: {},
+  usedUp: null,
+  pausedSecs: null,
+};
+const list = (items: unknown[]) => ({ fetchedAt: "2026-12-01T00:00:00Z", items, fromCache: true });
+
+// A tetrahedron as a binary STL file.
+function mesh(size: number): ArrayBuffer {
+  const [o, x, y, z] = [
+    [0, 0, 0],
+    [size, 0, 0],
+    [0, size, 0],
+    [0, 0, size],
+  ];
+  const faces = [
+    [o, y, x],
+    [o, x, z],
+    [o, z, y],
+    [x, y, z],
+  ];
+  const file = new ArrayBuffer(84 + 50 * faces.length);
+  const data = new DataView(file);
+  data.setUint32(80, faces.length, true);
+  faces.forEach((face, i) =>
+    face.flat().forEach((v, k) => data.setFloat32(96 + 50 * i + 4 * k, v, true)),
+  );
+  return file;
+}
+
+// Everything that is observed is in view, but for what a test takes out.
+let outOfView = "";
+class InView {
+  constructor(private seen: IntersectionObserverCallback) {}
+  observe(target: Element): void {
+    const entry = { target, isIntersecting: true } as IntersectionObserverEntry;
+    // Not at once: a row is observed before it is put into the page.
+    setTimeout(() => {
+      if (outOfView && target.closest(outOfView)) return;
+      this.seen([entry], this as unknown as IntersectionObserver);
+    });
+  }
+  unobserve(): void {}
+  disconnect(): void {}
+}
+
+const all = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)];
+function one(selector: string): HTMLElement {
+  const found = document.querySelector<HTMLElement>(selector);
+  if (!found) throw new Error(`no ${selector}`);
+  return found;
+}
+const mouse = (what: "pointerdown" | "pointerup") => dispatchEvent(new PointerEvent(what));
+
+let calls: { command: string; args: Args }[] = [];
+const asked = (command: string) => calls.filter((c) => c.command === command);
+let answers: Record<string, Answer> = {};
+let pen: () => object | null;
+
+async function start(own: Record<string, Answer>, keys = false): Promise<void> {
+  answers = {
+    get_check_status: ({ after }) =>
+      after === null ? { version: 1, stale: [], perProject: [] } : forever(),
+    list_slicers: () => ({ slicers: [], selected: null }),
+    get_project_settings: () => ({ library: null, updates: "onClick", objects: "perPart" }),
+    get_auto_save: () => false,
+    get_auth_settings: () => ({
+      mode: keys ? "apiKey" : "session",
+      hasApiKeys: keys,
+      username: "",
+      hasPassword: false,
+      hasSession: !keys,
+    }),
+    get_docs: () => ({ ...list([1, 2, 3, 4, 5].map(doc)), newCalls: 0 }),
+    get_call_stats: () => stats,
+    list_projects: () => ({ library: "/lib", projects: [] }),
+    get_thumb: () => PNG,
+    get_elements: () => ({ ...list([tab(1), tab(2)]), docModifiedAt: null, withThumbs: true }),
+    peek_parts: () => null,
+    peek_inputs: () => null,
+    get_parts: ({ elementId }) => list([part(elementId === "e1" ? 1 : 2)]),
+    get_project_tool: () => ({ template: "t", missing: null, canAdd: true }),
+    get_send_pictures: () => true,
+    get_item_thumb: () => NONE,
+    get_part_mesh: () => NONE,
+    ...own,
+  };
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (url.startsWith("/api/pending")) return forever();
+    if (url === "/api/health") return Response.json({ version: "1" });
+    const command = url.replace("/api/call/", "");
+    const args = JSON.parse(String(init.body)) as Args;
+    calls.push({ command, args });
+    try {
+      const answer = await (answers[command]?.(args) ?? null);
+      return answer instanceof ArrayBuffer ? new Response(answer) : Response.json(answer);
+    } catch (e) {
+      return Response.json({ error: String(e) }, { status: 422 });
+    }
+  });
+  await import("./main");
+  await settle();
+}
+
+beforeEach(() => {
+  vi.resetModules();
+  calls = [];
+  pen = () => ({ putImageData() {}, clearRect() {}, fillText() {} });
+  document.documentElement.innerHTML = html.replace(/^[^]*?<html[^>]*>/, "");
+  sessionStorage.clear();
+  history.replaceState(null, "", "/?embedded=1#token=t");
+  vi.stubGlobal("IntersectionObserver", InView);
+  outOfView = "";
+  vi.stubGlobal("ImageData", class {});
+  Object.assign(HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) {
+      this.open = true;
+    },
+    close(this: HTMLDialogElement) {
+      this.open = false;
+      this.dispatchEvent(new Event("close"));
+    },
+  });
+  HTMLCanvasElement.prototype.getContext = (() => pen()) as never;
+  vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:picture");
+});
+
+// The page of one test must not go on in the next one.
+afterEach(() => {
+  const last = Number(window.setTimeout(() => {}));
+  for (let id = 1; id <= last; id++) window.clearTimeout(id);
+});
+
+// Answers that are given by hand, in the order they were asked for.
+function byHand() {
+  const waiting: { args: Args; give: (answer: unknown) => void }[] = [];
+  const answer: Answer = (args) => new Promise((give) => waiting.push({ args, give }));
+  const next = async (what: unknown) => {
+    waiting.shift()?.give(what);
+    await settle();
+  };
+  return { waiting, answer, next };
+}
+
+describe("pictures from Onshape", () => {
+  it("do not hold up a click, and those of an opened document go first", async () => {
+    const pictures = byHand();
+    const ofTabs = byHand();
+    await start({
+      get_thumb: pictures.answer,
+      get_item_thumb: ofTabs.answer,
+      get_elements: () => list([{ ...tab(1), thumbHref: "https://cad.onshape.com/e1" }]),
+    });
+    expect(all("#grid .card")).toHaveLength(5);
+    // The browser has six connections, and two are taken for good.
+    expect(pictures.waiting).toHaveLength(2);
+
+    all("#grid .card")[4].click();
+    await settle();
+    expect(all("#dlg-body .card.item")).toHaveLength(1);
+    expect(ofTabs.waiting).toHaveLength(0);
+    await pictures.next(PNG);
+    expect(ofTabs.waiting).toHaveLength(1);
+    expect(asked("get_thumb")).toHaveLength(2);
+
+    await ofTabs.next(PNG);
+    expect(all("#dlg-body .card.item img")).toHaveLength(1);
+    for (let i = 0; i < 4; i++) await pictures.next(PNG);
+    expect(all("#grid img")).toHaveLength(5);
+  });
+
+  it("are not asked for any more for a document that was closed", async () => {
+    const pictures = byHand();
+    await start({
+      get_thumb: pictures.answer,
+      get_elements: () => list([{ ...tab(1), thumbHref: "https://cad.onshape.com/e1" }]),
+    });
+    all("#grid .card")[0].click();
+    await settle();
+    one("#dlg-close").click();
+    for (let i = 0; i < 5; i++) await pictures.next(PNG);
+    expect(asked("get_item_thumb")).toHaveLength(0);
+    // Opened again, it has its picture.
+    all("#grid .card")[0].click();
+    await settle();
+    expect(asked("get_item_thumb")).toHaveLength(1);
+  });
+
+  it("are missed in a line that comes when no button of the mouse is held", async () => {
+    const refused = { ...stats, usedUp: "none left (402)" };
+    let now: CallStats = refused;
+    await start({
+      get_call_stats: () => now,
+      get_thumb: ({ doc }) => {
+        if ((doc as Doc).id === "d1") return PNG;
+        throw "none left (402)";
+      },
+    });
+    const line = one("#grid + .no-pictures");
+    // The page waits a moment, as many can fail together.
+    await vi.waitFor(() => expect(line.hidden).toBe(false));
+    expect(line.textContent).toBe("No new pictures: none left (402). Refresh tries again.");
+
+    mouse("pointerdown");
+    now = stats;
+    one("#refresh").click();
+    await settle();
+    expect(line.hidden).toBe(false);
+    mouse("pointerup");
+    await settle();
+    expect(line.hidden).toBe(true);
+  });
+});
+
+describe("the line about missing pictures", () => {
+  it("goes when the pause that Onshape wanted is over", async () => {
+    let now: CallStats = { ...stats, pausedSecs: 0.1 };
+    await start({ get_call_stats: () => now });
+    const line = one("#grid + .no-pictures");
+    expect(line.hidden).toBe(false);
+    expect(line.textContent).toContain("too many requests (429)");
+    // Whatever the start of the page still asks for.
+    await new Promise((done) => setTimeout(done, 250));
+    now = stats;
+    await vi.waitFor(() => expect(line.hidden).toBe(true));
+  });
+});
+
+describe("the page to send parts", () => {
+  const open = async (n: number) => {
+    if (!all("#dlg-body .send").length) {
+      all("#grid .card")[0].click();
+      await settle();
+    }
+    all("#dlg-body .dgrid > .card .send")[n].click();
+    await settle();
+  };
+
+  it("opens its list at the top", async () => {
+    await start({});
+    await open(0);
+    one("#send-parts").scrollTop = 120;
+    one("#send-close").click();
+    await open(1);
+    expect(one("#send-parts").textContent).toContain("lid 2");
+    expect(one("#send-parts").scrollTop).toBe(0);
+  });
+
+  it("has its pictures also when it was closed while they waited, and opened again", async () => {
+    const pictures = byHand();
+    // Its cards ask for the same pictures.
+    outOfView = "#dlg";
+    await start({
+      get_thumb: pictures.answer,
+      get_item_thumb: ({ mayAsk }) => (mayAsk ? PNG : NONE),
+    });
+    await open(0);
+    one("#send-close").click();
+    await open(0);
+    expect(all("#send-parts img")).toHaveLength(0);
+    await pictures.next(PNG);
+    expect(all("#send-parts img")).toHaveLength(1);
+    expect(asked("get_item_thumb").filter((c) => c.args.mayAsk)).toHaveLength(1);
+  });
+
+  it("offers its pictures, also when the one before was slow and a button is held", async () => {
+    const first = byHand();
+    await start(
+      {
+        get_part_mesh: (args) => ((args.part as Part).partId === "p1" ? first.answer(args) : NONE),
+      },
+      true,
+    );
+    await open(0);
+    one("#send-close").click();
+    mouse("pointerdown");
+    await open(1);
+    await first.next(NONE);
+    mouse("pointerup");
+    await settle();
+    expect(one("#send-pictures").hidden).toBe(false);
+    expect(one("#send-pictures").textContent).toContain("up to 1 API call");
+  });
+
+  it("says in the place of the button that Onshape refuses", async () => {
+    let now = stats;
+    const picture = byHand();
+    await start(
+      {
+        get_call_stats: () => now,
+        get_item_thumb: (args) => (args.mayAsk ? picture.answer(args) : NONE),
+      },
+      true,
+    );
+    await open(0);
+    const note = one("#send-pictures + #send-pictures-note");
+    expect(note.hidden).toBe(true);
+    one("#send-pictures").click();
+    now = { ...stats, usedUp: "none left (402)" };
+    await picture.next(Promise.reject("none left (402)"));
+    expect(note.hidden).toBe(false);
+    expect(note.textContent).toBe("No new pictures: no API calls left (402)");
+    expect(note.title).toContain("Refresh tries again");
+    expect(one("#send-pictures").hidden).toBe(true);
+  });
+});
+
+describe("projects", () => {
+  const link = (n: number) => ({
+    id: `l${n}`,
+    source: { ...source, part_name: `lid ${n}` },
+    meshFile: `lid ${n}.stl`,
+    pieces: 0,
+    left: [],
+    state: "updateAvailable" as const,
+    newest: "2",
+  });
+  const source = {
+    kind: "part" as const,
+    document_id: "d1",
+    document_name: "box 1",
+    wvm: "w",
+    wvm_id: "w",
+    element_id: "e1",
+    element_name: "parts",
+    part_id: "p1",
+    part_name: "lid",
+    configuration: "",
+    configuration_label: "",
+    assembly: null,
+  };
+  const library: LibraryView = {
+    library: "/lib",
+    projects: [
+      {
+        path: "/lib/box/box.3mf",
+        name: "box",
+        folder: "box",
+        modifiedMs: 1,
+        links: [link(1), link(2)],
+        unreadable: 0,
+        error: null,
+        known: true,
+        pictureOld: false,
+      },
+    ],
+  };
+  const own = {
+    list_projects: () => library,
+    get_project_thumb: () => PNG,
+    get_kept_mesh: () => mesh(10),
+    get_new_mesh: () => mesh(20),
+  };
+
+  it("show the change of a part after one that could not be drawn", async () => {
+    await start(own);
+    const good = pen;
+    let first = true;
+    pen = () => {
+      if (!first) return good();
+      first = false;
+      return null;
+    };
+    one("#view-projects").click();
+    await settle();
+    expect(first).toBe(false);
+    expect(asked("get_new_mesh").map((c) => c.args.link)).toEqual(["l1", "l2"]);
+    expect(all(".change")[1].textContent).toContain("Blue is new");
+  });
+
+  it("keep the room for pictures in a question when there is no mesh", async () => {
+    const body = { part: "lid.stl_2", sizeBefore: [1, 1, 1], sizeAfter: [2, 2, 2] };
+    const unsure = {
+      link: "l1",
+      meshFile: "lid 1.stl",
+      unclear: false,
+      readings: [],
+      stuck: null,
+      replaced: [body],
+      replacedId: "a",
+      sizeBefore: [1, 1, 1],
+      sizeAfter: [2, 2, 2],
+      stayed: null,
+    };
+    const without = byHand();
+    await start({
+      ...own,
+      get_new_mesh: ({ link }) =>
+        one("#question").matches("[open]") ? without.answer({ link }) : NONE,
+      update_project: () => ({
+        updated: 0,
+        skipped: 0,
+        warnings: [],
+        outcome: { kind: "unsure", parts: [unsure] },
+        projectState: "s",
+      }),
+    });
+    one("#view-projects").click();
+    await settle();
+    one(".project .update").click();
+    await settle();
+    const line = one("#question-pictures");
+    const room = () => [
+      all("#question-parts canvas").length,
+      all("#question-parts .legend").length,
+      line.hidden,
+    ];
+    const before = room();
+    expect(before).toEqual([2, 1, false]);
+    await without.next(NONE);
+    expect(one("#question-parts dl").className).toContain("unpictured");
+    expect(room()).toEqual(before);
+    expect(line.style.visibility).toBe("hidden");
+  });
+});
