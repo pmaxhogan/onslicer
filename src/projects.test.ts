@@ -106,6 +106,21 @@ describe("projectHtml", () => {
     expect(projectHtml(box, "x")).not.toContain("was not updated");
   });
 
+  it("has a line for each of two parts of one name that were left", () => {
+    const left = [{ name: "shell.stl" }, { name: "shell.stl" }];
+    const html = projectHtml(project("x", [{ ...link({}), left }]), "x");
+    expect(html.match(/shell\.stl was not updated/g)).toHaveLength(2);
+  });
+
+  // Pieces of it can still be there, and would stay beside a part that is sent again.
+  it("does not advise to send a part again before a look at the plate", () => {
+    const html = projectHtml(project("x", [link({}, "noPart")]), "x");
+    const title = /class="chip noPart" title="([^"]*)"/.exec(html)?.[1] ?? "";
+    expect(title).not.toContain("send the part again to add it");
+    expect(title).toMatch(/open the project/i);
+    expect(title).toContain("pieces");
+  });
+
   it("shows how many an assembly has and opens the assembly's document", () => {
     const html = projectHtml(lamp, "x");
     expect(html).toContain("4x pin");

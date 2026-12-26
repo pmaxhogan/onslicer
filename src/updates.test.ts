@@ -564,6 +564,26 @@ describe("updatedText", () => {
   });
 });
 
+// `updated` counts the linked parts, `copies` all parts that got the new shape.
+it("tells linked parts from the copies that followed", () => {
+  const outcome = { kind: "done" as const, warnings: [] };
+  const rest = {
+    skipped: 0,
+    outcome,
+    warnings: [],
+    refused: [],
+    problems: [],
+    projectState: null,
+  };
+  const said = (updated: number, copies: number) => {
+    const done = { ...rest, updated, copies };
+    return updatedText(done, "box").text;
+  };
+  expect(said(1, 1)).toBe("1 part updated in box");
+  expect(said(1, 2)).toBe("1 linked part (2 copies) updated in box");
+  expect(said(2, 3)).toBe("2 linked parts (3 copies) updated in box");
+});
+
 it("says that a yes is kept, and does not count its part as updated", () => {
   const kept = 'lid.stl: your "Yes" is kept. The next update comes back to this file.';
   const done = { kind: "done" as const, warnings: [kept] };

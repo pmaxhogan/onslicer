@@ -731,6 +731,28 @@ describe("projects", () => {
     expect(asked("update_project")).toHaveLength(0);
   });
 
+  it("keep why nothing could be written, as in a locked folder", async () => {
+    const error = "cannot write lid.stl: Permission denied";
+    await start({
+      ...own,
+      update_project: () => ({
+        updated: 0,
+        skipped: 0,
+        warnings: [],
+        refused: [],
+        problems: [],
+        outcome: { kind: "failed", error },
+        projectState: null,
+      }),
+    });
+    one("#view-projects").click();
+    await settle();
+    one(".project .update").click();
+    await settle();
+    expect(one("#toast").textContent).toContain(error);
+    expect(one("#notes").textContent).toContain(error);
+  });
+
   it("show nothing for a part that is up to date, and read no mesh of it", async () => {
     await start(ofLinks({ ...link(1), state: "current" }));
     one("#view-projects").click();

@@ -955,6 +955,25 @@ mod tests {
         assert_eq!(said, expected);
     }
 
+    /// Copies of a part have the same name and get the same text.
+    #[test]
+    fn a_warning_about_two_objects_is_said_of_each() {
+        let left = |object: Option<&str>| {
+            let mut finding = json!({ "level": "warn", "name": "lid.stl", "text": "left" });
+            if let Some(object) = object {
+                finding["object_name"] = object.into();
+            }
+            finding
+        };
+        let said = |all: &[Value]| findings(&json!({ "findings": all }), &["warn"]);
+        // Nothing says that these are two.
+        assert_eq!(said(&[left(None), left(None)]), ["lid.stl: left"]);
+        assert_eq!(said(&[left(Some("box")), left(Some("box"))]).len(), 1);
+        let two = said(&[left(Some("box")), left(Some("lamp"))]);
+        assert_eq!(two.len(), 2, "{two:?}");
+        assert!(two[0].contains("box") && two[1].contains("lamp"), "{two:?}");
+    }
+
     #[test]
     fn older_tools_can_do_less() {
         let of = |v: Value| Abilities::of(&v);
