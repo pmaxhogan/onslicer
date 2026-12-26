@@ -407,11 +407,12 @@ pub mod tests {
             body_type: "solid".into(),
             is_mesh: false,
             thumb_href: None,
+            one_shape: false,
             source: None,
         }
     }
 
-    fn instance(id: &str, name: &str, part_id: &str, configuration: &str) -> Part {
+    pub fn instance(id: &str, name: &str, part_id: &str, configuration: &str) -> Part {
         Part {
             source: Some(ItemSource {
                 document_id: "doc1".into(),

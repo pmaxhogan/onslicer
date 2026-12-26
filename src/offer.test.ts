@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import { firstOf, Offer } from "./offer";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { firstOf, noPictures, Offer } from "./offer";
 
 describe("a picture that is on this computer", () => {
   it("is the first one that a way finds, and the ways after it are not tried", async () => {
@@ -13,9 +13,13 @@ describe("a picture that is on this computer", () => {
 
 describe("pictures that cost limited calls", () => {
   const rows = (n: number, from = 1) => Array.from({ length: n }, (_, i) => from + i);
-  const offer = (missing: number[], inView: number[]) => {
-    const o = new Offer<number>();
-    missing.forEach((row) => o.missing(row));
+  const USED_UP = "the limit is used up (402). Sign in without keys";
+  // What the engine says of Onshape.
+  let usedUp: string | null = null;
+  beforeEach(() => void (usedUp = null));
+  const offer = (missing: number[], inView: number[], picture = (row: number) => `p${row}`) => {
+    const o = new Offer<number>(async () => usedUp);
+    missing.forEach((row) => o.missing(row, picture(row)));
     inView.forEach((row) => o.view(row, true));
     return o;
   };
@@ -58,7 +62,10 @@ describe("pictures that cost limited calls", () => {
     const ask = (row: number) =>
       o.inTurn(async () => {
         asked.push(row);
-        if (row === 2) throw "the limit is used up (402). Sign in without keys";
+        if (row === 2) {
+          usedUp = USED_UP;
+          throw USED_UP;
+        }
         return `picture ${row}`;
       });
     o.taken([1, 2, 3]);
@@ -69,7 +76,10 @@ describe("pictures that cost limited calls", () => {
       "failed",
       null,
     ]);
-    expect(o.refusal).toBe("No pictures: the limit is used up (402). Sign in without keys");
+    expect(o.refusal).toBe(noPictures(USED_UP));
+    expect(o.refusal).toBe(
+      "No new pictures: the limit is used up (402). Sign in without keys. Refresh tries again.",
+    );
     // Nothing is offered nor asked for any more, also not by a click from before.
     expect(o.now()).toBeNull();
     expect(await ask(4)).toBeNull();
@@ -89,12 +99,47 @@ describe("pictures that cost limited calls", () => {
   it("without keys are asked for at once, until Onshape refuses", async () => {
     const o = offer([], []);
     const slow = o.unlessRefused(async () => "picture");
-    const refused = o.unlessRefused(() => Promise.reject(new Error("used up (402)")));
+    usedUp = USED_UP;
+    const refused = o.unlessRefused(() => Promise.reject(new Error(USED_UP)));
     await expect(refused).rejects.toThrow("402");
     expect(await slow).toBe("picture");
     const ask = vi.fn(async () => "picture");
     expect(await o.unlessRefused(ask)).toBeNull();
     expect(ask).not.toHaveBeenCalled();
+  });
+
+  it("are not offered at all when it is known before that Onshape refuses", async () => {
+    usedUp = USED_UP;
+    const o = offer([1, 2], [1, 2]);
+    await o.check();
+    expect(o.now()).toBeNull();
+    expect(o.refusal).toContain(USED_UP);
+    // The next time the page is opened Onshape may take requests again.
+    usedUp = null;
+    const later = offer([1, 2], [1, 2]);
+    await later.check();
+    expect(later.now()?.rows).toEqual([1, 2]);
+    expect(later.refusal).toBe("");
+  });
+
+  it("are offered when the engine cannot say whether Onshape refuses", async () => {
+    const o = new Offer<number>(() => Promise.reject(new Error("no engine")));
+    o.missing(1, "p");
+    o.view(1, true);
+    await o.check();
+    expect(o.now()?.rows).toEqual([1]);
+  });
+
+  it("are counted once when several rows show the same one", () => {
+    // Rows 1, 2 and 9 are instances of one part.
+    const o = offer([1, 2, 3, 9], [1, 2, 3], (row) => (row === 3 ? "other" : "same"));
+    expect(o.now()).toEqual({
+      rows: [1, 2, 3, 9],
+      label: "Show pictures (uses up to 2 API calls)",
+    });
+    o.taken([1, 2, 3, 9]);
+    o.view(9, true);
+    expect(o.now()).toBeNull();
   });
 
   it("follow what is in view, but what was offered stays what a click gets", () => {

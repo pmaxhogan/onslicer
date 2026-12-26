@@ -842,6 +842,16 @@
         display: block !important;
         visibility: hidden;
       }
+      /* Only documents have pictures from Onshape, projects do not. */
+      .used-up:has(+ #grid[hidden]) {
+        display: none;
+      }
+      .used-up {
+        max-width: 1400px;
+        margin: 0 auto;
+        padding: 12px 22px 0;
+      }
+      .used-up,
       #send-pictures-note {
         color: var(--muted);
         font-size: 13px;
@@ -1077,6 +1087,7 @@
       </div>
     </div>
 
+    <div class="used-up hint" hidden></div>
     <div id="grid"></div>
     <div id="projects" hidden>
       <div id="doc-filter" hidden>
@@ -1109,6 +1120,7 @@
         </button>
         <button id="dlg-close">&#x2715;</button>
       </div>
+      <div class="used-up hint" hidden></div>
       <div class="dlg-body" id="dlg-body"></div>
     </dialog>
 

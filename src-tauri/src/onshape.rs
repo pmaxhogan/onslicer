@@ -2,7 +2,7 @@
 //! disabled, manual redirect following that keeps auth only on onshape.com,
 //! and the API call counter.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -191,8 +191,10 @@ pub struct Onshape {
     waf_lock: AsyncMutex<()>,
     /// Set by a 429: background work leaves Onshape alone until then.
     paused_until: Mutex<Option<Instant>>,
-    /// The last answer was a 402.
-    out_of_calls: AtomicBool,
+    /// The text for the last answer, when it was a 402.
+    used_up: Mutex<Option<&'static str>>,
+    /// Pictures with API keys are asked for one after another.
+    pub picture_turns: AsyncMutex<()>,
 }
 
 impl Onshape {
@@ -205,13 +207,23 @@ impl Onshape {
             waf_agent: Mutex::new(None),
             waf_lock: AsyncMutex::new(()),
             paused_until: Mutex::new(None),
-            out_of_calls: AtomicBool::new(false),
+            used_up: Mutex::new(None),
+            picture_turns: AsyncMutex::new(()),
         }
     }
 
-    /// Whether Onshape refuses every request because the account has none left.
-    pub fn refused(&self) -> bool {
-        self.out_of_calls.load(Ordering::Relaxed)
+    /// Why Onshape refuses every request, when the account has none left.
+    pub fn used_up(&self) -> Option<&'static str> {
+        *self.used_up.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set_used_up(&self, why: Option<&'static str>) {
+        *self.used_up.lock().unwrap_or_else(|e| e.into_inner()) = why;
+    }
+
+    /// The sign-in was changed: what Onshape said about the one before is over.
+    pub fn start_over(&self) {
+        self.set_used_up(None);
     }
 
     fn pause(&self, wait: Duration) {
@@ -396,23 +408,19 @@ impl Onshape {
                 ));
             }
             if onshape && status == StatusCode::PAYMENT_REQUIRED {
-                self.out_of_calls.store(true, Ordering::Relaxed);
-                // The page knows both texts by their "(402)" (`offer.ts`).
-                if metered {
+                let why = if metered {
                     self.note_limit_hit(app);
-                    return Err(
-                        "Onshape says this account's yearly API call limit is used up (402). \
-                         Signing in without API keys (Settings) is not limited"
-                            .into(),
-                    );
-                }
-                return Err(
-                    "this Onshape account has used up its API call allocation (402)".into(),
-                );
+                    "Onshape says this account's yearly API call limit is used up (402). \
+                     Signing in without API keys (Settings) is not limited"
+                } else {
+                    "Onshape says this account has no API calls left (402)"
+                };
+                self.set_used_up(Some(why));
+                return Err(why.into());
             }
             if onshape && status.as_u16() < 400 {
                 self.count_call(app, metered);
-                self.out_of_calls.store(false, Ordering::Relaxed);
+                self.set_used_up(None);
                 auth.note_response_cookies(res.headers(), session.as_ref());
                 if let Some(t) = waf::token_from_response(res.headers()) {
                     self.set_waf_token(t);
@@ -540,6 +548,7 @@ impl Onshape {
             since: get(settings::API_CALLS_SINCE).and_then(|v| v.as_str().map(String::from)),
             keys: self.key_usage(app),
             requests: store.as_deref().map(request_log).unwrap_or_default(),
+            used_up: self.used_up(),
         }
     }
 

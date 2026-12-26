@@ -3,7 +3,7 @@ import { check } from "@tauri-apps/plugin-updater";
 import * as api from "./api";
 import { configFormHtml, picksFrom } from "./config";
 import { Host, type ApplyResult } from "./host";
-import { firstOf, Offer } from "./offer";
+import { firstOf, noPictures, Offer } from "./offer";
 import { ifFree, isLink, pickTarget, readsAtOnce } from "./pick";
 import { problem, sendRows, sendTargets, sentText, type SendRow } from "./send";
 import {
@@ -408,7 +408,7 @@ async function openSend(entry: Entry, part: Part | null): Promise<boolean> {
   const label = sending.configuration?.label;
   $("#send-title").textContent = `Send ${entry.el.name}${label ? ` (${label})` : ""} to a project`;
   $("#send-all-row").hidden = rows.length < 2;
-  const pictured = pictures && rows.some((r) => r.parts[0].thumbHref);
+  const pictured = pictures && rows.some(({ parts: [p] }) => p.thumbHref || p.source);
   $("#send-parts").innerHTML = rows
     .map((r, i) => {
       const on = !part || r.parts.some((p) => p.partId === part.partId);
@@ -667,10 +667,19 @@ function fillThumb(
       img.alt = "";
       placeholder.replaceWith(img);
     })
-    .catch(noPreview);
+    .catch(() => {
+      noPreview();
+      metaSoon();
+    });
 }
 
 let docsMeta = "";
+let metaTimer: ReturnType<typeof setTimeout> | undefined;
+// Many pictures can fail together.
+function metaSoon(): void {
+  clearTimeout(metaTimer);
+  metaTimer = setTimeout(() => void updateMeta().catch(() => {}), 200);
+}
 
 async function updateMeta(): Promise<void> {
   const c = await api.getCallStats();
@@ -680,6 +689,11 @@ async function updateMeta(): Promise<void> {
   meta.title =
     `${c.total} API calls counted by onslicer${since}. ` +
     "Authoritative count: cad.onshape.com/user/developer";
+  // Once for all pictures of a page, for as long as Onshape refuses.
+  for (const line of document.querySelectorAll<HTMLElement>(".used-up")) {
+    line.hidden = !c.usedUp;
+    setText(line, c.usedUp ? noPictures(c.usedUp) : "");
+  }
 }
 
 function showDocs(data: DocsResult): void {
@@ -1025,6 +1039,8 @@ async function askQuestion(name: string, asked: Question, meshes?: Meshes): Prom
   return answer;
 }
 
+let openings = 0;
+
 // The pictures of the parts that can be sent, for the rows in view: what is on this
 // computer, else from Onshape. Where its calls are limited, only after a click.
 function showSendPictures(opened: Sending): void {
@@ -1036,7 +1052,8 @@ function showSendPictures(opened: Sending): void {
     [...list.querySelectorAll<HTMLElement>("label")].map((row, i) => [row, rows[i].parts[0]]),
   );
   const atOnce = readsAtOnce(authSettings);
-  const offer = new Offer<HTMLElement>();
+  const offer = new Offer<HTMLElement>(async () => (await api.getCallStats()).usedUp);
+  const checked = offer.check();
   const looked = new Set<HTMLElement>();
   let asking = 0;
   const askNow = async (part: Part) => {
@@ -1058,9 +1075,12 @@ function showSendPictures(opened: Sending): void {
       if (offer.refusal) showOffer();
     }
   };
+  // By opening: the last change of one must not take the place of the next one's while a
+  // button of the mouse is held.
+  const change = `send pictures ${++openings}`;
   // Label and click are changed together: a click costs what the button says.
   const showOffer = () =>
-    press.whenReleased("send pictures", () => {
+    press.whenReleased(change, () => {
       // A slow look for a picture can end after the page was opened for something else.
       if (sending !== opened) return;
       const now = offer.now();
@@ -1088,8 +1108,10 @@ function showSendPictures(opened: Sending): void {
           () => api.getDrawnPart(doc, el, chosen, part, drawMesh),
         ]);
         if (here) return here;
+        await checked;
         if (atOnce) return ask(part);
-        offer.missing(row);
+        if (!part.thumbHref) return null;
+        offer.missing(row, api.partPicture(doc, el, part));
         showOffer();
         return null;
       },

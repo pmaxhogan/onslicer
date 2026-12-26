@@ -14,6 +14,7 @@ mod mesh;
 mod model;
 mod names;
 mod onshape;
+mod pictures;
 mod pinned;
 mod project;
 mod quota;

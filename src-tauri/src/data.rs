@@ -27,12 +27,14 @@ use serde_json::{json, Value};
 use tauri::async_runtime::Mutex as AsyncMutex;
 use tauri::{AppHandle, Manager};
 
+use crate::auth::{self, AuthMode};
 use crate::configs::Configuration;
 use crate::embedded;
 use crate::files;
 use crate::model::*;
 use crate::names::{self, cleaned};
 use crate::onshape::{api_url, error_chain, Onshape, ANY, JSON_ACCEPT};
+use crate::pictures;
 use crate::selftest;
 use crate::settings::now_iso;
 use crate::updates;
@@ -579,6 +581,8 @@ struct RawPart {
     body_type: Option<String>,
     is_mesh: Option<bool>,
     thumbnail_info: Option<RawThumbnail>,
+    /// Empty when the part studio has no configurations.
+    configuration_id: Option<String>,
 }
 
 pub fn parts_path(app: &AppHandle, doc_id: &str, element_id: &str) -> Result<PathBuf, String> {
@@ -589,9 +593,11 @@ pub fn parts_path(app: &AppHandle, doc_id: &str, element_id: &str) -> Result<Pat
 
 /// A cached part list, unless it predates thumbnails (then it is refetched).
 async fn read_parts(path: &Path) -> Option<PartsCache> {
-    read_json::<PartsCache>(path)
+    let mut parts = read_json::<PartsCache>(path)
         .await
-        .filter(|p| p.with_thumbs)
+        .filter(|p| p.with_thumbs)?;
+    pictures::only_of_the_same_shape(&mut parts.items);
+    Some(parts)
 }
 
 /// Disk-cached part list or None. Never hits the API, so the dialog filter can
@@ -654,6 +660,7 @@ async fn fetch_parts(
                 body_type: p.body_type.unwrap_or_default(),
                 is_mesh: p.is_mesh.unwrap_or(false),
                 thumb_href: pick_thumb(p.thumbnail_info),
+                one_shape: p.configuration_id.is_some_and(|c| c.is_empty()),
             })
             .collect(),
     })
@@ -713,7 +720,8 @@ pub async fn get_configured_parts(
         let cached = read_json::<ConfiguredParts>(&path).await.filter(|c| {
             c.configuration == configuration && Some(&c.microversion) == el.microversion_id.as_ref()
         });
-        if let Some(c) = cached {
+        if let Some(mut c) = cached {
+            pictures::only_of_the_same_shape(&mut c.parts.items);
             return Ok(PartsResult {
                 data: c.parts,
                 from_cache: true,
@@ -782,7 +790,9 @@ pub async fn get_item_thumb(
             .await
         }
         Some(p) => {
-            let prefix = format!("{}-{}-{}", doc.id, el.id, part_file_id(&p.part_id));
+            let (tab, part) = pictures::shown(&el.id, p);
+            check_id("element", tab)?;
+            let prefix = format!("{}-{tab}-{}", doc.id, part_file_id(part));
             let href = p.thumb_href.as_deref();
             cached_thumb(app, PART_THUMBS, &prefix, href, may_ask).await
         }
@@ -809,34 +819,32 @@ async fn cached_thumb(
     };
     let key = thumb_key(prefix, Some(href));
     let path = data_path(app, &format!("{dir}/{key}.png"))?;
-    match tokio::fs::read(&path).await {
-        Ok(bytes) => return Ok(Some(bytes)),
-        Err(e) if e.kind() == ErrorKind::NotFound && !may_ask => return Ok(None),
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
-    }
-    // The page says where it is.
-    if !crate::onshape::is_onshape(&crate::onshape::api_url(href)?) {
-        return Err("that picture is not at Onshape".into());
-    }
-    let res = fetch(app, href, "image/png").await?;
-    if !res.status().is_success() {
-        return Ok(None);
-    }
-    let bytes = body_bytes(res).await?;
     let folder = data_path(app, dir)?;
-    if dir == PART_THUMBS {
-        files::write(&path, bytes.clone()).await?;
-        // The picture is there, whatever becomes of the old ones.
-        if let Err(e) = drop_older(&folder, prefix, PART_THUMBS_KEPT).await {
-            eprintln!("{e}");
+    let ask = async {
+        // The page says where it is.
+        if !crate::onshape::is_onshape(&crate::onshape::api_url(href)?) {
+            return Err("that picture is not at Onshape".into());
         }
-        return Ok(Some(bytes));
-    }
-    let old = format!("{prefix}-");
-    remove_matching(&folder, |name| name.starts_with(&old)).await?;
-    files::write(&path, bytes.clone()).await?;
-    Ok(Some(bytes))
+        let res = fetch(app, href, "image/png").await?;
+        if !res.status().is_success() {
+            return Ok(None);
+        }
+        body_bytes(res).await.map(Some)
+    };
+    let store = |bytes| async {
+        files::write(&path, bytes).await?;
+        let keep = if dir == PART_THUMBS {
+            PART_THUMBS_KEPT
+        } else {
+            1
+        };
+        drop_older(&folder, prefix, keep).await
+    };
+    let onshape = app.state::<Onshape>();
+    // Only calls with API keys are limited; the others can go out together.
+    let turns = (auth::mode(app)? == AuthMode::ApiKey).then_some(&onshape.picture_turns);
+    let used_up = || onshape.used_up();
+    pictures::kept_or_asked(&path, may_ask, turns, used_up, ask, store).await
 }
 
 // ---------- export ----------
@@ -1101,21 +1109,22 @@ async fn fetch_asm_items(
         .filter(|s| s.document_id == doc.id && s.wvm == "w")
         .map(|s| s.element_id.clone())
         .collect();
-    let mut thumbs: HashMap<(String, String), Option<String>> = HashMap::new();
+    let mut thumbs = HashMap::new();
     for studio in studios {
         // A part list that fails only costs the thumbnails.
         if let Ok(parts) = get_parts(app, doc, &studio, false).await {
             for p in parts.data.items {
-                thumbs.insert((studio.clone(), p.part_id), p.thumb_href);
+                thumbs.insert((studio.clone(), p.part_id), (p.thumb_href, p.one_shape));
             }
         }
     }
     for item in &mut items {
         if let Some(s) = &item.source {
             let key = (s.element_id.clone(), s.part_id.clone());
-            item.thumb_href = thumbs.get(&key).cloned().flatten();
+            (item.thumb_href, item.one_shape) = thumbs.get(&key).cloned().unwrap_or_default();
         }
     }
+    pictures::only_of_the_same_shape(&mut items);
     Ok(PartsCache {
         fetched_at: now_iso(),
         with_thumbs: true,

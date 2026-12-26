@@ -526,7 +526,7 @@ pub async fn check(app: &AppHandle, all: bool, background: bool) -> Result<Libra
     let result = CHECK
         .scope(background, find_changes(app, all, background))
         .await;
-    let refused = onshape.refused() || app.state::<Auth>().refused();
+    let refused = onshape.used_up().is_some() || app.state::<Auth>().refused();
     let outcome = match &result {
         _ if refused => Outcome::Refused,
         // Parts that failed are in `problems`; they do not hold up the rest.

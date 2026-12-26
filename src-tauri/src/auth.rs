@@ -499,6 +499,7 @@ pub async fn save_auth_settings(
         stored.username = u.trim().to_owned();
     }
     save_stored(&app, &stored)?;
+    app.state::<Onshape>().start_over();
 
     for (account, value) in [
         (ACCESS_KEY, &input.access_key),

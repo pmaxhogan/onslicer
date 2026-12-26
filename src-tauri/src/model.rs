@@ -71,6 +71,10 @@ pub struct Part {
     /// The 300x170 thumbnail, when Onshape has one for this part.
     #[serde(default)]
     pub thumb_href: Option<String>,
+    /// Its part studio has no configurations, so the part has this shape everywhere.
+    /// False also for "not known".
+    #[serde(default)]
+    pub one_shape: bool,
     /// Set on an assembly instance (listed under its assembly; `part_id` is
     /// then the instance's id): where its geometry comes from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -312,6 +316,8 @@ pub struct CallStats {
     pub since: Option<String>,
     pub keys: KeyUsage,
     pub requests: RequestLog,
+    /// Why Onshape refuses every request (402), as long as it does.
+    pub used_up: Option<&'static str>,
 }
 
 // ---------- pure helpers ----------
@@ -834,6 +840,7 @@ pub fn assembly_items(def: &AssemblyDef, doc_id: &str, workspace: &str) -> Vec<P
                 body_type,
                 is_mesh: false,
                 thumb_href: None,
+                one_shape: false,
                 source: Some(ItemSource {
                     document_id: i.document_id.clone(),
                     wvm: wvm.into(),

@@ -13,7 +13,7 @@
 // projects are in "library". A --data-dir is ignored.
 //
 // Two documents, "sample box" and "other box", each with a tab "parts" with
-// the part "lid", which has a picture. To change one, write a higher number, up to 59, into
+// the part "lid"; all of them have a picture. To change one, write a higher number, up to 59, into
 // <folder>/version-doc1 or <folder>/version-doc2: the lid gets 0.5 mm taller
 // with each. With ONSLICER_COUNTING_PARTS=50 a tab has 49 more parts, each with a
 // picture. With ONSLICER_COUNTING_KEYS=1 the sign-in is with made-up API keys, else with a
@@ -50,6 +50,7 @@ const document = (id) => ({
   name: names[id],
   modifiedAt: `2026-12-01T00:00:${String(version(id)).padStart(2, "0")}.000+00:00`,
   defaultWorkspace: { id: "ws1" },
+  thumbnail: thumbnail(id, "document"),
 });
 
 // The smallest PNG there is: one pixel. The page makes it larger.
@@ -69,7 +70,13 @@ const count = Number(process.env.ONSLICER_COUNTING_PARTS) || 1;
 const parts = (id) =>
   Array.from({ length: count }, (_, i) => {
     const [partId, name] = i ? [`P${i + 1}`, `part ${i + 1}`] : ["JHD", "lid"];
-    return { partId, name, bodyType: "solid", thumbnailInfo: thumbnail(id, partId) };
+    return {
+      partId,
+      name,
+      bodyType: "solid",
+      configurationId: "",
+      thumbnailInfo: thumbnail(id, partId),
+    };
   });
 
 const usedUp = (path) => {
@@ -92,7 +99,7 @@ function answer(path) {
       return { microversion: `mid${version(id)}` };
     case "elements": {
       const tab = { id: "e1", name: "parts", elementType: "PARTSTUDIO", type: "Part Studio" };
-      return [{ ...tab, microversionId: `t${version(id)}` }];
+      return [{ ...tab, microversionId: `t${version(id)}`, thumbnailInfo: thumbnail(id, "tab") }];
     }
     case "contents":
       return { folders: { groups: [] } };

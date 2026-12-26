@@ -55,7 +55,7 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   `commands.rs` Tauri commands, `selftest.rs`, `settings.rs`
 - For v2, in `src-tauri/src/`: `embedded.rs` arguments, start and state of the engine, `server.rs` its HTTP side (token,
   own origin only), `bridge.rs` command name -> command (a test keeps it equal to `api.ts` and `lib.rs`),
-  `receiver.rs` Onshape's menu item (port 47631) and pasted links, `configs.rs` configuration inputs and their encoding,
+  `receiver.rs` Onshape's menu item (port 47631) and pasted links, `configs.rs` configuration inputs and their encoding, `pictures.rs` when Onshape is asked for a picture,
   `names.rs` cleaning of every name from Onshape (a new field that holds one is read with it), `source.rs` / `pinned.rs` which part an export is of, and exports of one revision, `mesh.rs` STL fingerprint,
   `link.rs` the link data in a project, `library.rs` the projects and their states, `project.rs` making and changing
   them, `checks.rs` when to look for changes and what the page and the host are told of it, auto-save and "automatic"
@@ -175,8 +175,11 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   before its pictures are drawn. They show the part in Onshape, not what an update will write, and the page says so.
 - The pictures on the create page: first what is on this computer (`get_item_thumb` without `mayAsk`, or drawn from an
   export of the same version, `get_part_mesh`), else one request per part, for rows in view only. With API keys only after a
-  click on a button that says how many calls it can cost (`offer.ts`). `cache/thumbs/parts` keeps the last 3 versions of each. Onshape's first 402 ends
-  them until the page is opened again, so with keys they are asked for one after another.
+  click on a button that says how many calls it can cost (`offer.ts`). `cache/thumbs/parts` keeps the last 3 versions of each.
+- Every picture from Onshape goes through `pictures::kept_or_asked`: after a 402 none is asked for, in any mode, until
+  another call has succeeded or the sign-in is changed (`Onshape::used_up`, which the page gets with the call counts). With
+  keys they are asked for one after another. An instance in an assembly has the picture of its part only when the part
+  studio has no configurations (`Part::one_shape`): nothing tells which one a picture is of.
 - An update by the tool leaves the slicer's picture of the project as it was. That it is old is only in the times inside the
   file: the slicer writes `_rels/.rels` last, the tool never (`link::has_old_picture`).
 - Why a part was refused stays as a note only until an update of that project (by path: two can have one name) ends without
