@@ -14,6 +14,8 @@ only prints its usage.
   reads a 64-digit hex token as the first line of stdin, prints `{"port": ...}`, ends when stdin ends; its page is
   `http://127.0.0.1:<port>/?embedded=1#token=<token>`). `--help` and `--version` exit 0, anything else exits 2
 - `npm run build:web` - typecheck + Vite build into `dist/` (Rust builds need `dist/` to exist)
+- `src/main.test.ts` runs the page itself in jsdom with a made-up engine. It has no layout: whether something moves or is in
+  view can only be measured in a browser
 - `npm test` / `npm run lint` / `npm run format:check` / `npm run check:ascii`
 - `cd src-tauri && cargo fmt|clippy|test` - on the Windows desktop use the rustup toolchain in
   `~/.cargo/bin`: the Chocolatey cargo on PATH has no rustfmt/clippy and mixing the two in one
@@ -63,7 +65,7 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
 - For v2, in `src/`: `api.ts` is the only place that knows whether Tauri or HTTP is behind it, `engine.ts` HTTP,
   `host.ts` messages to the program around the page, `config.ts` the configuration form, `send.ts` / `projects.ts` /
   `updates.ts` / `pick.ts` the pure halves of sending, the list, updating and picks, `picture.ts` pictures of parts,
-  `memo.ts` pictures that were loaded, `offer.ts` pictures that wait for a click with API keys, `notes.ts` warnings that stay, `press.ts` what waits while a mouse button is held
+  `memo.ts` pictures that were loaded, `line.ts` few requests at a time, the window in front first, `offer.ts` pictures that wait for a click with API keys, `notes.ts` warnings that stay, `press.ts` what waits while a mouse button is held
 - `.github/workflows/` - `ci.yml` (js, rust on Windows and macOS, coverage jobs on PRs and main), `build.yml`
   (release after green ci on main, Windows first, then macOS into the same release), Dependabot auto-merge
 
@@ -178,10 +180,13 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   export of the same version, `get_part_mesh`), else one request per part, for rows in view only. With API keys only after a
   click on a button that says how many calls it can cost (`offer.ts`). `cache/thumbs/parts` keeps the last 3 versions of each.
 - Every picture from Onshape goes through `pictures::kept_or_asked`: after a 402 none is asked for, in any mode, until
-  another call has succeeded or the sign-in is changed (`Onshape::used_up`, which the page gets with the call counts). With
-  keys they are asked for one after another. An instance in an assembly has the picture of its part only when the part
+  another call has succeeded or the sign-in is changed (`Onshape::used_up`, which the page gets with the call counts), and
+  after a 429 none for as long as Onshape wants. With keys they are asked for one after another. An instance in an assembly has the picture of its part only when the part
   studio has no configurations (`Part::one_shape`): the id that Onshape gives for the one of a picture cannot be compared
   with an instance's.
+- In the page, every picture from Onshape goes through one `Line` (`line.ts`, used in `api.ts`): a web view has six
+  connections to the engine, two are taken for good, and a click must not wait behind forty pictures. What is on this
+  computer does not go through it.
 - An update by the tool leaves the slicer's picture of the project as it was. That it is old is only in the times inside the
   file: the slicer writes `_rels/.rels` last, the tool never (`link::has_old_picture`).
 - Why a part was refused stays as a note only until an update of that project (by path: two can have one name) ends without
