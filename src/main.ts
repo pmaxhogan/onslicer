@@ -69,6 +69,7 @@ import {
   refreshSummary,
   secretPlaceholder,
   selectedSlicer,
+  setText,
   slicerName,
   slicerOptionLabel,
   tabLayout,
@@ -355,8 +356,8 @@ function updateSendForm(): void {
   const open = $<HTMLButtonElement>("#send-open");
   const only = $<HTMLButtonElement>("#send-only");
   const verb = isNew ? "Create" : "Add";
-  open.textContent = `${verb} and open`;
-  only.textContent = verb;
+  setText(open, `${verb} and open`);
+  setText(only, verb);
   const blocked = on === 0 || Boolean(projectTool?.missing);
   open.disabled = only.disabled = blocked;
 }

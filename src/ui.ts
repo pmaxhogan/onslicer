@@ -37,6 +37,12 @@ export function esc(s: string | null | undefined): string {
   return (s ?? "").replace(/[&<>"]/g, (c) => ESCAPES[c] ?? c);
 }
 
+// Sets a text only when it is another one. When a field that was typed in is left
+// by pressing a button, a new text in that button would lose the click in WebKit.
+export function setText(el: { textContent: string | null }, text: string): void {
+  if (el.textContent !== text) el.textContent = text;
+}
+
 // What the expand button of a tab card lists, or null when it lists nothing.
 export function listWord(elementType: string): string | null {
   if (elementType === "PARTSTUDIO") return "parts";

@@ -19,6 +19,7 @@ import {
   refreshSummary,
   secretPlaceholder,
   selectedSlicer,
+  setText,
   slicerName,
   slicerOptionLabel,
   tabLayout,
@@ -312,5 +313,25 @@ describe("metered API calls", () => {
     const idle = { ...status, lastCheck: null, nextCheck: null, idle: "Not signed in." };
     expect(checksText(idle, {}, now)).toMatch(/^Not checked yet\. Not signed in\. .*today: 0,/);
     expect(checksText(null, {})).toContain("Not checked yet.");
+  });
+});
+
+describe("setText", () => {
+  it("leaves a text alone that is there already", () => {
+    let set = 0;
+    const button = {
+      text: "Create",
+      get textContent() {
+        return this.text;
+      },
+      set textContent(text: string) {
+        this.text = text;
+        set += 1;
+      },
+    };
+    setText(button, "Create");
+    expect(set).toBe(0);
+    setText(button, "Add");
+    expect([button.text, set]).toEqual(["Add", 1]);
   });
 });
