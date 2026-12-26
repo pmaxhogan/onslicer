@@ -182,12 +182,14 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   click on a button that says how many calls it can cost (`offer.ts`). `cache/thumbs/parts` keeps the last 3 versions of each.
 - Every picture from Onshape goes through `pictures::kept_or_asked`: after a 402 none is asked for, in any mode, until
   another call has succeeded or the sign-in is changed (`Onshape::used_up`, which the page gets with the call counts), and
-  after a 429 none for as long as Onshape wants. With keys they are asked for one after another. An instance in an assembly has the picture of its part only when the part
+  after a 429 none for as long as Onshape wants (5 s to 1 h). The open create page goes on by itself after two pauses, then
+  only after a click. With keys they are asked for one after another. An instance in an assembly has the picture of its part only when the part
   studio has no configurations (`Part::one_shape`): the id that Onshape gives for the one of a picture cannot be compared
   with an instance's.
 - In the page, every picture from Onshape goes through one `Line` (`line.ts`, used in `api.ts`): a web view has six
   connections to the engine, two are taken for good, and a click must not wait behind forty pictures. Three at a time leave
-  one for clicks: never more. What is on this
+  one for clicks: never more. A window that wants what another one waits for joins it (`Line.join`), so that what is in
+  front comes first. What is on this
   computer does not go through it.
 - An update by the tool leaves the slicer's picture of the project as it was. That it is old is only in the times inside the
   file: the slicer writes `_rels/.rels` last, the tool never (`link::has_old_picture`).
