@@ -468,6 +468,22 @@ describe("question", () => {
     });
   });
 
+  // Its numbers can be those of another part of the same file.
+  it("shows what the program around the page says, and no numbers beside it", () => {
+    const message = "The part changed a lot: only 66% of its surface is near where it was.";
+    const said = { ...unsure("a"), sizeBefore: [10, 10, 10], sizeAfter: [9, 9, 9], stayed: 0.82 };
+    const asked = question({ kind: "unsure", parts: [{ ...said, message, code: "" }] });
+    expect(asked?.parts[0].lines).toEqual([message]);
+    expect(asked?.parts[0].compare).toBeUndefined();
+    expect(asked?.text).toContain("wrong place");
+    expect(asked?.text).toContain("several parts");
+    expect(asked?.choices.map((c) => c.label)).toEqual(["Skip this part", "Update anyway"]);
+    // One that says nothing.
+    const silent = question({ kind: "unsure", parts: [{ ...said, message: "" }] });
+    expect(silent?.parts[0].lines).toHaveLength(3);
+    expect(silent?.text).not.toContain("several parts");
+  });
+
   it("has nothing to ask when it is done", () => {
     expect(question({ kind: "done", warnings: [] })).toBeNull();
   });

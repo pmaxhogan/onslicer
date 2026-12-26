@@ -487,25 +487,34 @@ export function question(outcome: Outcome, oneAnswer = false): Question | null {
         choices: [skip, apply("Continue")],
       };
     }
+    // The program around the page asks once for all parts of a file, and its numbers
+    // can be those of another one than its text is about. So never both, and no
+    // picture either.
+    const said = outcome.parts.some((p) => p.message && !asks(p));
     return {
-      text:
-        "You cut this in the slicer, and it changed a lot in Onshape since. " +
-        "The cuts may end up in the wrong place.",
+      text: said
+        ? "You cut this in the slicer, and it changed in Onshape since. The cuts may end up in " +
+          "the wrong place. Your answer can hold for several parts that came from a file of " +
+          "the same name."
+        : "You cut this in the slicer, and it changed a lot in Onshape since. " +
+          "The cuts may end up in the wrong place.",
       pictures: NOT_PROJECT,
       parts: outcome.parts.map((p) => ({
         name: partName(p.meshFile),
         link: p.link,
         // Without a size the tool did not find the part in the new mesh.
-        compare: asks(p) ? undefined : p.sizeAfter.length > 0,
+        compare: p.message || asks(p) ? undefined : p.sizeAfter.length > 0,
         lines: asks(p)
           ? [p.message ?? "", "The slicer asks you about this one."].filter(Boolean)
-          : [
-              `Before: ${size(p.sizeBefore)}`,
-              `After: ${size(p.sizeAfter)}`,
-              ...(p.stayed === null
-                ? []
-                : [`${Math.round(p.stayed * 100)}% of the old surface is still there`]),
-            ],
+          : p.message
+            ? [p.message]
+            : [
+                `Before: ${size(p.sizeBefore)}`,
+                `After: ${size(p.sizeAfter)}`,
+                ...(p.stayed === null
+                  ? []
+                  : [`${Math.round(p.stayed * 100)}% of the old surface is still there`]),
+              ],
       })),
       choices: [
         skip,
