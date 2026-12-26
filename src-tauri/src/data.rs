@@ -843,8 +843,8 @@ async fn cached_thumb(
     let onshape = app.state::<Onshape>();
     // Only calls with API keys are limited; the others can go out together.
     let turns = (auth::mode(app)? == AuthMode::ApiKey).then_some(&onshape.picture_turns);
-    let used_up = || onshape.used_up();
-    pictures::kept_or_asked(&path, may_ask, turns, used_up, ask, store).await
+    let refused = || onshape.no_pictures();
+    pictures::kept_or_asked(&path, may_ask, turns, refused, ask, store).await
 }
 
 // ---------- export ----------

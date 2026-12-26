@@ -27,10 +27,10 @@ use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, COOKIE};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::async_runtime::Mutex as AsyncMutex;
 use tauri::{AppHandle, Manager, State};
@@ -581,7 +581,28 @@ fn entry(account: &str) -> Result<keyring::Entry, String> {
     keyring::Entry::new(service, account).map_err(|e| e.to_string())
 }
 
+/// The sign-in to a made-up Onshape is made up too, and stays out of the real store.
+static MADE_UP: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+fn made_up() -> Option<MutexGuard<'static, BTreeMap<String, String>>> {
+    crate::onshape::stand_in()?;
+    Some(MADE_UP.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+fn set(account: &str, value: &str) -> Result<(), String> {
+    if let Some(mut secrets) = made_up() {
+        secrets.insert(account.into(), value.into());
+        return Ok(());
+    }
+    entry(account)?
+        .set_password(value)
+        .map_err(|e| format!("saving {account} to the credential store: {e}"))
+}
+
 fn get(account: &str) -> Result<Option<String>, String> {
+    if let Some(secrets) = made_up() {
+        return Ok(secrets.get(account).cloned());
+    }
     match entry(account)?.get_password() {
         Ok(v) => Ok(Some(v)),
         Err(keyring::Error::NoEntry) => Ok(None),
@@ -590,6 +611,10 @@ fn get(account: &str) -> Result<Option<String>, String> {
 }
 
 fn delete(account: &str) -> Result<(), String> {
+    if let Some(mut secrets) = made_up() {
+        secrets.remove(account);
+        return Ok(());
+    }
     match entry(account)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(format!("deleting {account} from the credential store: {e}")),
@@ -617,13 +642,9 @@ fn write_secret(account: &str, value: &str) -> Result<(), String> {
     delete_secret(account)?;
     let chunks = chunk(value, CHUNK_CHARS);
     for (i, c) in chunks.iter().enumerate() {
-        entry(&format!("{account}.{i}"))?
-            .set_password(c)
-            .map_err(|e| format!("saving {account} to the credential store: {e}"))?;
+        set(&format!("{account}.{i}"), c)?;
     }
-    entry(account)?
-        .set_password(&chunks.len().to_string())
-        .map_err(|e| format!("saving {account} to the credential store: {e}"))
+    set(account, &chunks.len().to_string())
 }
 
 fn delete_secret(account: &str) -> Result<(), String> {

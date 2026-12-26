@@ -75,7 +75,7 @@ pub fn check_stand_in() -> Result<(), String> {
 
 /// A made-up Onshape on this computer, to see what is asked and how often.
 /// Never in a release build: the sign-in goes there.
-fn stand_in() -> Option<&'static str> {
+pub fn stand_in() -> Option<&'static str> {
     static URL: LazyLock<Option<String>> = LazyLock::new(|| {
         let url = std::env::var(STAND_IN).ok()?;
         (cfg!(debug_assertions) && url.starts_with("http://127.0.0.1:")).then_some(url)
@@ -101,6 +101,13 @@ fn retry_after(headers: &HeaderMap) -> Option<Duration> {
 fn remaining(headers: &HeaderMap) -> Option<u32> {
     let left = headers.get("x-rate-limit-remaining")?.to_str().ok()?;
     left.trim().parse().ok()
+}
+
+fn too_many(wait: Duration) -> String {
+    format!(
+        "Onshape is getting too many requests (429) - try again in {}",
+        human(wait)
+    )
 }
 
 /// "45 s", "12 min", rounded up.
@@ -215,6 +222,32 @@ impl Onshape {
     /// Why Onshape refuses every request, when the account has none left.
     pub fn used_up(&self) -> Option<&'static str> {
         *self.used_up.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Why no picture is asked for now: after a 402 until another call succeeds, after
+    /// a 429 until the pause is over.
+    pub fn no_pictures(&self) -> Option<String> {
+        let used_up = self.used_up().map(String::from);
+        used_up.or_else(|| self.paused().map(too_many))
+    }
+
+    /// What an answer of Onshape says about the calls that are left. `metered`: it was
+    /// asked with API keys.
+    fn note_status(&self, status: StatusCode, metered: bool) -> Result<(), String> {
+        if status == StatusCode::PAYMENT_REQUIRED {
+            let why = if metered {
+                "Onshape says this account's yearly API call limit is used up (402). \
+                 Signing in without API keys (Settings) is not limited"
+            } else {
+                "Onshape says this account has no API calls left (402)"
+            };
+            self.set_used_up(Some(why));
+            return Err(why.into());
+        }
+        if status.as_u16() < 400 {
+            self.set_used_up(None);
+        }
+        Ok(())
     }
 
     fn set_used_up(&self, why: Option<&'static str>) {
@@ -402,25 +435,16 @@ impl Onshape {
                 }
                 let wait = wait.unwrap_or(DEFAULT_PAUSE);
                 self.pause(wait);
-                return Err(format!(
-                    "Onshape is getting too many requests (429) - try again in {}",
-                    human(wait)
-                ));
+                return Err(too_many(wait));
             }
-            if onshape && status == StatusCode::PAYMENT_REQUIRED {
-                let why = if metered {
+            if onshape {
+                if status == StatusCode::PAYMENT_REQUIRED && metered {
                     self.note_limit_hit(app);
-                    "Onshape says this account's yearly API call limit is used up (402). \
-                     Signing in without API keys (Settings) is not limited"
-                } else {
-                    "Onshape says this account has no API calls left (402)"
-                };
-                self.set_used_up(Some(why));
-                return Err(why.into());
+                }
+                self.note_status(status, metered)?;
             }
             if onshape && status.as_u16() < 400 {
                 self.count_call(app, metered);
-                self.set_used_up(None);
                 auth.note_response_cookies(res.headers(), session.as_ref());
                 if let Some(t) = waf::token_from_response(res.headers()) {
                     self.set_waf_token(t);
@@ -549,6 +573,7 @@ impl Onshape {
             keys: self.key_usage(app),
             requests: store.as_deref().map(request_log).unwrap_or_default(),
             used_up: self.used_up(),
+            paused_secs: self.paused().map(|p| p.as_secs_f64().ceil() as u64),
         }
     }
 
@@ -616,6 +641,49 @@ mod tests {
         assert!(left <= MAX_PAUSE && left > MAX_PAUSE - Duration::from_secs(5));
         o.pause(Duration::ZERO);
         assert_eq!(o.paused(), None);
+    }
+
+    #[test]
+    fn after_a_402_there_are_no_pictures_until_a_call_succeeds() {
+        for (metered, says) in [
+            (true, "yearly API call limit"),
+            (false, "no API calls left"),
+        ] {
+            let o = Onshape::new(http_client());
+            let after = |code: u16| {
+                let said = o.note_status(StatusCode::from_u16(code).unwrap(), metered);
+                (said.is_ok(), o.no_pictures())
+            };
+            assert_eq!(after(200), (true, None));
+            let said = o.note_status(StatusCode::PAYMENT_REQUIRED, metered);
+            let why = said.unwrap_err();
+            assert!(why.contains(says) && why.contains("(402)"), "{why}");
+            assert_eq!(o.used_up(), Some(why.as_str()));
+            // An answer that is no success says nothing about it.
+            for code in [401, 403, 404, 429, 500, 503] {
+                assert_eq!(after(code), (true, Some(why.clone())), "{code}");
+            }
+            assert_eq!(after(200), (true, None));
+            assert_eq!(after(402), (false, Some(why)));
+            assert_eq!(after(307), (true, None));
+            // So does another sign-in.
+            assert!(!after(402).0);
+            o.start_over();
+            assert_eq!(o.no_pictures(), None);
+        }
+    }
+
+    #[test]
+    fn after_a_429_there_are_no_pictures_until_the_pause_is_over() {
+        let o = Onshape::new(http_client());
+        o.pause(Duration::from_secs(45));
+        assert!(o.no_pictures().unwrap().contains("(429)"));
+        // The other calls are not used up, so a success does not end it.
+        assert_eq!(o.used_up(), None);
+        o.note_status(StatusCode::OK, true).unwrap();
+        assert!(o.no_pictures().is_some());
+        o.pause(Duration::ZERO);
+        assert_eq!(o.no_pictures(), None);
     }
 
     #[test]

@@ -318,6 +318,8 @@ pub struct CallStats {
     pub requests: RequestLog,
     /// Why Onshape refuses every request (402), as long as it does.
     pub used_up: Option<&'static str>,
+    /// For how long it wants no more requests (429).
+    pub paused_secs: Option<u64>,
 }
 
 // ---------- pure helpers ----------

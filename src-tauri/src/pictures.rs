@@ -8,14 +8,14 @@ use std::path::Path;
 use tokio::sync::Mutex;
 
 /// The picture at `path`, else what `ask` gets from Onshape, given to `store`.
-/// Nothing is asked while `used_up` says that Onshape refuses every request (402).
+/// Nothing is asked while `refused` says why Onshape takes no requests (402, 429).
 /// `turns`: one request after the other, as those that are out already cannot be
 /// stopped by the first refusal.
 pub async fn kept_or_asked<S: Future<Output = Result<(), String>>>(
     path: &Path,
     may_ask: bool,
     turns: Option<&Mutex<()>>,
-    used_up: impl Fn() -> Option<&'static str>,
+    refused: impl Fn() -> Option<String>,
     ask: impl Future<Output = Result<Option<Vec<u8>>, String>>,
     store: impl FnOnce(Vec<u8>) -> S,
 ) -> Result<Option<Vec<u8>>, String> {
@@ -34,8 +34,8 @@ pub async fn kept_or_asked<S: Future<Output = Result<(), String>>>(
         }
         None => None,
     };
-    if let Some(why) = used_up() {
-        return Err(why.into());
+    if let Some(why) = refused() {
+        return Err(why);
     }
     let Some(bytes) = ask.await?.filter(|b| is_image(b)) else {
         return Ok(None);
@@ -130,7 +130,7 @@ mod tests {
                 path,
                 true,
                 turns,
-                || self.used_up.get().then_some(USED_UP),
+                || self.used_up.get().then(|| USED_UP.into()),
                 self.answer(what),
                 |bytes| async move { std::fs::write(path, bytes).map_err(|e| e.to_string()) },
             )

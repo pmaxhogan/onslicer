@@ -1,0 +1,356 @@
+//! The built engine on a made-up Onshape: how many pictures it asks for once that
+//! answers 402 or 429. The sign-in is made up and stays in the engine's memory.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+const PNG: &[u8] = b"\x89PNG and so on";
+const TOKEN: [&str; 2] = ["0123456789abcdef", "0123456789abcdef"];
+
+#[derive(Default)]
+struct Made {
+    /// The pictures that were asked for.
+    pictures: usize,
+    /// Every address with this in it is answered with that status.
+    refuse: Option<(&'static str, u16)>,
+}
+
+struct Onshape {
+    port: u16,
+    made: Arc<Mutex<Made>>,
+}
+
+impl Onshape {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let made = Arc::new(Mutex::new(Made::default()));
+        let shared = made.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let made = shared.clone();
+                std::thread::spawn(move || serve(stream, port, &made));
+            }
+        });
+        Self { port, made }
+    }
+
+    fn refuse(&self, what: &'static str, status: u16) {
+        self.made.lock().unwrap().refuse = Some((what, status));
+    }
+
+    fn take_all(&self) {
+        self.made.lock().unwrap().refuse = None;
+    }
+
+    fn pictures(&self) -> usize {
+        self.made.lock().unwrap().pictures
+    }
+}
+
+/// One request for each connection.
+fn serve(mut stream: TcpStream, port: u16, made: &Mutex<Made>) {
+    let mut lines = BufReader::new(&stream).lines();
+    let Some(Ok(first)) = lines.next() else {
+        return;
+    };
+    while lines.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
+    let path = first.split(' ').nth(1).unwrap_or_default();
+    let path = path.split('?').next().unwrap_or_default().to_owned();
+    let mut made = made.lock().unwrap();
+    made.pictures += usize::from(path.contains("/thumbnails/"));
+    let refused = made.refuse.filter(|(what, _)| path.contains(what));
+    drop(made);
+    let (status, body) = match (refused, answer(&path, port)) {
+        (Some((_, status)), _) => (status, vec![]),
+        (None, Some(body)) => (200, body),
+        (None, None) => (404, vec![]),
+    };
+    let wait = if status == 429 {
+        "retry-after: 60\r\n"
+    } else {
+        ""
+    };
+    let head = format!(
+        "HTTP/1.1 {status} x\r\n{wait}content-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(&[head.as_bytes(), &body].concat());
+}
+
+/// Documents "d1" to "d9", each with a part studio "plain", another one with
+/// configurations, "sizes", and an assembly "all" of a part of each.
+fn answer(path: &str, port: u16) -> Option<Vec<u8>> {
+    if path.contains("/thumbnails/") {
+        return Some(PNG.into());
+    }
+    let thumbnail = |of: &str| {
+        let href = format!("http://127.0.0.1:{port}/api/thumbnails/{of}/s/300x170");
+        json!({ "sizes": [{ "size": "300x170", "href": href }] })
+    };
+    let document = |id: &str| {
+        json!({
+            "id": id, "name": id, "modifiedAt": "2026-12-01T00:00:00.000+00:00",
+            "defaultWorkspace": { "id": "w1" }, "thumbnail": thumbnail(id),
+        })
+    };
+    let ids: Vec<String> = (1..10).map(|n| format!("d{n}")).collect();
+    let parts = |tab: &str, configuration: &str| {
+        json!([{
+            "partId": "P", "name": "lid", "bodyType": "solid",
+            "configurationId": configuration, "thumbnailInfo": thumbnail(&format!("{tab}-P")),
+        }])
+    };
+    let body = if path == "/api/v6/documents" {
+        json!({ "items": ids.iter().map(|id| document(id)).collect::<Vec<_>>() })
+    } else {
+        let id = ids.iter().find(|id| path.split('/').any(|p| p == *id))?;
+        let last = path.rsplit('/').next()?;
+        match last {
+            "currentmicroversion" => json!({ "microversion": "m1" }),
+            "contents" => json!({ "folders": { "groups": [] } }),
+            "elements" => {
+                let tab = |tab: &str, kind: &str| {
+                    json!({
+                        "id": tab, "name": tab, "elementType": kind, "type": kind,
+                        "microversionId": "t1", "thumbnailInfo": thumbnail(&format!("{id}-{tab}")),
+                    })
+                };
+                json!([
+                    tab("plain", "PARTSTUDIO"),
+                    tab("sizes", "PARTSTUDIO"),
+                    tab("all", "ASSEMBLY")
+                ])
+            }
+            _ if path.contains("/assemblies/") => {
+                let instance = |tab: &str| {
+                    json!({
+                        "id": format!("i-{tab}"), "type": "Part", "name": tab, "documentId": id,
+                        "elementId": tab, "partId": "P", "configuration": "default",
+                        "fullConfiguration": "default", "documentMicroversion": "m1",
+                        "bodyType": "solid",
+                    })
+                };
+                let instances = [instance("plain"), instance("sizes")];
+                json!({
+                    "rootAssembly": { "instances": instances }, "subAssemblies": [],
+                    "parts": instances,
+                })
+            }
+            _ if path.contains("/parts/") && path.contains("/sizes") => parts("sizes", "abc"),
+            _ if path.contains("/parts/") => parts("plain", ""),
+            _ if last == id => document(id),
+            _ => return None,
+        }
+    };
+    Some(body.to_string().into_bytes())
+}
+
+struct Engine {
+    child: Child,
+    port: u16,
+    data: PathBuf,
+}
+
+impl Engine {
+    fn start(onshape: &Onshape, name: &str) -> Self {
+        let data = std::env::temp_dir().join(format!("onslicer-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&data).unwrap();
+        // Its projects go there too, not into the user's folder for documents.
+        let settings = json!({ "projects": { "library": data.join("library") } });
+        std::fs::write(data.join("settings.json"), settings.to_string()).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_onslicer"))
+            .args(["serve", "--port", "0", "--data-dir"])
+            .arg(&data)
+            .env(
+                "ONSLICER_FAKE_ONSHAPE",
+                format!("http://127.0.0.1:{}", onshape.port),
+            )
+            .env("ONSLICER_SEND_PORT", "0")
+            .env_remove("ONSLICER_SELFTEST")
+            .env_remove("ONSLICER_MADE_UP")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.as_mut().unwrap(), "{}", token()).unwrap();
+        let mut line = String::new();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        out.read_line(&mut line).unwrap();
+        let ready: Value = serde_json::from_str(&line).expect("the engine did not start");
+        let port = ready["port"].as_u64().unwrap() as u16;
+        Self { child, port, data }
+    }
+
+    fn call(&self, command: &str, args: Value) -> Result<Vec<u8>, String> {
+        let body = args.to_string();
+        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        let limit = Some(Duration::from_secs(60));
+        stream.set_read_timeout(limit).unwrap();
+        write!(
+            stream,
+            "POST /api/call/{command} HTTP/1.1\r\nhost: 127.0.0.1:{}\r\nauthorization: Bearer {}\r\n\
+             content-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            self.port,
+            token(),
+            body.len()
+        )
+        .unwrap();
+        let mut answer = vec![];
+        stream.read_to_end(&mut answer).unwrap();
+        let end = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let body = answer.split_off(end + 4);
+        if answer.starts_with(b"HTTP/1.1 200") {
+            Ok(body)
+        } else {
+            Err(String::from_utf8(body).unwrap())
+        }
+    }
+
+    fn json(&self, command: &str, args: Value) -> Value {
+        serde_json::from_slice(&self.call(command, args).unwrap()).unwrap()
+    }
+
+    fn sign_in(&self, keys: bool) {
+        let (mode, key, session) = if keys {
+            ("apiKey", "made-up", "")
+        } else {
+            ("session", "", "on=made-up")
+        };
+        let input = json!({
+            "mode": mode, "username": "", "password": "", "accessKey": key, "secretKey": key,
+            "session": session,
+        });
+        self.json("save_auth_settings", json!({ "input": input }));
+    }
+
+    fn stats(&self) -> Value {
+        self.json("get_call_stats", json!({}))
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // It ends when its stdin does.
+        drop(self.child.stdin.take());
+        for _ in 0..100 {
+            if self.child.try_wait().is_ok_and(|s| s.is_some()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.data);
+    }
+}
+
+fn token() -> String {
+    TOKEN.concat().repeat(2)
+}
+
+fn no_more_pictures_after_a_402_or_429(keys: bool) {
+    let onshape = Onshape::start();
+    let engine = Engine::start(&onshape, if keys { "keys" } else { "session" });
+    engine.sign_in(keys);
+    let docs = engine.json("get_docs", json!({ "refresh": "none" }))["items"].take();
+    let of_doc = |n: usize| engine.call("get_thumb", json!({ "doc": docs[n] }));
+    let tabs = |n: usize, refresh: &str| {
+        engine.call(
+            "get_elements",
+            json!({ "doc": docs[n], "refresh": refresh }),
+        )
+    };
+    let of_item = |el: &Value, part: Value| {
+        let args = json!({ "doc": docs[0], "el": el, "part": part, "mayAsk": true });
+        engine.call("get_item_thumb", args)
+    };
+    let list = |command: &str, tab: &str| {
+        engine.json(
+            command,
+            json!({ "doc": docs[0], "elementId": tab, "refresh": false }),
+        )["items"]
+            .take()
+    };
+    assert_eq!(of_doc(0).unwrap(), PNG);
+    assert_eq!(onshape.pictures(), 1);
+    let els: Value = serde_json::from_slice(&tabs(0, "none").unwrap()).unwrap();
+    let el = &els["items"][0];
+    let part = list("get_parts", "plain")[0].take();
+    assert!(part["thumbHref"].is_string(), "{part}");
+
+    // An instance only has the picture of its part when that has one shape.
+    let instances = list("get_asm_items", "all");
+    let has: Vec<_> = instances
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (i["name"].as_str().unwrap(), i["thumbHref"].is_string()))
+        .collect();
+    assert_eq!(has, [("plain", true), ("sizes", false)]);
+
+    // The first refusal is the last request, for pictures of all kinds.
+    let refused_from = |first: usize, code: &str| {
+        let before = onshape.pictures();
+        let all = [
+            of_doc(first),
+            of_item(el, Value::Null),
+            of_item(el, part.clone()),
+        ];
+        for said in all {
+            let said = said.unwrap_err();
+            assert!(said.contains(code), "{said}");
+        }
+        onshape.pictures() - before
+    };
+    onshape.refuse("", 402);
+    assert_eq!(refused_from(1, "(402)"), 1);
+    let stats = engine.stats();
+    let why = stats["usedUp"].as_str().unwrap();
+    assert_eq!(why.contains("API keys"), keys, "{why}");
+    // What is on this computer is still there.
+    assert_eq!(of_doc(0).unwrap(), PNG);
+
+    // Another call that fails, too, changes nothing; one that succeeds does.
+    onshape.refuse("", 404);
+    assert!(tabs(1, "full").is_err());
+    assert_eq!(refused_from(1, "(402)"), 0);
+    onshape.take_all();
+    tabs(1, "full").unwrap();
+    assert_eq!(engine.stats()["usedUp"], Value::Null);
+    assert_eq!(of_doc(1).unwrap(), PNG);
+
+    // Saving the sign-in does so without a call.
+    onshape.refuse("", 402);
+    assert_eq!(refused_from(2, "(402)"), 1);
+    engine.sign_in(keys);
+    assert_eq!(engine.stats()["usedUp"], Value::Null);
+    assert_eq!(refused_from(2, "(402)"), 1);
+
+    // A 429 stops the pictures, and not what the user asks for.
+    onshape.take_all();
+    tabs(2, "full").unwrap();
+    onshape.refuse("/thumbnails/", 429);
+    assert_eq!(refused_from(2, "(429)"), 1);
+    tabs(3, "full").unwrap();
+    assert_eq!(refused_from(3, "(429)"), 0);
+    let stats = engine.stats();
+    assert_eq!(stats["usedUp"], Value::Null);
+    assert!((1..=60).contains(&stats["pausedSecs"].as_u64().unwrap()));
+}
+
+#[test]
+fn with_api_keys() {
+    no_more_pictures_after_a_402_or_429(true);
+}
+
+#[test]
+fn with_a_sign_in() {
+    no_more_pictures_after_a_402_or_429(false);
+}
