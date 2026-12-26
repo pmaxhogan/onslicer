@@ -646,15 +646,17 @@ async fn link_of(app: &AppHandle, path: &Path, id: &str) -> Result<(PathBuf, lin
 }
 
 /// The mesh that a project keeps for one of its links, to draw it. Nothing when
-/// there is none.
+/// there is none, or not the one of the revision `sig` when that is asked for.
 #[tauri::command]
 pub async fn get_kept_mesh(
     app: AppHandle,
     path: PathBuf,
     link: String,
+    sig: Option<String>,
 ) -> Result<Response, String> {
     let (path, link) = link_of(&app, &path, &link).await?;
-    let read = move || link::read_kept_mesh(&path, &link.id, link.sig.as_deref());
+    let sig = sig.or(link.sig);
+    let read = move || link::read_kept_mesh(&path, &link.id, sig.as_deref());
     let bytes = tauri::async_runtime::spawn_blocking(read)
         .await
         .map_err(|e| e.to_string())??;

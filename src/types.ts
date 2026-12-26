@@ -418,6 +418,13 @@ export interface CheckStatus {
 }
 
 // invoke("update_project")
+// A part to draw beside what is said about it, in the revision `sig` of its mesh.
+export interface PartShown {
+  link: string;
+  sig: string;
+  plane: Plane | null;
+}
+
 export interface ProjectUpdate {
   updated: number;
   // Left as they were, as the user answered.
@@ -427,6 +434,8 @@ export interface ProjectUpdate {
   warnings: string[];
   // Why parts were not updated. After a question it is said again.
   refused: string[];
+  // Where the cuts are that `warnings` are about.
+  cuts?: PartShown[];
   // Which parts are new and which are not, when it was stopped halfway.
   lastStep?: string | null;
   problems: string[];

@@ -275,9 +275,10 @@ export const getProjectThumb = (path: string, modifiedMs: number) =>
 export const getDrawnThumb = (path: string, modifiedMs: number, draw: () => Promise<ArrayBuffer>) =>
   thumbs.get(`drawn:${path}`, String(modifiedMs), draw);
 
-// The mesh that a project keeps for one of its links; empty when it has none.
-export const getKeptMesh = (path: string, link: string) =>
-  invoke<ArrayBuffer>("get_kept_mesh", { path, link });
+// The mesh that a project keeps for one of its links; empty when it has none, or not the
+// one of the revision `sig`.
+export const getKeptMesh = (path: string, link: string, sig?: string) =>
+  invoke<ArrayBuffer>("get_kept_mesh", { path, link, sig });
 
 // The one that an update would put in; empty when it is not here yet.
 export const getNewMesh = (path: string, link: string) =>

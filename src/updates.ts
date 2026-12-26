@@ -104,6 +104,10 @@ export function besideLegend(changed: boolean, pictures: number, marked = true):
   return `${colours}${pictures > 2 ? ` ${TWO_SIDES}` : ""}`;
 }
 
+// Beside a warning about a cut (`Shown`).
+export const CUT_LEGEND =
+  "Yellow and violet are the two sides of the cut, in the part from Onshape. The pictures do not show the pieces in your project.";
+
 // A part of a question. `canvas`: where pictures go, or empty without any. The one of a
 // choice is in its label, so a click on it is a click on the choice. All the room that they
 // can need is there from the start: an answer must not move when they come.

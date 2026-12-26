@@ -5,6 +5,7 @@ import {
   type Note,
   readNotes,
   refusals,
+  type Shown,
   solved,
   unsaid,
   writeNotes,
@@ -58,6 +59,23 @@ describe("notes", () => {
     expect(said(again, "a").sort()).toEqual([no, "pin: moved"]);
     expect(addNote(again, about("a", ["pin: moved"], [no]))).toBe(again);
     expect(said(addNote(again, about("a", ["pin: moved", "new"], [no])), "a")).toHaveLength(3);
+  });
+
+  it("show where a cut is once, as the last update made it", () => {
+    const cut = (link: string, sig: string) => ({ link, sig, name: link, plane: null });
+    const note = (lines: string[], ...pictures: Shown[]) => ({ ...about("a", lines), pictures });
+    const shown = (notes: Note[]) => notes.map((n) => n.pictures ?? []);
+    const first = addNote([], note(["lid: read off"], cut("l1", "1"), cut("l2", "1")));
+    expect(shown(first)).toEqual([[cut("l1", "1"), cut("l2", "1")]]);
+    expect(addNote(first, note(["lid: read off"], cut("l1", "1")))).toBe(first);
+    // The same words, about a newer mesh.
+    const again = addNote(first, note(["lid: read off"], cut("l1", "2")));
+    expect(shown(again)).toEqual([[cut("l1", "2"), cut("l2", "1")]]);
+    const more = addNote(again, note(["lid: overlaps"], cut("l1", "3")));
+    expect(shown(more)).toEqual([[cut("l2", "1")], [cut("l1", "3")]]);
+    // Another project can have links of the same name.
+    const other = { ...note(["lid: overlaps"], cut("l2", "9")), path: "b" };
+    expect(shown(addNote(more, other)).slice(0, 2)).toEqual(shown(more));
   });
 
   it("lose a refusal when an update of that project ends without it", () => {

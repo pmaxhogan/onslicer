@@ -3,6 +3,7 @@
 // and what is in view can only be seen in a browser.
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type Cut, cutPictures } from "./picture";
 import type {
   AuthSettings,
   CallStats,
@@ -892,6 +893,116 @@ describe("projects", () => {
     await settle();
     expect(one("#toast").textContent).toContain(error);
     expect(one("#notes").textContent).toContain(error);
+  });
+
+  describe("with a note about a cut", () => {
+    const plane = { normal: [1, 0, 0], offset: 4 };
+    const read = "lid_A: The cut was not recorded. Its plane was read off the pieces.";
+    const done = (more: object = {}) => ({
+      updated: 1,
+      skipped: 0,
+      warnings: [read],
+      refused: [],
+      problems: [],
+      outcome: { kind: "done", warnings: [read] },
+      projectState: "s1",
+      cuts: [{ link: "l1", sig: "e:2", plane }],
+      ...more,
+    });
+    const update = async (answers: Record<string, Answer>) => {
+      await start({ ...own, ...answers });
+      one("#view-projects").click();
+      await settle();
+      one(".project .update").click();
+      await settle();
+    };
+    const withSig = () => asked("get_kept_mesh").filter((c) => c.args.sig);
+    // What stands on each canvas of the notes: a picture, or the words in its place.
+    let drawn: (Uint8ClampedArray | string)[];
+    beforeEach(() => {
+      drawn = [];
+      vi.stubGlobal(
+        "ImageData",
+        class {
+          constructor(readonly data: Uint8ClampedArray) {}
+        },
+      );
+      HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement) {
+        const put = (what: Uint8ClampedArray | string) => {
+          if (this.closest("#notes")) drawn.push(what);
+        };
+        const putImageData = ({ data }: ImageData) => put(data);
+        return { putImageData, clearRect() {}, fillText: put };
+      } as never;
+    });
+
+    it("show where the cut is, in the mesh that the project has since", async () => {
+      let come = () => {};
+      const slow = new Promise<ArrayBuffer>((r) => (come = () => r(mesh(10))));
+      await update({
+        update_project: () => done(),
+        get_kept_mesh: ({ sig }) => (sig ? slow : mesh(20)),
+      });
+      // Its place is there with the words, so that nothing moves later on.
+      expect(one("#notes").textContent).toContain(read);
+      expect(all("#notes figure").map((f) => f.textContent)).toEqual(["lid 1"]);
+      const { width, height } = one("#notes canvas") as HTMLCanvasElement;
+      expect(drawn).toEqual([]);
+      come();
+      await settle();
+      expect(withSig().map((c) => c.args)).toEqual([
+        { path: "/lib/box/box.3mf", link: "l1", sig: "e:2" },
+      ]);
+      const cut = { planes: [plane], sides: true } as Cut;
+      expect(drawn).toEqual(cutPictures(mesh(10), [cut], width, height));
+      expect(one("#notes").textContent).toContain("the two sides of the cut");
+    });
+
+    it("keep the words when there is nothing to draw", async () => {
+      await update({
+        update_project: () => done(),
+        get_kept_mesh: ({ sig }) => {
+          if (sig) throw new Error("This file is only in the cloud");
+          return mesh(20);
+        },
+      });
+      expect(one("#notes").textContent).toContain(read);
+      expect(drawn).toEqual(["no preview"]);
+      expect(one("#toast").textContent).not.toContain("cloud");
+      one("#notes button").click();
+      expect(one("#notes").hidden).toBe(true);
+    });
+
+    it("keep the cut of a call before a question, and draw it once", async () => {
+      const parts = [{ link: "l2", meshFile: "lid 2.stl", cut: false, stay: "s", follow: "f" }];
+      let calls = 0;
+      await update({
+        update_project: () => {
+          if (!calls++) return done({ outcome: { kind: "moved", parts } });
+          const warnings = [`warning ${calls}`];
+          return done({ outcome: { kind: "done", warnings }, warnings, cuts: [] });
+        },
+      });
+      one("#question-0").click();
+      await settle();
+      expect(all("#notes canvas")).toHaveLength(1);
+      expect(withSig()).toHaveLength(1);
+      // Made again after something else was said.
+      one(".project .update").click();
+      await settle();
+      expect(one("#notes").textContent).toContain("warning 3");
+      expect(all("#notes canvas")).toHaveLength(1);
+      expect(withSig()).toHaveLength(1);
+      expect(drawn).toHaveLength(2);
+      expect(drawn.every((d) => typeof d !== "string")).toBe(true);
+    });
+
+    it("have no picture without a cut that can be drawn", async () => {
+      await update({ update_project: () => done({ cuts: [] }) });
+      expect(one("#notes").textContent).toContain(read);
+      expect(one("#notes").textContent).not.toContain("sides of the cut");
+      expect(all("#notes canvas, #notes figure")).toHaveLength(0);
+    });
   });
 
   it("show no old picture when the open project has another revision by now", async () => {

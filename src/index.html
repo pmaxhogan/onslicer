@@ -329,7 +329,7 @@
         color: #e74c3c;
         font-size: 13px;
       }
-      #notes div {
+      #notes > div {
         display: flex;
         gap: 16px;
         align-items: flex-start;
@@ -338,6 +338,23 @@
         border-bottom: 1px solid var(--border);
         font-size: 13px;
         white-space: pre-line;
+      }
+      #notes .shown {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+        margin-top: 8px;
+        color: var(--muted);
+        font-size: 12.5px;
+      }
+      #notes figure {
+        width: 160px;
+        margin: 0;
+        text-align: center;
+      }
+      #notes .shown span {
+        flex: 1 0 130px;
       }
       #project-problems {
         margin-bottom: 12px;
@@ -406,7 +423,8 @@
       .links .change span {
         flex: 1 0 130px;
       }
-      .links .change canvas {
+      .links .change canvas,
+      #notes canvas {
         display: block;
         box-sizing: border-box;
         width: 100%;

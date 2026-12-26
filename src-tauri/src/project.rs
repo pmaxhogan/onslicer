@@ -21,8 +21,8 @@ use crate::pinned::{self, Pinned, Snapshots};
 use crate::settings::now_iso;
 use crate::source::{sig16, Kind, Source};
 use crate::tool::{
-    changed, outcome, say_what_can_wait, skipped, Answers, Chosen, Moved, Outcome, Skipped, Told,
-    Tool, Unsure,
+    changed, noted_cuts, outcome, say_what_can_wait, skipped, Answers, Chosen, Moved, Outcome,
+    Plane, Skipped, Told, Tool, Unsure,
 };
 
 /// One write at a time, so that two sends cannot pick the same names.
@@ -526,9 +526,21 @@ pub struct Updated {
     /// Why some of the parts were refused; a question about others leaves them
     /// out of `warnings`.
     pub refused: Vec<String>,
+    /// Where the cuts are that `warnings` are about, for a picture.
+    pub cuts: Vec<Shown>,
     /// Which parts are new and which are not, when it was stopped halfway. Only
     /// about this call.
     pub last_step: Option<String>,
+}
+
+/// A part to draw beside what is said about it: the mesh that the project keeps for
+/// `link` at the revision `sig`, and nothing when it has another one by then.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Shown {
+    pub link: String,
+    pub sig: String,
+    pub plane: Option<Plane>,
 }
 
 impl Updated {
@@ -541,6 +553,7 @@ impl Updated {
             project_state: None,
             warnings: vec![],
             refused: vec![],
+            cuts: vec![],
             last_step: None,
         }
     }
@@ -682,6 +695,7 @@ struct Sum {
     left: Vec<String>,
     refused: Vec<String>,
     said: Vec<String>,
+    cuts: Vec<Shown>,
     moved: Vec<Moved>,
     unsure: Vec<Unsure>,
 }
@@ -692,6 +706,7 @@ impl Sum {
         self.updated += done.updated;
         self.skipped += done.skipped;
         self.left.extend(done.left);
+        self.cuts.extend(done.cuts);
         match done.outcome {
             Outcome::Done { warnings } => self.said.extend(warnings),
             outcome => {
@@ -737,6 +752,7 @@ impl Sum {
             left: self.left,
             warnings: self.said,
             refused: self.refused,
+            cuts: self.cuts,
             ..Updated::none(outcome)
         }
     }
@@ -879,6 +895,7 @@ async fn update_once(
     if swaps.is_empty() {
         return Err("nothing to update".into());
     }
+    let mut cuts = vec![];
     let run = async {
         json_file(&link_data, &data).await?;
         let mut args: Vec<OsString> = vec![
@@ -916,6 +933,7 @@ async fn update_once(
             args.extend(["--same-name".into(), format!("{link}=yes:{id}").into()]);
         }
         let (code, answer) = tool.run(args).await?;
+        cuts = noted_cuts(&answer);
         Ok::<_, String>((outcome(code, &answer), skipped(&answer), changed(&answer)))
     }
     .await;
@@ -965,7 +983,17 @@ async fn update_once(
         warnings.extend(kept_yes);
         warnings.extend(away);
         said.clone_from(warnings);
+    } else {
+        cuts.clear();
     }
+    let shown = |(link, plane): (String, Plane)| {
+        let swap = kept.iter().find(|swap| swap.link == link)?;
+        Some(Shown {
+            sig: swap.entry["applied"]["sig"].as_str()?.into(),
+            link,
+            plane: Some(plane),
+        })
+    };
     Ok(Updated {
         updated: kept.len() + partly,
         skipped: match outcome {
@@ -974,6 +1002,7 @@ async fn update_once(
         },
         left,
         warnings: said,
+        cuts: cuts.into_iter().filter_map(shown).collect(),
         ..Updated::none(outcome)
     })
 }
@@ -2303,6 +2332,76 @@ pub mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_warning_about_a_cut_comes_with_its_place_in_the_new_mesh() {
+        let no = || {
+            (
+                3,
+                json!({ "findings": [{ "level": "refuse", "text": "no" }] }),
+            )
+        };
+        let plane = Plane {
+            normal: [1.0, 0.0, 0.0],
+            offset: 5.0,
+        };
+        // Which of the calls say where a cut is, and which links they leave as they were.
+        for (which, left, expected) in [
+            ("both at once", "", vec![0, 1]),
+            ("both at once", "second", vec![0]),
+            ("each alone", "", vec![0, 1]),
+            ("first, then a question", "", vec![0]),
+        ] {
+            let dir = TempDir::new();
+            let tool = FakeTool::default();
+            let (project, first) = with_update(&dir.0, &tool).await;
+            let second = change(&linked(&project).links[1].id, &first.part);
+            let changes = [first, second];
+            let warned = |links: &[&Change]| {
+                let cut = |c: &&Change| {
+                    json!({ "link": c.link, "mesh_file": "x.stl",
+                        "planes": [{ "normal": [1, 0, 0], "offset_after": 5 }] })
+                };
+                let finding = |c: &&Change| {
+                    json!({ "level": "warn", "code": "cut-inferred-cut", "file": c.link,
+                        "text": "read off" })
+                };
+                let left: Vec<_> = links.iter().filter(|_| left == "second").skip(1).collect();
+                let ids: Vec<_> = left.iter().map(|c| &c.link).collect();
+                let skipped: Vec<_> = ids
+                    .iter()
+                    .map(|id| json!({ "link": id, "mesh_file": "x.stl" }))
+                    .collect();
+                (
+                    6,
+                    json!({
+                        "cuts": links.iter().map(cut).collect::<Vec<_>>(),
+                        "findings": links.iter().map(finding).collect::<Vec<_>>(),
+                        "skipped": skipped,
+                        "old_entries": ids,
+                    }),
+                )
+            };
+            let [one, two] = &changes;
+            let asks =
+                json!({ "decision": { "unsure": [{ "link": two.link, "mesh_file": "x.stl" }] } });
+            *tool.answers.lock().unwrap() = match which {
+                "both at once" => vec![warned(&[one, two])],
+                "each alone" => vec![no(), warned(&[one]), warned(&[two])],
+                _ => vec![no(), warned(&[one]), (4, asks)],
+            };
+            let done = update(&tool, &project, &changes, &Answers::default()).await;
+            let expected: Vec<_> = expected
+                .into_iter()
+                .map(|i: usize| Shown {
+                    link: changes[i].link.clone(),
+                    sig: changes[i].part.sig.clone(),
+                    plane: Some(plane.clone()),
+                })
+                .collect();
+            assert_eq!(done.unwrap().cuts, expected, "{which}, {left}");
+        }
+    }
+
     /// "Not now" is "skip" for all calls of an update, so each has to be without
     /// another doubt, also when it was asked in a call of its own.
     #[tokio::test]
@@ -3316,6 +3415,39 @@ pub mod tests {
         let moved = run(&to("moved"), None).await;
         assert!(matches!(moved.outcome, Outcome::Moved { .. }), "{moved:?}");
         assert!(same_mesh(&sample));
+
+        // For the picture beside a warning: the cut goes through the mesh that is new, also
+        // when the part lies elsewhere in it.
+        let mut places = vec![];
+        for (mesh, answers) in [
+            ("large", json!({ "whenUnsure": "apply" })),
+            ("moved", json!({ "whenMoved": "stay" })),
+            ("moved", json!({ "whenMoved": "follow" })),
+        ] {
+            fresh();
+            let change = [to(mesh)];
+            let mut answers: Answers = serde_json::from_value(answers).unwrap();
+            answers.project_state = project_state(&project, &change).await;
+            let done = update(&tool, &project, &change, &answers).await.unwrap();
+            assert_eq!(done.updated, 1, "{done:?}");
+            assert_eq!(done.cuts.is_empty(), done.warnings.is_empty(), "{done:?}");
+            for shown in done.cuts {
+                let kept = crate::link::read_kept_mesh(&project, &shown.link, Some(&shown.sig));
+                goes_through(shown.plane.as_ref().unwrap(), &kept.unwrap().unwrap());
+                places.push(shown.plane.unwrap().offset);
+            }
+        }
+        assert_eq!(places.len(), 2, "{places:?}");
+    }
+
+    fn goes_through(plane: &Plane, mesh: &[u8]) {
+        let sides = corners(mesh).map(|p| {
+            let at: f64 = (0..3).map(|k| plane.normal[k] * p[k]).sum();
+            at > plane.offset
+        });
+        let out = sides.filter(|out| *out).count();
+        let all = corners(mesh).count();
+        assert!(out > 0 && out < all, "{out} of {all}: {plane:?}");
     }
 
     /// On `readings.3mf` and `readings-likely.3mf` of `ONSLICER_SAMPLE`: a bar
@@ -3364,14 +3496,7 @@ pub mod tests {
                     .unwrap();
                 assert!(kept == old);
                 for reading in &parts[0].readings {
-                    let plane = &reading.planes[0];
-                    let sides = corners(&kept).map(|p| {
-                        let at: f64 = (0..3).map(|k| plane.normal[k] * p[k]).sum();
-                        at > plane.offset
-                    });
-                    let out = sides.filter(|out| *out).count();
-                    let all = corners(&kept).count();
-                    assert!(out > 0 && out < all, "{out} of {all}: {reading:?}");
+                    goes_through(&reading.planes[0], &kept);
                 }
 
                 let careful = update(&tool, &project, &longer, &Answers::careful()).await;
@@ -3394,6 +3519,18 @@ pub mod tests {
                 assert_eq!((done.updated, done.skipped), (1, 0), "{done:?}");
                 assert!(matches!(done.outcome, Outcome::Done { .. }), "{done:?}");
                 assert_ne!(sig(), "e:1");
+                // And the one that was taken goes through the new one, at the place chosen.
+                let [shown] = &done.cuts[..] else {
+                    panic!("{done:?}");
+                };
+                let now = crate::link::read_kept_mesh(&project, "l_0", Some(&shown.sig));
+                let plane = shown.plane.as_ref().unwrap();
+                goes_through(plane, &now.unwrap().unwrap());
+                let chosen = &parts[0].readings[n as usize - 1].planes[0];
+                assert!(
+                    (plane.offset.abs() - chosen.offset.abs()).abs() < 0.01,
+                    "{plane:?}"
+                );
                 results.push(std::fs::read(&project).unwrap());
                 // The project keeps the answer.
                 let next = update(&tool, &project, &before, &Answers::default()).await;

@@ -182,6 +182,9 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   a part has material, so a mesh with a gap or a body inside out gets none, and a line says so (`marked`). A question
   lays them over each other (`comparePicture`). Without both meshes the row is as without pictures; when drawing is too much
   work, a line says so: of a mesh over the limit the engine sends only the head (`isTooLarge`).
+- Beside a warning about a cut in the note after an update (`Updated::cuts`, `shownParts`): the mesh that the project keeps
+  since then, by its revision, so a later update cannot put another part under the words. Only for a cut that is one flat
+  plane: the tool says the planes of all pieces together, and with two of them a picture could show a cut where none is.
 - The pictures on the create page: first what is on this computer (`get_item_thumb` without `mayAsk`, or drawn from an
   export of the same version, `get_part_mesh`), else one request per part, for rows in view only. With API keys only after a
   click on a button that says how many calls it can cost (`offer.ts`). `cache/thumbs/parts` keeps the last 3 versions of each.

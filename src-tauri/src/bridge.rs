@@ -114,7 +114,10 @@ pub async fn call(app: &AppHandle, command: &str, args: Value) -> Result<Answer,
         }
         "reveal_project" => done(commands::reveal_project(h, a.get("path")?).await),
         "get_project_thumb" => done(commands::get_project_thumb(h, a.get("path")?).await),
-        "get_kept_mesh" => done(commands::get_kept_mesh(h, a.get("path")?, a.get("link")?).await),
+        "get_kept_mesh" => {
+            let (path, link, sig) = (a.get("path")?, a.get("link")?, a.get("sig")?);
+            done(commands::get_kept_mesh(h, path, link, sig).await)
+        }
         "get_part_mesh" => {
             let (doc, el, part) = (a.get("doc")?, a.get("el")?, a.get("part")?);
             done(commands::get_part_mesh(h, doc, el, a.get("configuration")?, part).await)

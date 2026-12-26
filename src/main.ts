@@ -13,6 +13,7 @@ import {
   type Note,
   readNotes,
   refusals,
+  type Shown,
   solved,
   unsaid,
   writeNotes,
@@ -34,6 +35,7 @@ import {
   appliedText,
   linkWarnings,
   closedText,
+  CUT_LEGEND,
   besideLegend,
   compareLegend,
   nextAnswers,
@@ -65,6 +67,7 @@ import type {
   LibraryView,
   ProjectSettings,
   ProjectTool,
+  ProjectUpdate,
   ProjectView,
   Refresh,
   ReloadLinked,
@@ -545,7 +548,7 @@ async function addToOpen(sent: Sent, staged: AddParts): Promise<void> {
   );
   const to = fileName(staged.projectPath).replace(/\.3mf$/i, "");
   const results = (await applyToOpen("host.addParts", staged, [...names.keys()], to)) ?? [];
-  keepWarnings(staged.projectPath, to, linkWarnings(results, names));
+  keepWarnings({ path: staged.projectPath, project: to, lines: linkWarnings(results, names) });
   const { text, bad } = appliedText(results, names, "added");
   const rest = [
     ...sent.present.map((p) => `${p}: already there. ${SAVE_IF_DELETED}`),
@@ -598,7 +601,8 @@ async function send(thenOpen: boolean): Promise<void> {
       return;
     }
     const name = fileName(sent.path).replace(/\.3mf$/i, "");
-    if (sent.outcome.kind === "done") keepWarnings(sent.path, name, sent.outcome.warnings);
+    if (sent.outcome.kind === "done")
+      keepWarnings({ path: sent.path, project: name, lines: sent.outcome.warnings });
     const text = sentText(sent, name);
     toast(text, sent.failed.length > 0, text.includes("\n") ? 12000 : 5000);
     await loadProjects();
@@ -933,19 +937,64 @@ function drawNotes(): void {
   box.replaceChildren(
     ...notes.map((note) => {
       const row = document.createElement("div");
+      const said = document.createElement("div");
       const text = document.createElement("span");
       text.textContent = [`${note.project}:`, ...note.lines, ...(note.refused ?? [])].join("\n");
+      said.append(text);
+      if (note.pictures?.length) said.append(shownParts(note.path, note.pictures));
       const close = document.createElement("button");
       close.textContent = "Dismiss";
       close.onclick = () => showNotes(notes.filter((n) => n !== note));
-      row.append(text, close);
+      row.append(said, close);
       return row;
     }),
   );
 }
 
-function keepWarnings(path: string, project: string, lines: string[], refused?: string[]): void {
-  const next = addNote(notes, { path, project, lines, refused });
+// What was drawn for the notes, null when that is nothing: they are made again whenever
+// one is added or dismissed.
+const partsDrawn = new Map<string, Promise<Uint8ClampedArray<ArrayBuffer> | null>>();
+
+function drawShown(path: string, { link, sig, plane }: Shown) {
+  const key = [path, link, sig].join("\n");
+  const draw = async () => {
+    const mesh = await api.getKeptMesh(path, link, sig);
+    const cut = { planes: plane ? [plane] : [], sides: true };
+    return cutPictures(mesh, [cut], CHANGE.width, CHANGE.height)?.[0] ?? null;
+  };
+  const failed = (e: unknown) => {
+    // Anything else may work the next time.
+    if (!(e instanceof TooSlow)) partsDrawn.delete(key);
+    return null;
+  };
+  const drawn = partsDrawn.get(key) ?? draw().catch(failed);
+  partsDrawn.set(key, drawn);
+  for (const old of partsDrawn.keys()) if (partsDrawn.size > 60) partsDrawn.delete(old);
+  return drawn;
+}
+
+// The parts of a note with their cuts. Their places are there at once and stay, also when
+// nothing can be drawn: the buttons of the list below must not move.
+function shownParts(path: string, parts: Shown[]): HTMLElement {
+  const box = document.createElement("div");
+  box.className = "shown";
+  for (const part of parts) {
+    const figure = document.createElement("figure");
+    figure.innerHTML = `${canvasHtml(CHANGE)}<figcaption>${esc(part.name)}</figcaption>`;
+    box.append(figure);
+    const canvas = figure.querySelector("canvas") as HTMLCanvasElement;
+    void drawShown(path, part).then((picture) =>
+      picture ? putPicture(canvas, picture) : sayNoPreview(canvas),
+    );
+  }
+  const legend = document.createElement("span");
+  legend.textContent = CUT_LEGEND;
+  box.append(legend);
+  return box;
+}
+
+function keepWarnings(note: Note): void {
+  const next = addNote(notes, note);
   if (next !== notes) showNotes(next);
 }
 
@@ -956,12 +1005,18 @@ async function updateProject(p: ProjectView): Promise<void> {
   // What is refused is said again after each answer.
   const warnings = new Set<string>();
   let refused: string[] | undefined;
+  const cuts = new Map<string, Shown>();
+  const look = ({ warnings: said, cuts: made = [] }: ProjectUpdate) => {
+    said.forEach((w) => warnings.add(w));
+    const name = (id: string) => p.links.find((l) => l.id === id)?.source.part_name ?? "";
+    made.forEach((cut) => cuts.set(cut.link, { ...cut, name: name(cut.link) }));
+  };
   try {
     if (openInHost(p.path)) return await updateOpen(p);
     let answers: Answers = {};
     let done = await api.updateProject(p.path, answers);
     // There can be more questions; the tool wants all answers together.
-    done.warnings.forEach((w) => warnings.add(w));
+    look(done);
     let { updated } = done;
     for (let asked; (asked = question(done.outcome));) {
       const answer = await askQuestion(p.name, asked, meshesOf(p.path));
@@ -974,7 +1029,7 @@ async function updateProject(p: ProjectView): Promise<void> {
       if (again) warnings.add(again);
       answers = { ...nextAnswers(answers, answer), projectState: done.projectState };
       done = await api.updateProject(p.path, answers);
-      done.warnings.forEach((w) => warnings.add(w));
+      look(done);
       updated += done.updated;
     }
     refused = refusals(done);
@@ -983,7 +1038,9 @@ async function updateProject(p: ProjectView): Promise<void> {
     const rest = unsaid(text, [...warnings, ...(refused ?? [])]);
     toast(text, bad, text.includes("\n") ? 12000 : 5000, rest);
   } finally {
-    keepWarnings(p.path, label(p, library?.projects ?? []), [...warnings], refused);
+    const project = label(p, library?.projects ?? []);
+    const pictures = cuts.size ? [...cuts.values()] : undefined;
+    keepWarnings({ path: p.path, project, lines: [...warnings], refused, pictures });
     updating.delete(p.path);
     await loadProjects();
   }
@@ -999,7 +1056,8 @@ async function updateOpen(p: ProjectView): Promise<void> {
   const names = new Map(p.links.map((l) => [l.id, l.source.part_name]));
   const isDone = results.every((r) => r.ok);
   const name = label(p, library?.projects ?? []);
-  keepWarnings(p.path, name, linkWarnings(results, names), isDone ? [] : undefined);
+  const refused = isDone ? [] : undefined;
+  keepWarnings({ path: p.path, project: name, lines: linkWarnings(results, names), refused });
   const { text, bad } = appliedText(results, names, "updated");
   toast(text, bad, 8000);
 }

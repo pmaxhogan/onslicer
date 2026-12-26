@@ -332,6 +332,18 @@ pub struct Plane {
     pub offset: f64,
 }
 
+impl Plane {
+    /// From either side: each of the two pieces of a cut names it from its own.
+    fn is_same(&self, other: &Self) -> bool {
+        let near = |sign: f64| {
+            let mut pairs = self.normal.iter().zip(&other.normal);
+            pairs.all(|(a, b)| (a - sign * b).abs() < 1e-4)
+                && (self.offset - sign * other.offset).abs() < 0.01
+        };
+        near(1.0) || near(-1.0)
+    }
+}
+
 /// One way to read an old cut that nobody recorded.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -514,6 +526,30 @@ pub fn changed(json: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Where each link was cut that a warning is about, in its new mesh. Only a cut that is
+/// one flat plane: with more of them nothing says which piece each belongs to, so a
+/// picture could show a cut where none is.
+pub fn noted_cuts(json: &Value) -> Vec<(String, Plane)> {
+    let list = |key: &str| json[key].as_array().into_iter().flatten();
+    let warned = |cut: &Value| {
+        list("findings").any(|f| {
+            f["level"] == "warn"
+                && f["code"].as_str().is_some_and(|c| c.starts_with("cut-"))
+                && f["file"].is_string()
+                && (f["file"] == cut["link"] || f["file"] == cut["mesh_file"])
+        })
+    };
+    list("cuts")
+        .filter(|cut| warned(cut))
+        .filter_map(|cut| {
+            let all = planes(&cut["planes"], "offset_after");
+            let first = all.first()?;
+            let is_one = all.iter().all(|p| first.is_same(p));
+            is_one.then(|| Some((cut["link"].as_str()?.into(), first.clone())))?
+        })
+        .collect()
+}
+
 /// A link of which something was not updated because of a doubt, or because the
 /// user said so. The project still has its old entry.
 #[derive(Clone, Debug, PartialEq)]
@@ -562,7 +598,7 @@ pub fn say_what_can_wait(all: &mut [Unsure]) {
 }
 
 /// All of them or none: with some of its planes a cut would be another one.
-fn planes(v: &Value) -> Vec<Plane> {
+fn planes(v: &Value, offset: &str) -> Vec<Plane> {
     let plane = |p: &Value| {
         let normal: Vec<_> = p["normal"]
             .as_array()?
@@ -571,7 +607,7 @@ fn planes(v: &Value) -> Vec<Plane> {
             .collect();
         Some(Plane {
             normal: normal.try_into().ok()?,
-            offset: p["offset"].as_f64()?,
+            offset: p[offset].as_f64()?,
         })
     };
     let all = v.as_array().map(|all| all.iter().map(plane).collect());
@@ -594,7 +630,7 @@ fn unsure(u: &Value, json: &Value) -> Unsure {
                 text: text(&r["text"]),
                 likely: r["used"] == true,
                 pieces: list(&r["pieces"]).iter().map(text).collect(),
-                planes: planes(&r["planes"]),
+                planes: planes(&r["planes"], "offset"),
             })
         })
         .collect();
@@ -1070,8 +1106,8 @@ mod tests {
             offset: -3.25,
         };
         let one = plane(json!(0.5), json!(-3.25));
-        assert_eq!(planes(&json!([one])), [good]);
-        assert_eq!(planes(&json!([one, one])).len(), 2);
+        assert_eq!(planes(&json!([one]), "offset"), [good]);
+        assert_eq!(planes(&json!([one, one]), "offset").len(), 2);
         for odd in [
             json!(null),
             json!([]),
@@ -1080,7 +1116,49 @@ mod tests {
             json!([one, { "normal": [0, 0, 1, 0], "offset": 1 }]),
             json!([null]),
         ] {
-            assert_eq!(planes(&odd), [], "{odd}");
+            assert_eq!(planes(&odd, "offset"), [], "{odd}");
+        }
+    }
+
+    #[test]
+    fn a_warning_about_a_cut_says_where_that_is() {
+        let plane = |x: f64, after: f64| json!({ "normal": [x, 0.0, 0.0], "offset_before": 1.0, "offset_after": after });
+        let warned = json!({ "level": "warn", "code": "cut-inferred-cut", "file": "l_0" });
+        let found = |planes: Value, finding: &Value| {
+            noted_cuts(&json!({
+                "cuts": [{ "link": "l_0", "mesh_file": "lid.stl", "planes": planes }],
+                "findings": [finding],
+            }))
+        };
+        let good = Plane {
+            normal: [1.0, 0.0, 0.0],
+            offset: 5.0,
+        };
+        let there = [("l_0".to_string(), good)];
+        let one = json!([plane(1.0, 5.0)]);
+        assert_eq!(found(one.clone(), &warned), there);
+        // Each of two pieces names it, from its own side.
+        let both = json!([plane(1.0, 5.0), plane(-0.999_999_9, -5.000_001)]);
+        assert_eq!(found(both, &warned), there);
+        let mut by_file = warned.clone();
+        by_file["file"] = "lid.stl".into();
+        assert_eq!(found(one.clone(), &by_file), there);
+
+        for planes in [
+            json!([plane(1.0, 5.0), plane(1.0, 6.0)]),
+            // Two cuts that face each other.
+            json!([plane(1.0, 5.0), plane(-1.0, 5.0)]),
+            json!([plane(1.0, 5.0), { "normal": [0, 1, 0], "offset_after": 5 }]),
+            json!([plane(1.0, 5.0), { "normal": [1, 0, 0], "offset_after": null }]),
+            json!([]),
+            json!(null),
+        ] {
+            assert_eq!(found(planes.clone(), &warned), [], "{planes}");
+        }
+        for (key, value) in [("level", "info"), ("code", "paint-lost"), ("file", "l_1")] {
+            let mut other = warned.clone();
+            other[key] = value.into();
+            assert_eq!(found(one.clone(), &other), [], "{other}");
         }
     }
 
