@@ -90,6 +90,7 @@ mod tests {
     use crate::files::tests::TempDir;
     use crate::source::tests::{instance, part};
     use std::cell::{Cell, RefCell};
+    use tokio::sync::Barrier;
 
     const PNG: &[u8] = b"\x89PNG and so on";
     const USED_UP: &str = "used up (402)";
@@ -99,6 +100,8 @@ mod tests {
     struct Asked {
         count: Cell<usize>,
         used_up: Cell<bool>,
+        /// Holds each answer until as many requests are out.
+        together: Option<Barrier>,
     }
 
     impl Asked {
@@ -107,7 +110,12 @@ mod tests {
             what: Result<Option<&[u8]>, &str>,
         ) -> Result<Option<Vec<u8>>, String> {
             self.count.set(self.count.get() + 1);
-            tokio::task::yield_now().await;
+            match &self.together {
+                Some(all) => {
+                    all.wait().await;
+                }
+                None => tokio::task::yield_now().await,
+            }
             self.used_up.set(what.is_err());
             what.map(|b| b.map(<[u8]>::to_vec)).map_err(String::from)
         }
@@ -153,13 +161,18 @@ mod tests {
     #[tokio::test]
     async fn signed_in_no_other_picture_is_asked_for_after_a_402_either() {
         let t = TempDir::new();
-        let onshape = Asked::default();
+        let mut onshape = Asked {
+            together: Some(Barrier::new(2)),
+            ..Asked::default()
+        };
         let paths = ["a", "b", "c"].map(|n| t.0.join(n));
-        let get = |i: usize, what| onshape.get(&paths[i], None, what);
+        let get = |i: usize| onshape.get(&paths[i], None, Err(USED_UP));
         // Both are out before the first answer.
-        let (a, b) = tokio::join!(get(0, Err(USED_UP)), get(1, Err(USED_UP)));
+        let (a, b) = tokio::join!(get(0), get(1));
         assert!(a.is_err() && b.is_err());
         assert_eq!(onshape.count.get(), 2);
+        onshape.together = None;
+        let get = |i: usize, what| onshape.get(&paths[i], None, what);
         assert_eq!(get(2, Ok(Some(PNG))).await, Err(USED_UP.into()));
         assert_eq!(onshape.count.get(), 2);
         onshape.used_up.set(false);
