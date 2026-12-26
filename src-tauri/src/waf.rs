@@ -191,6 +191,10 @@ pub async fn solve(
         .background_throttling(BackgroundThrottlingPolicy::Disabled)
         .build()
         .map_err(|e| format!("could not open the Onshape security check: {e}"))?;
+    if embedded::active(app) {
+        // The user has just clicked for it, in another program (`web_check_here`).
+        let _ = window.set_focus();
+    }
     let started = Instant::now();
     let mut shown = captcha;
     let result = loop {
@@ -223,6 +227,26 @@ pub async fn solve(
 mod tests {
     use super::*;
     use reqwest::header::HeaderValue;
+
+    /// The engine is behind the program that the user has just clicked in, and does not come
+    /// to the front by itself (`at_start` in lib.rs). Only a look at the screen could tell,
+    /// so this reads the order of the calls.
+    #[test]
+    fn only_a_window_that_was_clicked_for_comes_to_the_front() {
+        let code = include_str!("waf.rs").split("mod tests").next().unwrap();
+        let (_, solve) = code.split_once("pub async fn solve(").unwrap();
+        let at = |call: &str| solve.find(call).unwrap_or_else(|| panic!("no {call}"));
+        assert_eq!(code.matches(".set_focus()").count(), 1);
+        assert!(at(".build()") < at("if embedded::active(app) {"));
+        assert!(at("if embedded::active(app) {") < at(".set_focus()"));
+        assert!(at(".set_focus()") < at("let started"));
+        // In the engine, `solve` is only for the button: Onshape's own question goes to the
+        // program around it.
+        let asks = include_str!("onshape.rs");
+        assert_eq!(asks.matches("waf::solve(").count(), 1);
+        assert!(asks.contains("None => waf::solve("));
+        assert_eq!(include_str!("bridge.rs").matches("waf::solve(").count(), 1);
+    }
 
     #[test]
     fn probe_url_keeps_the_host_and_points_at_no_document() {
