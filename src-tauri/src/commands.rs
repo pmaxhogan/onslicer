@@ -379,7 +379,10 @@ pub async fn send_to_project(
     let (mut parts, mut failed) = (vec![], vec![]);
     for (export, source) in exports.into_iter().zip(&sources) {
         match export {
-            Ok(p) => parts.push(NewPart::new(p, &snapshots)),
+            Ok(p) => {
+                updates::exported(&p.export);
+                parts.push(NewPart::new(p, &snapshots));
+            }
             Err(e) => failed.push(format!("{}: {e}", source.part_name)),
         }
     }

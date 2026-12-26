@@ -18,7 +18,7 @@ struct Made {
     /// The pictures that were asked for.
     pictures: usize,
     /// Every address with this in it is answered with that status.
-    refuse: Option<(&'static str, u16)>,
+    refuse: Vec<(&'static str, u16)>,
     /// The Retry-After of a 429.
     wait: &'static str,
 }
@@ -44,7 +44,11 @@ impl Onshape {
     }
 
     fn refuse(&self, what: &'static str, status: u16) {
-        self.made.lock().unwrap().refuse = Some((what, status));
+        self.made.lock().unwrap().refuse = vec![(what, status)];
+    }
+
+    fn refuse_too(&self, what: &'static str, status: u16) {
+        self.made.lock().unwrap().refuse.push((what, status));
     }
 
     fn pause(&self, what: &'static str, wait: &'static str) {
@@ -53,7 +57,7 @@ impl Onshape {
     }
 
     fn take_all(&self) {
-        self.made.lock().unwrap().refuse = None;
+        self.made.lock().unwrap().refuse.clear();
     }
 
     fn pictures(&self) -> usize {
@@ -71,11 +75,16 @@ fn serve(mut stream: TcpStream, port: u16, made: &Mutex<Made>) {
     let path = first.split(' ').nth(1).unwrap_or_default();
     let path = path.split('?').next().unwrap_or_default().to_owned();
     let mut made = made.lock().unwrap();
+    let mesh = path.ends_with("/stl").then(stl);
     made.pictures += usize::from(path.contains("/thumbnails/"));
-    let refused = made.refuse.filter(|(what, _)| path.contains(what));
+    let refused = made
+        .refuse
+        .iter()
+        .find(|(what, _)| path.contains(what))
+        .copied();
     let wait = made.wait;
     drop(made);
-    let (status, body) = match (refused, answer(&path, port)) {
+    let (status, body) = match (refused, mesh.or_else(|| answer(&path, port))) {
         (Some((_, status)), _) => (status, vec![]),
         (None, Some(body)) => (200, body),
         (None, None) => (404, vec![]),
@@ -90,6 +99,15 @@ fn serve(mut stream: TcpStream, port: u16, made: &Mutex<Made>) {
         body.len()
     );
     let _ = stream.write_all(&[head.as_bytes(), &body].concat());
+}
+
+/// One triangle.
+fn stl() -> Vec<u8> {
+    let corners: [f32; 12] = [0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 1., 0.];
+    let mut out = [&[0; 80][..], &1u32.to_le_bytes()].concat();
+    out.extend(corners.iter().flat_map(|x| x.to_le_bytes()));
+    out.extend([0; 2]);
+    out
 }
 
 /// Documents "d1" to "d9", each with a part studio "plain", another one with
@@ -192,7 +210,7 @@ fn link(doc: &str, tab: &str) -> Value {
     let source = json!({
         "kind": "part", "document_id": doc, "document_name": "n", "wvm": "w", "wvm_id": "w1",
         "element_id": "plain", "element_name": "plain", "element_type": "PARTSTUDIO",
-        "part_id": "P", "part_name": "lid", "body_type": "solid",
+        "part_id": "P", "part_name": "lid", "body_type": "solid", "configuration": "size=1",
     });
     json!({
         "id": format!("l_{doc}"), "source": source, "request_key": format!("rk_{doc}"),
@@ -231,6 +249,7 @@ impl Engine {
             .env("ONSLICER_CHECK_SECS", check_secs)
             .env_remove("ONSLICER_SELFTEST")
             .env_remove("ONSLICER_MADE_UP")
+            .env_remove("ONSLICER_CLI")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -526,6 +545,7 @@ fn what_is_wrong_is_said_until_it_is_asked_for_again() {
     let engine = Engine::start_with(&onshape, "still-wrong", "1");
     project_of(&engine.data, &[("d1", "t1"), ("d2", "t0")]);
     onshape.refuse("/d/d1/", 500);
+    onshape.refuse_too("/stl", 500);
     engine.sign_in(false);
     let seen = engine.wait_for(|s| error(s).contains("500"));
     let [tabs, part] = ["d1: ", "lid: "].map(|what| {
@@ -538,10 +558,60 @@ fn what_is_wrong_is_said_until_it_is_asked_for_again() {
     assert_eq!(error(&seen).lines().count(), 2, "{seen}");
     let later = error(&engine.two_checks_later());
     assert!(later.contains(&tabs) && later.contains(&part), "{later}");
-    onshape.take_all();
+    onshape.refuse("/stl", 500);
     engine.call("check_projects", json!({})).unwrap();
     assert_eq!(error(&engine.status()), part);
     assert_eq!(error(&engine.two_checks_later()), part);
+}
+
+/// What a send fetched is there for every other project with the same part.
+#[test]
+fn a_send_solves_what_it_fetches() {
+    let onshape = Onshape::start();
+    let engine = Engine::start_with(&onshape, "send-solves", "1");
+    project_of(&engine.data, &[("d1", "t1"), ("d2", "t0")]);
+    onshape.refuse("/d/d1/", 500);
+    onshape.refuse_too("/stl", 500);
+    engine.sign_in(false);
+    let lines = |s: &Value| s["error"].as_str().map_or(0, |e| e.lines().count());
+    engine.wait_for(|s| lines(s) == 2);
+    onshape.take_all();
+    let send = |doc: &str| {
+        let path = engine.data.join("library/box/box.3mf");
+        let tab = json!({ "id": "plain", "name": "plain", "elementType": "PARTSTUDIO" });
+        let part = json!({ "partId": "P", "name": "lid", "bodyType": "solid" });
+        let sent = engine.call(
+            "send_to_project",
+            json!({
+                "doc": { "id": doc, "name": doc, "workspaceId": "w1" }, "el": tab,
+                "configuration": { "value": "size=1" }, "picked": [part],
+                "to": { "kind": "open", "path": path },
+            }),
+        );
+        // What puts it into the project is not there. It was fetched by then.
+        assert!(sent.unwrap_err().contains("onslicer-cli"));
+    };
+    send("d1");
+    assert_eq!(lines(&engine.two_checks_later()), 1, "the part of d2");
+    send("d2");
+    assert_eq!(lines(&engine.two_checks_later()), 0);
+}
+
+/// Nobody asks for the tabs of a document that is gone.
+#[test]
+fn only_the_missing_document_is_said_and_not_its_tabs() {
+    let onshape = Onshape::start();
+    let engine = Engine::start_with(&onshape, "gone", "1");
+    project_of(&engine.data, &[(SHARED, "t1")]);
+    onshape.refuse("/d/shared/", 500);
+    engine.sign_in(false);
+    let says = |s: &Value, what: &str| s["error"].as_str().is_some_and(|e| e.contains(what));
+    engine.wait_for(|s| says(s, "500"));
+    onshape.refuse("/documents/shared", 404);
+    let _ = engine.call("check_projects", json!({}));
+    let seen = engine.status();
+    assert!(says(&seen, "404") && !says(&seen, "500"), "{seen}");
+    assert_eq!(engine.two_checks_later()["error"], seen["error"]);
 }
 
 #[test]

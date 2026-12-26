@@ -215,6 +215,28 @@ pub fn tried<T>(key: &str, sig: &str, what: &str, result: Result<T, String>) -> 
         })
 }
 
+/// `key` was fetched some other way.
+fn solved(key: &str) {
+    let mut reasons = REASONS.lock().unwrap_or_else(|e| e.into_inner());
+    reasons.remove(key);
+    failures().succeeded(key);
+}
+
+/// A send has read the newest state of a document.
+pub fn read_document(id: &str) {
+    solved(&format!("document:{id}"));
+    solved(&format!("state:{id}"));
+}
+
+/// A send has exported a part. Its list of documents can be old, so it need not
+/// be the state that could not be exported before.
+pub fn exported(part: &pinned::Exported) {
+    let failed = failure(&part.request_key);
+    if failed.is_some_and(|(sig, _)| mesh_signature(&sig) == part.sig) {
+        solved(&part.request_key);
+    }
+}
+
 /// The documents whose changes matter to `link`; a frozen version has none.
 pub fn documents(link: &Link) -> impl Iterator<Item = &str> + Clone {
     let source = &link.source;
@@ -317,7 +339,10 @@ pub async fn still_wrong(remote: &impl Remote, dir: &Path, links: &[Link]) -> Ve
     let snapshots = snapshots(remote, dir, links, &[], false, &mut vec![]).await;
     let mut problems = vec![];
     for link in links.iter().filter(|l| l.followed()) {
-        let tabs = documents(link).filter_map(|id| last_failure(&format!("state:{id}")));
+        // Nobody asks for the tabs of a document that cannot be read.
+        let tabs = documents(link)
+            .filter(|id| last_failure(&format!("document:{id}")).is_none())
+            .filter_map(|id| last_failure(&format!("state:{id}")));
         let part = other_state(link, &snapshots).and_then(|now| {
             let (sig, why) = failure(&request_key(&link.source, &Route::current()))?;
             (sig == now).then_some(why)
@@ -508,6 +533,32 @@ mod tests {
         assert!(still_wrong(&fake, &dir.0, &[there]).await.is_empty());
         fake.change("mid3", &[("e1", "t3")], 7.0);
         pinned::tests::state(&fake, &dir.0, "3").await;
+        assert!(still_wrong(&fake, &dir.0, &links).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_an_export_of_the_same_state_solves_a_failed_one() {
+        let (fake, dir) = (Fake::new(), TempDir::new());
+        *fake.parts.lock().unwrap() = vec![("JSD", "JSD")];
+        let links = [sent(&fake, &dir.0, "JSD").await];
+        let old = pinned::tests::state(&fake, &dir.0, "1").await;
+        let broken = Fake {
+            broken: true,
+            ..Fake::new()
+        };
+        *broken.parts.lock().unwrap() = vec![("JSD", "JSD")];
+        broken.change("mid2", &[("e1", "t2")], 6.0);
+        let problems = fetch(&broken, &dir.0, &links, &[at("2")], true).await;
+        assert_eq!(problems.len(), 1, "{problems:?}");
+
+        let source = &links[0].source;
+        let export = pinned::export(&fake, &dir.0, source, &old).await.unwrap();
+        exported(&export.export);
+        assert_eq!(still_wrong(&fake, &dir.0, &links).await, problems);
+        fake.change("mid2", &[("e1", "t2")], 6.0);
+        let new = pinned::tests::state(&fake, &dir.0, "2").await;
+        let export = pinned::export(&fake, &dir.0, source, &new).await.unwrap();
+        exported(&export.export);
         assert!(still_wrong(&fake, &dir.0, &links).await.is_empty());
     }
 

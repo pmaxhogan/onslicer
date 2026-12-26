@@ -22,7 +22,7 @@ use crate::model::{check_id, Doc};
 use crate::onshape::api_url;
 use crate::settings::now_iso;
 use crate::source::{is_gone, mesh_signature, request_key, sig16, signature, Route, Source};
-use crate::updates::{found_source, FoundParts};
+use crate::updates::{self, found_source, FoundParts};
 
 /// Exports of one part that are kept: the one in use and what it can go back to.
 const KEEP: usize = 3;
@@ -182,7 +182,9 @@ pub async fn snapshot_for_send(
     check_id("document", &doc.id)?;
     let url = api_url(&format!("/api/v6/documents/{}", doc.id))?;
     let now = data::read_doc(remote.json(url, "document").await?)?;
-    snapshot(remote, dir, &now).await
+    let read = snapshot(remote, dir, &now).await?;
+    updates::read_document(&doc.id);
+    Ok(read)
 }
 
 /// The revision `source` is at in `snapshots`, by document id.
