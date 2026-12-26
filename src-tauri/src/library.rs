@@ -632,6 +632,30 @@ mod tests {
         assert_eq!(scan(&dir.0, &old).unwrap(), read);
     }
 
+    /// Reading it would download it, and all other looks would wait for that.
+    #[test]
+    fn a_project_that_is_only_in_the_cloud_is_not_read() {
+        let dir = TempDir::new();
+        let file = dir.0.join("box.3mf");
+        write_linked(&file, &[("Metadata/plate_1.png", 1)], &json!([]), "");
+        let mark = dir.0.join("box.only-in-cloud");
+        let here = rescan(&dir.0);
+        std::fs::write(&mark, "").unwrap();
+        let away = rescan(&dir.0);
+        assert_eq!(away[&file].project, None);
+        let said = away[&file].error.as_deref();
+        assert_eq!(said, Some(link::ONLY_IN_CLOUD));
+        // What was read of it while it was here still holds.
+        assert_eq!(scan(&dir.0, &here).unwrap(), here);
+        // Nor for a picture.
+        assert_eq!(link::read_thumb(&file), Err(link::ONLY_IN_CLOUD.into()));
+        let mesh = link::read_kept_mesh(&file, "l_1", None);
+        assert_eq!(mesh, Err(link::ONLY_IN_CLOUD.into()));
+        std::fs::remove_file(mark).unwrap();
+        assert_eq!(scan(&dir.0, &away).unwrap(), here);
+        assert!(link::read_thumb(&file).unwrap().is_some());
+    }
+
     /// It did not look for all that this one looks for, and the file has not changed.
     #[tokio::test]
     async fn what_another_version_of_the_program_read_is_read_again() {

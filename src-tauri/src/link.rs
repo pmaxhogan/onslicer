@@ -10,6 +10,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::files::is_only_in_cloud;
 use crate::names::{clean_link, cleaned};
 use crate::source::Source;
 
@@ -247,6 +248,18 @@ fn read_entry(file: &Path, name: &str, max: u64) -> Result<Option<Vec<u8>>, Stri
     Ok(bytes)
 }
 
+/// Of a project file whose bytes are not on this computer.
+pub const ONLY_IN_CLOUD: &str = "This file is only in the cloud, not on this computer. \
+                                 Download it, or open it once, to see its parts here.";
+
+/// Before anything is read that no user asked for: the list, and its pictures.
+fn must_be_here(file: &Path) -> Result<(), String> {
+    if is_only_in_cloud(file) {
+        return Err(ONLY_IN_CLOUD.into());
+    }
+    Ok(())
+}
+
 /// No more than `most` bytes of it.
 fn read_start(file: &Path, name: &str, most: u64) -> Result<Option<Vec<u8>>, String> {
     let bad = |e: &dyn std::fmt::Display| format!("cannot read the project file: {e}");
@@ -300,6 +313,7 @@ pub fn read_data(file: &Path) -> Result<Option<Value>, String> {
 
 /// What the library needs of a project file; None for one without links.
 pub fn read(file: &Path) -> Result<Option<LinkedProject>, String> {
+    must_be_here(file)?;
     let Some(data) = read_data(file)? else {
         return Ok(None);
     };
@@ -360,6 +374,7 @@ pub fn read_kept_mesh(
     link: &str,
     sig: Option<&str>,
 ) -> Result<Option<Vec<u8>>, String> {
+    must_be_here(file)?;
     let data = read_data(file)?.unwrap_or_default();
     let links = data["links"].as_array().into_iter().flatten();
     let mut kept = links
@@ -420,6 +435,7 @@ fn is_picture(bytes: &[u8]) -> bool {
 /// The picture of the first plate with something on it that has one. The slicer
 /// writes them when it saves, also of empty plates.
 pub fn read_thumb(file: &Path) -> Result<Option<Vec<u8>>, String> {
+    must_be_here(file)?;
     let mut plates = pictured_plates(file)?;
     if plates.len() > 1 {
         let full = full_plates(file);

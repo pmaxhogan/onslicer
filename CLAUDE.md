@@ -215,6 +215,8 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
 - The engine's token is taken out of the page's address at once and kept in `sessionStorage` for a reload.
 - `exports/<doc>/<tab>-<id>/`: before v2 there was no id. Exports from then stay where they are and are not written any more.
 - A library can be a shared folder: write there with `files::write`, read what gets copied with `files::read_real`.
+- A project file can be only in the cloud (iCloud Drive, OneDrive): reading a byte of it downloads it, for as long as that
+  takes. So what reads by itself, the list and its pictures, asks `files::is_only_in_cloud` first (`link::must_be_here`).
 - No settings or cache migration code: change the stored shape and move existing data by hand.
 - Secrets: never in `settings.json`; keyring service `com.pmaxhogan.onslicer`, long values
   chunked (see `auth.rs`).

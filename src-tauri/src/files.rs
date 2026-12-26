@@ -81,6 +81,37 @@ pub async fn read_real(path: &Path) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
+/// Whether the bytes of a file are only in a cloud folder (iCloud Drive, OneDrive).
+/// Reading any of them downloads all, and waits for that as long as it takes.
+/// False when that cannot be told.
+pub fn is_only_in_cloud(file: &Path) -> bool {
+    // No program can mark a file so by itself.
+    #[cfg(test)]
+    if file.with_extension("only-in-cloud").exists() {
+        return true;
+    }
+    std::fs::metadata(file).is_ok_and(|meta| has_cloud_mark(&meta))
+}
+
+#[cfg(target_os = "macos")]
+fn has_cloud_mark(meta: &std::fs::Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    // SF_DATALESS in sys/stat.h
+    meta.st_flags() & 0x4000_0000 != 0
+}
+
+#[cfg(windows)]
+fn has_cloud_mark(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    // FILE_ATTRIBUTE_OFFLINE, _RECALL_ON_OPEN and _RECALL_ON_DATA_ACCESS
+    meta.file_attributes() & (0x1000 | 0x4_0000 | 0x40_0000) != 0
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn has_cloud_mark(_: &std::fs::Metadata) -> bool {
+    false
+}
+
 /// Creates `dir` if need be, for this user only. On Windows the folder above
 /// (`%APPDATA%`) sees to that.
 pub fn private_dir(dir: &Path) -> io::Result<()> {
