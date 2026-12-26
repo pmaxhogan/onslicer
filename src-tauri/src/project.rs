@@ -3486,6 +3486,21 @@ pub mod tests {
     /// A copy of a sample with one more part, `mesh`, that only has the name of
     /// the linked one.
     async fn with_named(tool: &impl Tool, sample: &Path, mesh: &[u8], project: &Path) {
+        with_other(tool, sample, mesh, project, |text| {
+            text.replace("other.stl", "part.stl")
+        })
+        .await;
+    }
+
+    /// A copy of a sample with one more part, `other.stl`, and with `change` made to
+    /// what the project says about its parts.
+    async fn with_other(
+        tool: &impl Tool,
+        sample: &Path,
+        mesh: &[u8],
+        project: &Path,
+        change: impl Fn(String) -> String,
+    ) {
         let other = project.with_file_name("other.stl");
         linked_sample(sample, project);
         std::fs::write(&other, mesh).unwrap();
@@ -3497,19 +3512,7 @@ pub mod tests {
         ];
         let (code, said) = tool.run(args.into()).await.unwrap();
         assert!([0, 6].contains(&code), "{said}");
-        rewrite(project, "Metadata/model_settings.config", |text| {
-            text.replace("other.stl", "part.stl")
-        });
-    }
-
-    /// The pieces with a cut id, as after a cut with a dowel or a groove. `inspect`
-    /// then lists them as pieces, also without a record of the cut.
-    fn with_cut_id(project: &Path) {
-        rewrite(project, "Metadata/cut_information.xml", |text| {
-            let none = "<cut_id id=\"0\" check_sum=\"1\"";
-            assert_eq!(text.matches(none).count(), 2, "{text}");
-            text.replace(none, "<cut_id id=\"77\" check_sum=\"2\"")
-        });
+        rewrite(project, "Metadata/model_settings.config", change);
     }
 
     /// The same mesh with its far end 3 mm nearer.
@@ -3544,15 +3547,15 @@ pub mod tests {
         std::fs::write(&replaced, [&new[..80], &count, &left.concat()].concat()).unwrap();
         let longer = sample.join("readings/longer/part.stl");
         let cases = [
-            ("readings.3mf", "readings", longer.clone(), false),
-            ("readings.3mf", "readings", longer, true),
-            ("cut.3mf", "", sample.join("large/part.stl"), false),
-            ("split-not-recorded.3mf", "split", replaced, false),
+            ("readings.3mf", "readings", longer.clone()),
+            ("readings-dowel.3mf", "readings", longer),
+            ("cut.3mf", "", sample.join("large/part.stl")),
+            ("split-not-recorded.3mf", "split", replaced),
         ];
-        for (name, old, mesh, cut_id) in cases {
+        for (name, old, mesh) in cases {
             let old = std::fs::read(sample.join(old).join("part.stl")).unwrap();
             for same in [true, false] {
-                let what = format!("{name} {cut_id} {same}");
+                let what = format!("{name} {same}");
                 if same && name.starts_with("split") {
                     // The page does not send that, see `yesBesideSplit` there.
                     continue;
@@ -3560,8 +3563,12 @@ pub mod tests {
                 let dir = TempDir::new();
                 let project = dir.0.join("p.3mf");
                 with_named(&tool, &sample.join(name), &shorter(&old), &project).await;
-                if cut_id {
-                    with_cut_id(&project);
+                if name == "readings-dowel.3mf" {
+                    // Beside a whole copy that fits, the tool does not ask about others.
+                    rewrite(&project, "Metadata/model_settings.config", |text| {
+                        let (copy, rest) = text.split_once("</object>").unwrap();
+                        copy.replace("part.stl", "spare.stl") + "</object>" + rest
+                    });
                 }
                 // The link has known a part before.
                 rewrite(&project, LINK_ENTRY, |text| {
@@ -3623,25 +3630,54 @@ pub mod tests {
                     panic!("{what}: {asked:?}");
                 };
                 assert!(parts[0].same_name.is_empty(), "{what}: {asked:?}");
-                assert_eq!(parts[0].unclear, name == "readings.3mf", "{what}");
+                assert_eq!(parts[0].unclear, name.starts_with("readings"), "{what}");
                 assert_eq!(linked(&project).links[0].sig, link.sig, "{what}");
+                if !(same && parts[0].unclear) {
+                    continue;
+                }
+                let done = ask(Answers {
+                    readings: vec![Chosen {
+                        link: link.id.clone(),
+                        n: parts[0].readings[0].n,
+                    }],
+                    project_state: asked.project_state.clone(),
+                    ..Answers::default()
+                })
+                .await;
+                assert_eq!((done.updated, done.skipped), (1, 0), "{what}: {done:?}");
+                let now = widths(&tool, &project).await;
+                // One piece and the part that the yes was about.
+                let grown = before.iter().zip(&now).filter(|(a, b)| *b - *a > 1.0);
+                assert_eq!(grown.count(), 2, "{what}: {before:?} {now:?}");
             }
         }
     }
 
-    /// A whole part, and another copy of it that was cut without a record.
+    /// A whole part, and another copy of it that was cut without a record. In the
+    /// last case there is a split-off body as well: naming it would stop the update.
     #[tokio::test]
     #[ignore = "needs onslicer-cli"]
     async fn the_real_tool_asks_about_an_old_cut_beside_a_whole_copy() {
         let tool = crate::tool::Cli::find().unwrap();
         let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap());
-        for cut_id in [false, true] {
+        let old = std::fs::read(sample.join("readings/part.stl")).unwrap();
+        // It has a cut id, as every cut with a dowel.
+        let dowel = sample.join("readings-dowel.3mf");
+        for case in ["no cut id", "dowel", "dowel and split"] {
             let dir = TempDir::new();
             let project = dir.0.join("p.3mf");
-            let old = std::fs::read(sample.join("readings/part.stl")).unwrap();
-            with_named(&tool, &sample.join("readings.3mf"), &old, &project).await;
-            if cut_id {
-                with_cut_id(&project);
+            match case {
+                "no cut id" => {
+                    with_named(&tool, &sample.join("readings.3mf"), &old, &project).await;
+                }
+                "dowel" => linked_sample(&dowel, &project),
+                _ => {
+                    with_other(&tool, &dowel, &old, &project, |text| {
+                        text.replace("key=\"source_file\" value=\"other.stl\"", "key=\"x\"")
+                            .replace("other.stl", "part.stl_7")
+                    })
+                    .await;
+                }
             }
             let link = linked(&project).links[0].clone();
             let mesh = sample.join("readings/longer/part.stl");
@@ -3650,9 +3686,9 @@ pub mod tests {
             let before = std::fs::read(&project).unwrap();
             let asked = ask(Answers::default()).await;
             let Outcome::Unsure { parts } = &asked.outcome else {
-                panic!("{cut_id}: {asked:?}");
+                panic!("{case}: {asked:?}");
             };
-            assert!(parts[0].unclear, "{asked:?}");
+            assert!(parts[0].unclear, "{case}: {asked:?}");
             assert!(std::fs::read(&project).unwrap() == before);
 
             let was = widths(&tool, &project).await;
@@ -3665,12 +3701,16 @@ pub mod tests {
                 ..Answers::default()
             })
             .await;
-            assert_eq!((done.updated, done.skipped), (1, 0), "{cut_id}: {done:?}");
+            assert_eq!((done.updated, done.skipped), (1, 0), "{case}: {done:?}");
             let now = widths(&tool, &project).await;
             // One piece has the longer end, and so has the whole part.
             let grown = was.iter().zip(&now).filter(|(a, b)| *b - *a > 1.0).count();
-            assert_eq!(grown, 2, "{cut_id}: {was:?} {now:?}");
-            assert_ne!(linked(&project).links[0].sig, link.sig);
+            assert_eq!(grown, 2, "{case}: {was:?} {now:?}");
+            let now = linked(&project).links[0].clone();
+            assert_ne!(now.sig, link.sig, "{case}");
+            let left: Vec<_> = now.left.iter().map(|l| l.name.as_str()).collect();
+            let noted = case == "dowel and split";
+            assert_eq!(left, ["part.stl_7"][usize::from(!noted)..], "{case}");
         }
     }
 
