@@ -98,7 +98,7 @@ export function besideLegend(changed: boolean, pictures: number, marked = true):
   if (marked && !changed) return NOTHING_SEEN;
   const colours = marked
     ? "Orange goes, blue is new, grey stays."
-    : "The changes are not marked: the mesh of this part has a fault.";
+    : "The changes are not marked: this part's mesh cannot be compared reliably.";
   return `${colours}${pictures > 2 ? ` ${TWO_SIDES}` : ""}`;
 }
 
