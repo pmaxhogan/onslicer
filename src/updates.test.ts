@@ -249,7 +249,9 @@ describe("a part that only has the name of the linked one", () => {
     });
     it("is not left alone beside a yes about the same file", () => {
       const both = pick(/^Yes/, /^Not now/, /^Yes/);
-      expect(notKept(asked, both)).toMatch(/^lid in box, lid in plate: .*the same for all of them/);
+      expect(notKept(asked, both)).toMatch(
+        /^lid in box, lid in plate: .*another part.*"Not now" for all of them/,
+      );
       // Should it get there all the same, nothing of that file is sent.
       const sent = toSend(both);
       expect(sent.leave).toEqual(["l_lid"]);
@@ -506,7 +508,7 @@ describe("answers about parts of one file", () => {
       .reduce(addAnswers, {});
   it("are only taken when none of its parts waits", () => {
     const why = notKept(asked, pick(/^Yes/, /^Decide later/, /^Yes/));
-    expect(why).toMatch(/^lid in box: .*Decide about all of them/);
+    expect(why).toMatch(/^lid in box: .*another part.*leave all of them as they are for now/);
     expect(notKept(asked, pick(/^Yes/, /^Yes/, /^Decide later/))).toBeNull();
     expect(notKept(asked, pick(/^Decide later/, /^Decide later/, /^Yes/))).toBeNull();
   });

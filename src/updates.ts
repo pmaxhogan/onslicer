@@ -108,8 +108,8 @@ function sameOptions(part: UnsurePart): Option[] {
 
 // One question for each part that only has the name of the linked one. Until
 // the user knows, everything from that file waits, or only these parts when nothing
-// else is in doubt (`notNow`). No label may say that such a part is left for good: it is
-// asked about again, and an update of the open project does not ask.
+// else is in doubt (`notNow`). No label may say that such a part is left for good: an
+// update of the open project does not ask.
 function namedParts(part: UnsurePart): Question["parts"] {
   const { link, meshFile, sameName = [] } = part;
   const cut = part.unclear || Boolean(part.replaced?.length);
@@ -158,8 +158,8 @@ function yesBesideSplit(all: Answers, more: Picked): string[] {
   return (more.leaveCut ?? []).filter((link) => yes.has(link) && split.has(link));
 }
 
-// Files with a yes about one part and "Not now" about another one. The tool would take
-// the other one for decided and never ask about it again.
+// Files with a yes about one part and "Not now" about another one. They can share a mesh,
+// and the yes may then change the other one, too.
 function yesBesideNotNow(all: Picked): string[] {
   const yes = new Set(all.sameName?.map((s) => s.link));
   return [...new Set(all.notNow)].filter((link) => yes.has(link));
@@ -181,12 +181,16 @@ export function notKept(asked: Question, picked: Picked): string | null {
   if (waiting.length) {
     return (
       `${names(waiting)}: an answer is only kept when nothing from the same file waits. ` +
-      "Decide about all of them now, or leave all of them as they are."
+      "If one of them is another part, or you are not sure, leave all of them as they are " +
+      "for now. Otherwise answer for all of them."
     );
   }
   const some = of(yesBesideNotNow(picked));
   if (some.length) {
-    return `${names(some)}: these have the same name, so choose the same for all of them.`;
+    return (
+      `${names(some)}: these have the same name, so one answer goes for all of them. ` +
+      'If one is another part, or you are not sure, choose "Not now" for all of them.'
+    );
   }
   const mixed = of(yesBesideSplit(picked, picked));
   if (!mixed.length) return null;

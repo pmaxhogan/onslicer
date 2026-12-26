@@ -21,7 +21,8 @@ use crate::pinned::{self, Pinned, Snapshots};
 use crate::settings::now_iso;
 use crate::source::{sig16, Kind, Source};
 use crate::tool::{
-    changed, outcome, skipped, Answers, Chosen, Moved, Outcome, Skipped, Told, Tool, Unsure,
+    changed, outcome, say_what_can_wait, skipped, Answers, Chosen, Moved, Outcome, Skipped, Told,
+    Tool, Unsure,
 };
 
 /// One write at a time, so that two sends cannot pick the same names.
@@ -710,6 +711,7 @@ impl Sum {
         } else if !self.moved.is_empty() {
             Outcome::Moved { parts: self.moved }
         } else if !self.unsure.is_empty() {
+            say_what_can_wait(&mut self.unsure);
             Outcome::Unsure { parts: self.unsure }
         } else if self.updated + self.skipped == 0 {
             Outcome::Refused {
@@ -2268,6 +2270,35 @@ pub mod tests {
             (done.updated, done.warnings),
             (1, vec!["paint lost".to_string()])
         );
+    }
+
+    /// "Not now" is "skip" for all calls of an update, so each has to be without
+    /// another doubt, also when it was asked in a call of its own.
+    #[tokio::test]
+    async fn a_name_cannot_wait_beside_a_doubt_of_another_call() {
+        let dir = TempDir::new();
+        let tool = FakeTool::default();
+        let (project, first) = with_update(&dir.0, &tool).await;
+        let second = change(&linked(&project).links[1].id, &first.part);
+        let no = json!({ "findings": [{ "level": "refuse", "text": "no" }] });
+        let name = json!({ "link": first.link, "mesh_file": "JHD.stl", "bound": true,
+            "reasons": ["same-name-other-shape"], "same_name": [{ "id": "7a" }] });
+        let cut = json!({ "link": second.link, "mesh_file": "JFD.stl",
+            "reasons": ["cut-large-change"] });
+        let mut other = name.clone();
+        other["link"] = second.link.as_str().into();
+        for (beside, can_wait) in [(cut, false), (other, true)] {
+            let asks = |u: &Value| (4, json!({ "decision": { "unsure": [u] } }));
+            *tool.answers.lock().unwrap() = vec![(3, no.clone()), asks(&name), asks(&beside)];
+            let both = [first.clone(), second.clone()];
+            let done = update(&tool, &project, &both, &Answers::default()).await;
+            let done = done.unwrap();
+            let Outcome::Unsure { parts } = &done.outcome else {
+                panic!("{done:?}");
+            };
+            let not_now: Vec<_> = parts.iter().map(|p| p.not_now).collect();
+            assert_eq!(not_now, [can_wait; 2]);
+        }
     }
 
     #[test]
@@ -4034,6 +4065,60 @@ pub mod tests {
         let links = linked(&project).links;
         assert_eq!(links[1].sig.as_deref(), Some("e:old"));
         assert_ne!(links[0].sig.as_deref(), Some("e:old"));
+    }
+
+    /// Two calls, as the parts have other answers about moving: a part that only has
+    /// the name in one, and a cut that changed a lot in the other.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_asks_about_a_cut_beside_a_name_of_another_call() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap());
+        let sample = sample.join("two-questions");
+        let dir = TempDir::new();
+        let (project, cache) = (dir.0.join("p.3mf"), dir.0.join("cache"));
+        let cube = std::fs::read(sample.join("cube.stl")).unwrap();
+        let from = sample.join("two-questions.3mf");
+        with_other(&tool, &from, &shorter(&cube), &project, |text| {
+            // Without a guid, as an older version of the slicer saves it.
+            let (before, id) = text.rsplit_once(" uuid=\"").unwrap();
+            (before.to_string() + id.split_once('"').unwrap().1).replace("other.stl", "cube.stl")
+        })
+        .await;
+        let new = [
+            new_mesh(&cache, "l_0", &sample.join("part.stl")).await,
+            new_mesh(&cache, "l_1", &sample.join("cube.stl")).await,
+        ];
+        let ask = async |answers: Answers| update(&tool, &project, &new, &answers).await.unwrap();
+        let asked = ask(Answers::default()).await;
+        assert!(matches!(asked.outcome, Outcome::Moved { .. }), "{asked:?}");
+        let answers = |when_unsure: Option<&str>, asked: &Updated| Answers {
+            moves: [
+                ("l_0".into(), "stay".into()),
+                ("l_1".into(), "follow".into()),
+            ]
+            .into(),
+            when_unsure: when_unsure.map(String::from),
+            project_state: asked.project_state.clone(),
+            ..Answers::default()
+        };
+        let asked = ask(answers(None, &asked)).await;
+        let Outcome::Unsure { parts } = &asked.outcome else {
+            panic!("{asked:?}");
+        };
+        let mut seen: Vec<_> = parts
+            .iter()
+            .map(|p| (p.link.as_str(), p.same_name.len(), p.not_now))
+            .collect();
+        seen.sort_unstable();
+        assert_eq!(seen, [("l_0", 0, false), ("l_1", 1, false)]);
+
+        // Who leaves the cut is told which part that is.
+        let done = ask(answers(Some("skip"), &asked)).await;
+        assert_eq!((done.updated, done.skipped), (1, 1), "{done:?}");
+        let cut = |w: &&String| w.contains("the cut could end up in the wrong place");
+        let said = done.warnings.iter().find(cut).unwrap();
+        assert!(said.starts_with("part.stl: "), "{said}");
     }
 
     /// On `two-questions` of `ONSLICER_SAMPLE`: one part was moved, and a cut

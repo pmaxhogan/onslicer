@@ -285,9 +285,11 @@ pub struct Unsure {
     /// It has to be said of each whether it is the linked part, with
     /// `--same-name`.
     pub same_name: Vec<SameName>,
+    /// Nothing else is in doubt.
+    #[serde(skip)]
+    pub only_names: bool,
     /// All of `same_name` can wait while the rest is updated, with
-    /// `--when-unsure skip`: the linked part is there as well, and nothing in the
-    /// whole call is in doubt but names.
+    /// `--when-unsure skip`. See `say_what_can_wait`.
     pub not_now: bool,
     /// How many of the projects from before an update are kept.
     pub backups: Option<u64>,
@@ -453,7 +455,7 @@ fn refusal(finding: &Value, said: String) -> String {
 }
 
 /// The part that a finding is about, as the user knows it. About a cut it can
-/// name a piece, or only the link.
+/// name a piece, or only the link or its mesh file.
 fn about(json: &Value, finding: &Value) -> Option<String> {
     let named = ["name", "part", "piece"].iter().map(|key| &finding[key]);
     if let Some(name) = named
@@ -462,12 +464,12 @@ fn about(json: &Value, finding: &Value) -> Option<String> {
     {
         return Some(name.into());
     }
-    let link = finding["file"].as_str()?;
+    let of = finding["file"].as_str()?;
     let lists = ["cuts", "skipped"]
         .iter()
         .filter_map(|key| json[key].as_array());
     let mut entries = lists.flatten();
-    let entry = entries.find(|entry| entry["link"] == link)?;
+    let entry = entries.find(|entry| entry["link"] == of || entry["mesh_file"] == of)?;
     entry["mesh_file"].as_str().map(String::from)
 }
 
@@ -539,13 +541,14 @@ const REASONS: [&str; 4] = [
     "same-name-other-shape",
 ];
 
-/// Whether nothing but the names of parts is in doubt.
-fn only_names(json: &Value) -> bool {
-    let mut all = json["decision"]["unsure"].as_array().into_iter().flatten();
-    all.all(|u| {
-        let reasons = u["reasons"].as_array();
-        reasons.is_some_and(|r| !r.is_empty() && r.iter().all(|r| r == "same-name-other-shape"))
-    })
+/// `all`: what a whole update asks, of all its calls. "skip" goes to each of them, so
+/// nothing in any may be in doubt but names. And the linked part has to be there as
+/// well, or there is no rest to update.
+pub fn say_what_can_wait(all: &mut [Unsure]) {
+    let only_names = all.iter().all(|u| u.only_names);
+    for u in all {
+        u.not_now = only_names && u.same_name.iter().any(|n| n.bound);
+    }
 }
 
 /// `json`: the whole result. The tool says its contract in it since it takes an
@@ -601,7 +604,10 @@ fn unsure(u: &Value, json: &Value) -> Unsure {
         replaced,
         replaced_id: text(&u["replaced_id"]),
         same_name,
-        not_now: u["bound"] == true && only_names(json),
+        only_names: u["reasons"].as_array().is_some_and(|reasons| {
+            !reasons.is_empty() && reasons.iter().all(|r| r == "same-name-other-shape")
+        }),
+        not_now: false,
         backups: json["policy"]["keep_backups"].as_u64(),
         size_before: sizes(&u["size_before"]),
         size_after: sizes(&u["size_after"]),
@@ -758,7 +764,6 @@ mod tests {
         assert!(matches!(ask(&u), Outcome::Failed { .. }));
     }
 
-    /// "skip" holds for the whole call, so not with any other doubt in it.
     #[test]
     fn a_name_can_wait_only_beside_the_linked_part_and_without_other_doubts() {
         let entry = |link: &str, bound: bool, reasons: &[&str]| {
@@ -767,9 +772,10 @@ mod tests {
         };
         let not_now = |all: &[Value]| {
             let asked = outcome(4, &json!({ "contract": 6, "decision": { "unsure": all } }));
-            let Outcome::Unsure { parts } = asked else {
+            let Outcome::Unsure { mut parts } = asked else {
                 panic!("{asked:?}");
             };
+            say_what_can_wait(&mut parts);
             parts.iter().map(|p| p.not_now).collect::<Vec<_>>()
         };
         let name = "same-name-other-shape";
@@ -893,12 +899,14 @@ mod tests {
         };
         let said = findings(
             &json!({ "cuts": [{ "link": "l_0", "mesh_file": "lid.stl" }],
-                "skipped": [{ "link": "l_1", "mesh_file": "pin.stl" }], "findings": [
+                "skipped": [{ "link": "l_1", "mesh_file": "pin.stl" },
+                    { "link": "l_3", "mesh_file": "nut.stl" }], "findings": [
                 warn(json!({ "name": "a.stl", "part": 0 })),
                 warn(json!({ "file": "l_0", "piece": "lid.stl", "part": "lid.stl_2" })),
                 warn(json!({ "file": "l_0", "piece": "lid.stl_A" })),
                 warn(json!({ "file": "l_0" })),
                 warn(json!({ "file": "l_1" })),
+                warn(json!({ "file": "nut.stl" })),
                 warn(json!({ "first": { "name": "b.stl" }, "second": { "name": "b.stl" } })),
                 warn(json!({ "name": "a.stl", "part": 1 })),
                 warn(json!({ "file": "l_2" })),
@@ -911,6 +919,7 @@ mod tests {
             "lid.stl_A",
             "lid.stl",
             "pin.stl",
+            "nut.stl",
             "b.stl",
         ];
         let mut expected: Vec<_> = names.iter().map(|n| format!("{n}: w")).collect();
