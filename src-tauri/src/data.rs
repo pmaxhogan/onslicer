@@ -280,8 +280,20 @@ fn left_out<'a>(docs: &[Doc], ids: &'a BTreeSet<String>) -> Vec<&'a String> {
     ids.iter().filter(|id| !listed(id)).collect()
 }
 
-/// How `followed` documents are now, and why some of them are not known. One
-/// request for the list if any of them is in it, and one for each of `now`
+/// Whether `newest_docs` asks Onshape for anything. A document that is not in the
+/// list is only asked for when it is in `now`.
+fn asks(docs: &[Doc], followed: &BTreeSet<String>, now: &BTreeSet<String>) -> bool {
+    list_helps(docs, followed) || !left_out(docs, now).is_empty()
+}
+
+/// How `followed` documents are now, and why some of them are not known.
+pub struct Newest {
+    pub docs: Vec<Doc>,
+    pub problems: Vec<String>,
+    pub asked: bool,
+}
+
+/// One request for the list if any of them is in it, and one for each of `now`
 /// that is not (one that somebody shared, say). So never more than there are
 /// documents, as long as nothing changed.
 pub async fn newest_docs(
@@ -289,8 +301,9 @@ pub async fn newest_docs(
     followed: &BTreeSet<String>,
     now: &BTreeSet<String>,
     patient: bool,
-) -> Result<(Vec<Doc>, Vec<String>), String> {
+) -> Result<Newest, String> {
     let mut docs = listed_docs(app).await?;
+    let asked = asks(&docs, followed, now);
     if list_helps(&docs, followed) {
         docs = get_docs(app, Refresh::Normal).await?.data.items;
     }
@@ -319,7 +332,11 @@ pub async fn newest_docs(
     if found == 0 && !problems.is_empty() {
         return Err(problems.join("\n"));
     }
-    Ok((docs, problems))
+    Ok(Newest {
+        docs,
+        problems,
+        asked,
+    })
 }
 
 /// One document. It does not go into the cached list: `get_docs` stops at the
@@ -1580,6 +1597,18 @@ mod tests {
             let followed = ids(followed);
             usize::from(list_helps(&docs, &followed)) + left_out(&docs, &followed).len()
         };
+        let asks = |listed: &str, followed: &str, now: &str| {
+            let docs: Vec<Doc> = ids(listed)
+                .iter()
+                .map(|id| serde_json::from_value(json!({ "id": id, "name": "n" })).unwrap())
+                .collect();
+            asks(&docs, &ids(followed), &ids(now))
+        };
+        assert!(asks("a b", "a x", ""));
+        assert!(asks("a b", "x", "x"));
+        assert!(asks("", "x", ""), "the list was not read yet");
+        assert!(!asks("a b", "x", ""), "x is not in the list");
+        assert!(!asks("a b", "", ""));
         assert_eq!(requests("a b c d", "a b c"), 1);
         assert_eq!(requests("a b", "a x y"), 3);
         assert_eq!(requests("a b", "x y"), 2, "no use reading the list");

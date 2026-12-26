@@ -376,6 +376,37 @@ fn a_pause_is_as_long_as_the_engine_says() {
     }
 }
 
+/// A check by the user ends a pause, but only when Onshape answered in it and did
+/// not ask for another one.
+#[test]
+fn a_check_ends_a_pause_only_when_onshape_takes_requests_again() {
+    let onshape = Onshape::start();
+    let engine = Engine::start(&onshape, "check");
+    engine.sign_in(false);
+    let docs = engine.json("get_docs", json!({ "refresh": "none" }))["items"].take();
+    let paused = || engine.stats()["pausedSecs"].is_u64();
+    let check = || {
+        let _ = engine.call("check_projects", json!({}));
+    };
+    onshape.pause("/thumbnails/", "3600");
+    let picture = engine.call("get_thumb", json!({ "doc": docs[0] }));
+    assert!(picture.unwrap_err().contains("(429)"));
+    onshape.take_all();
+    check();
+    assert!(paused(), "nothing is followed, so nothing was asked");
+
+    let export = json!({ "docId": "d1", "elementId": "plain", "elementMicroversion": "t0",
+        "exportedAt": "2026-12-01T00:00:00.000Z" });
+    let exports = json!({ "items": { "d1/plain/P": export } });
+    std::fs::write(engine.data.join("cache/exported.json"), exports.to_string()).unwrap();
+    onshape.pause("/elements", "3600");
+    check();
+    assert!(paused(), "only the list of documents was answered");
+    onshape.take_all();
+    check();
+    assert!(!paused());
+}
+
 #[test]
 fn with_api_keys() {
     no_more_pictures_after_a_402_or_429(true);

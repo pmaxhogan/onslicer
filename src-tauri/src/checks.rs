@@ -533,7 +533,8 @@ pub async fn check(app: &AppHandle, all: bool, background: bool) -> Result<Libra
         Ok(_) if onshape.pauses() == pauses => Outcome::Fine,
         _ => Outcome::Failed,
     };
-    if outcome == Outcome::Fine && !background {
+    let answered = result.as_ref().is_ok_and(|found| found.asked);
+    if outcome == Outcome::Fine && answered && !background {
         onshape.end_pause();
     }
     checks.state().schedule.done(all, outcome, Instant::now());
@@ -645,6 +646,7 @@ fn not_done(all: &crate::project::Updated) -> Option<String> {
 }
 
 struct FoundChanges {
+    /// Whether a request went to Onshape.
     asked: bool,
     problems: Vec<String>,
     stale: Vec<String>,
@@ -671,12 +673,16 @@ async fn find_changes(
             followed.extend(docs);
         }
     }
-    let (docs, mut problems) = data::newest_docs(app, &followed, &now, background).await?;
+    let data::Newest {
+        docs,
+        mut problems,
+        asked,
+    } = data::newest_docs(app, &followed, &now, background).await?;
     let exports = data::check_exports(app, &docs, background).await?;
     let dir = pinned::cache_dir(app)?;
     problems.extend(updates::fetch(&pinned::Live(app), &dir, &near, &docs, background).await);
     Ok(FoundChanges {
-        asked: !followed.is_empty(),
+        asked,
         problems,
         stale: exports.stale,
         due: exports.due,
