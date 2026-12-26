@@ -778,6 +778,28 @@ describe("projects", () => {
     expect(saved).not.toHaveBeenCalled();
   });
 
+  it("draw the picture of a project later when its mesh could not be read", async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) =>
+      done({ arrayBuffer: async () => PNG } as Blob),
+    );
+    outOfView = ".change";
+    let there = false;
+    await start({
+      ...own,
+      get_kept_mesh: () => {
+        if (!there) throw new Error("no answer");
+        return mesh(10);
+      },
+      get_project_thumb: () => NONE,
+    });
+    await openAgain();
+    expect(asked("get_kept_mesh")).not.toHaveLength(0);
+    expect(all(".project img")).toHaveLength(0);
+    there = true;
+    await openAgain();
+    expect(all(".project img")).toHaveLength(1);
+  });
+
   it("keep the room for pictures in a question when there is no mesh", async () => {
     const body = { part: "lid.stl_2", sizeBefore: [1, 1, 1], sizeAfter: [2, 2, 2] };
     const unsure = {

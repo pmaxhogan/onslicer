@@ -1224,7 +1224,8 @@ async function timed<T>(key: string, draw: () => T | Promise<T>): Promise<T> {
 const undrawable = new Set<string>();
 
 // A project that the slicer has not saved yet has no picture of its own: its first
-// part then. Empty when there is none that can be drawn.
+// part then. Empty when there is none that can be drawn; fails when the next try may
+// end another way.
 async function drawFirst(p: ProjectView): Promise<ArrayBuffer> {
   let failed: unknown = null;
   for (const link of p.links.slice(0, 3)) {
@@ -1234,7 +1235,10 @@ async function drawFirst(p: ProjectView): Promise<ArrayBuffer> {
       failed ??= new TooSlow();
       continue;
     }
-    const mesh = await api.getKeptMesh(p.path, link.id).catch(() => null);
+    const mesh = await api.getKeptMesh(p.path, link.id).catch((e: unknown) => {
+      failed = e;
+      return null;
+    });
     if (!mesh) continue;
     const picture = await timed(key, () => drawMesh(mesh)).catch((e: unknown) => {
       failed = e;
