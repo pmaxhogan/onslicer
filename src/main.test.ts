@@ -58,7 +58,20 @@ const stats: CallStats = {
 };
 const list = (items: unknown[]) => ({ fetchedAt: "2026-12-01T00:00:00Z", items, fromCache: true });
 
-// A tetrahedron as a binary STL file, `times` over each other.
+type Corner = number[];
+
+// A binary STL file.
+function stl(faces: Corner[][]): ArrayBuffer {
+  const file = new ArrayBuffer(84 + 50 * faces.length);
+  const data = new DataView(file);
+  data.setUint32(80, faces.length, true);
+  faces.forEach((face, i) =>
+    face.flat().forEach((v, k) => data.setFloat32(96 + 50 * i + 4 * k, v, true)),
+  );
+  return file;
+}
+
+// A tetrahedron, `times` over each other.
 function mesh(size: number, times = 1): ArrayBuffer {
   const [o, x, y, z] = [
     [0, 0, 0],
@@ -72,14 +85,26 @@ function mesh(size: number, times = 1): ArrayBuffer {
     [o, z, y],
     [x, y, z],
   ];
-  const faces = Array.from({ length: times }, () => sides).flat();
-  const file = new ArrayBuffer(84 + 50 * faces.length);
-  const data = new DataView(file);
-  data.setUint32(80, faces.length, true);
-  faces.forEach((face, i) =>
-    face.flat().forEach((v, k) => data.setFloat32(96 + 50 * i + 4 * k, v, true)),
+  return stl(Array.from({ length: times }, () => sides).flat());
+}
+
+// From one corner to the one opposite.
+type Box = [number, number, number, number, number, number];
+
+function boxes(...all: Box[]): ArrayBuffer {
+  const sides = ["0462", "1375", "0154", "2673", "0231", "4576"];
+  return stl(
+    all.flatMap((b) =>
+      sides.flatMap((side) => {
+        const at = (c: string) => [0, 1, 2].map((k) => b[(Number(c) >> k) & 1 ? k + 3 : k]);
+        const [p, q, r, s] = [...side].map(at);
+        return [
+          [p, q, r],
+          [p, r, s],
+        ];
+      }),
+    ),
   );
-  return file;
 }
 
 // Everything that is observed is in view, but for what a test takes out.
@@ -644,6 +669,20 @@ describe("projects", () => {
     get_new_mesh: () => mesh(20),
   };
 
+  // What the tool asks when a body of a split part may be another part now.
+  const replacedBody = {
+    link: "l1",
+    meshFile: "lid 1.stl",
+    unclear: false,
+    readings: [],
+    stuck: null,
+    replaced: [{ part: "lid.stl_2", sizeBefore: [1, 1, 1], sizeAfter: [2, 2, 2] }],
+    replacedId: "a",
+    sizeBefore: [1, 1, 1],
+    sizeAfter: [2, 2, 2],
+    stayed: null,
+  };
+
   const plain = (name: string, modifiedMs = 1): ProjectView => ({
     ...library.projects[0],
     path: `/lib/${name}/${name}.3mf`,
@@ -743,35 +782,94 @@ describe("projects", () => {
     expect(asked("update_project")).toHaveLength(0);
   });
 
-  it("show what the project has as the old one, and what waits as the new one", async () => {
-    vi.stubGlobal(
-      "ImageData",
-      class {
-        constructor(readonly data: Uint8ClampedArray) {}
-      },
-    );
-    const drawn: Uint8ClampedArray[] = [];
-    pen = () => ({ putImageData: (image: ImageData) => drawn.push(image.data) });
-    // The larger one has all of the smaller one in it.
-    await start({
-      ...ofLinks(link(1)),
-      get_kept_mesh: () => mesh(20),
-      get_new_mesh: () => mesh(30),
+  describe("with their colours", () => {
+    // How many pixels are orange and how many blue, on the canvas where they are.
+    let drawn: Map<Element | null, [number, number]>;
+    beforeEach(() => {
+      drawn = new Map();
+      vi.stubGlobal(
+        "ImageData",
+        class {
+          constructor(readonly data: Uint8ClampedArray) {}
+        },
+      );
+      HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement) {
+        const putImageData = ({ data }: ImageData) => {
+          const count: [number, number] = [0, 0];
+          for (let at = 0; at < data.length; at += 4) {
+            if (!data[at + 3]) continue;
+            if (data[at] > 2 * data[at + 2]) count[0]++;
+            if (data[at + 2] > 1.6 * data[at]) count[1]++;
+          }
+          drawn.set(this, count);
+        };
+        return { putImageData, clearRect() {}, fillText() {} };
+      } as never;
     });
-    one("#view-projects").click();
-    await settle();
-    const count = (pixels: Uint8ClampedArray, is: (r: number, b: number) => boolean) => {
-      let n = 0;
-      for (let at = 0; at < pixels.length; at += 4)
-        if (pixels[at + 3] && is(pixels[at], pixels[at + 2])) n++;
-      return n;
-    };
-    const orange = (r: number, b: number) => r > 2 * b;
-    const blue = (r: number, b: number) => b > 2 * r;
-    const [old, new_] = drawn.map((p) => [count(p, orange), count(p, blue)]);
-    expect(old).toEqual([0, 0]);
-    expect(new_[0]).toBe(0);
-    expect(new_[1]).toBeGreaterThan(1000);
+
+    it("show what the project has as the old one, and what waits as the new one", async () => {
+      // The larger one has all of the smaller one in it.
+      const meshes = { get_kept_mesh: () => mesh(20), get_new_mesh: () => mesh(30) };
+      await start({ ...ofLinks(link(1)), ...meshes });
+      one("#view-projects").click();
+      await settle();
+      const [old, now] = all(".change canvas").map((c) => drawn.get(c) ?? [-1, -1]);
+      expect(old).toEqual([0, 0]);
+      expect(now[0]).toBe(0);
+      expect(now[1]).toBeGreaterThan(1000);
+    });
+
+    it("have both pairs in that order when there are two sides", async () => {
+      // What goes is on the one side, and what comes on the other.
+      const bar: Box = [-30, 0, 0, 30, 20, 12];
+      await start({
+        ...ofLinks(link(1)),
+        get_kept_mesh: () => boxes(bar, [-3, 20, 3, 3, 23, 6]),
+        get_new_mesh: () => boxes(bar, [-3, -3, 3, 3, 0, 6]),
+      });
+      one("#view-projects").click();
+      await settle();
+      const seen = all(".change figure").map((f) => {
+        const [orange, blue] = drawn.get(f.querySelector("canvas")) ?? [-1, -1];
+        return { name: f.textContent, orange, blue };
+      });
+      expect(seen.map((s) => s.name)).toEqual(["Old", "New", "Old", "New"]);
+      for (const { name, orange, blue } of seen) expect(name === "Old" ? blue : orange).toBe(0);
+      // Each is seen from one of the two sides.
+      expect(Math.max(seen[0].orange, seen[2].orange)).toBeGreaterThan(100);
+      expect(Math.max(seen[1].blue, seen[3].blue)).toBeGreaterThan(100);
+    });
+
+    // There the user decides by them.
+    it("show in a question what is new in blue and what goes in orange", async () => {
+      for (const [kept, next, most] of [
+        [20, 30, 1],
+        [30, 20, 0],
+      ]) {
+        vi.resetModules();
+        document.documentElement.innerHTML = html.replace(/^[^]*?<html[^>]*>/, "");
+        await start({
+          ...own,
+          get_kept_mesh: () => mesh(kept),
+          get_new_mesh: () => mesh(next),
+          update_project: () => ({
+            updated: 0,
+            skipped: 0,
+            warnings: [],
+            outcome: { kind: "unsure", parts: [replacedBody] },
+            projectState: "s",
+          }),
+        });
+        one("#view-projects").click();
+        await settle();
+        one(".project .update").click();
+        await settle();
+        const [first] = all("#question-parts canvas").map((c) => drawn.get(c) ?? [-1, -1]);
+        expect(first[most]).toBeGreaterThan(5000);
+        // Only the edges of what is hidden.
+        expect(first[1 - most]).toBeLessThan(first[most] / 4);
+      }
+    });
   });
 
   it("keep why nothing could be written, as in a locked folder", async () => {
@@ -1090,19 +1188,6 @@ describe("projects", () => {
   });
 
   it("keep the room for pictures in a question when there is no mesh", async () => {
-    const body = { part: "lid.stl_2", sizeBefore: [1, 1, 1], sizeAfter: [2, 2, 2] };
-    const unsure = {
-      link: "l1",
-      meshFile: "lid 1.stl",
-      unclear: false,
-      readings: [],
-      stuck: null,
-      replaced: [body],
-      replacedId: "a",
-      sizeBefore: [1, 1, 1],
-      sizeAfter: [2, 2, 2],
-      stayed: null,
-    };
     const without = byHand();
     await start({
       ...own,
@@ -1112,7 +1197,7 @@ describe("projects", () => {
         updated: 0,
         skipped: 0,
         warnings: [],
-        outcome: { kind: "unsure", parts: [unsure] },
+        outcome: { kind: "unsure", parts: [replacedBody] },
         projectState: "s",
       }),
     });
