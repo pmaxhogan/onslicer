@@ -879,8 +879,9 @@
       }
       #toast {
         position: fixed;
-        bottom: 22px;
-        left: 50%;
+        inset: auto auto 22px 50%;
+        margin: 0;
+        color: var(--text);
         transform: translateX(-50%);
         background: var(--panel-2);
         border: 1px solid var(--border);
@@ -1238,7 +1239,7 @@
       </div>
     </dialog>
 
-    <div id="toast"></div>
+    <div id="toast" popover="manual"></div>
     <script type="module" src="./main.ts"></script>
   </body>
 </html>

@@ -6,6 +6,7 @@ import { Host, type ApplyResult } from "./host";
 import { ifFree, isLink, pickTarget, readsAtOnce } from "./pick";
 import { problem, sendRows, sendTargets, sentText, type SendRow } from "./send";
 import { cutPictures } from "./picture";
+import { Press } from "./press";
 import { emptyText, filterProjects, projectHtml, updatable, usesDocument } from "./projects";
 import {
   addAnswers,
@@ -599,6 +600,11 @@ function toast(msg: string, isErr = false, ms = 3500): void {
   const t = $("#toast");
   t.textContent = msg;
   t.className = "show" + (isErr ? " err" : "");
+  // Above an open window, too: what is shown last is on top.
+  if ("showPopover" in t) {
+    if (t.matches(":popover-open")) t.hidePopover();
+    t.showPopover();
+  }
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (t.className = ""), noticeTime(msg, ms));
 }
@@ -659,7 +665,7 @@ function showDocs(data: DocsResult): void {
   if (open) currentDoc = docs.find((d) => d.id === open.id) ?? open;
   const v = appVersion ? `v${appVersion} \u00b7 ` : "";
   docsMeta = `${v}${plural(docs.length, "doc")} \u00b7 ${data.fromCache ? "cached" : "fresh"} ${fmtWhen(data.fetchedAt)}`;
-  renderView();
+  press.whenReleased("list", renderView);
 }
 
 async function refreshProjects(): Promise<void> {
@@ -767,7 +773,16 @@ function showLibrary(next: LibraryView): void {
   badge.hidden = count === 0;
   badge.textContent = String(count);
   badge.title = `${plural(count, "project")} with updates`;
-  renderView();
+  press.whenReleased("list", renderView);
+  showInProjects();
+}
+
+// In the window of a document: how many projects were made from it.
+function showInProjects(): void {
+  const using = currentDoc ? projectsUsing(currentDoc) : 0;
+  const button = $("#dlg-projects");
+  setText(button, `In ${plural(using, "project")}`);
+  button.hidden = using === 0;
 }
 
 // ---------- updating projects ----------
@@ -997,14 +1012,19 @@ function showProjectSettings(s: ProjectSettings): void {
 }
 
 async function changeProjectSettings(change: () => Promise<ProjectSettings>): Promise<void> {
-  const errBox = $("#projects-error");
-  errBox.hidden = true;
+  // The press that leaves a field also starts this, so nothing moves under it.
+  const show = (error: string) =>
+    press.whenReleased("settings", () => {
+      const box = $("#projects-error");
+      box.textContent = error;
+      box.hidden = !error;
+    });
   try {
     showProjectSettings(await change());
+    show("");
     await loadProjects();
   } catch (e) {
-    errBox.textContent = errMsg(e);
-    errBox.hidden = false;
+    show(errMsg(e));
   }
 }
 
@@ -1065,9 +1085,11 @@ function showChecks(now: CheckStatus): void {
   checks = now;
   staleKeys = new Set(now.stale);
   applyStale();
-  const box = $("#project-problems");
-  box.hidden = !now.error;
-  box.textContent = now.error ?? "";
+  press.whenReleased("problems", () => {
+    const box = $("#project-problems");
+    box.hidden = !now.error;
+    box.textContent = now.error ?? "";
+  });
   // What was there when the page came is no news.
   if (before && now.done && now.done !== before.done) toast(now.done, false, 6000);
   void loadProjects().then(tellNews);
@@ -1099,6 +1121,14 @@ async function setAutoSave(on: boolean): Promise<void> {
     toast("Cannot save the auto-save setting: " + errMsg(e), true, 6000);
   }
 }
+
+const press = new Press();
+addEventListener("pointerdown", () => press.down(), true);
+for (const over of ["pointerup", "pointercancel"] as const)
+  addEventListener(over, () => press.up(), true);
+// Released outside of the page. Not `true`: a field that is left is no reason.
+addEventListener("blur", () => press.up());
+addEventListener("pointermove", (e) => e.buttons || press.up(), true);
 
 // Native window focus; without it, the webview's own focus events.
 api.onFocus((focused) => {
@@ -1286,10 +1316,7 @@ async function openDoc(d: Doc, refresh: Refresh = "none"): Promise<void> {
   dlgFolders = [];
   dlgNote = null;
   $("#dlg-title").textContent = d.name;
-  const inProjects = $("#dlg-projects");
-  const using = projectsUsing(d);
-  inProjects.hidden = using === 0;
-  inProjects.textContent = `In ${plural(using, "project")}`;
+  showInProjects();
   resetThumbObserver();
   $("#dlg-body").innerHTML =
     '<div style="padding:20px;text-align:center"><span class="spin"></span></div>';
