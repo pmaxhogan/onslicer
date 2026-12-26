@@ -383,7 +383,8 @@ async function openSend(entry: Entry, part: Part | null): Promise<boolean> {
   const gen = dlgGen;
   // The whole list, so that a single part can still become more.
   if (!entry.parts && !(await loadParts(entry))) {
-    if (gen === dlgGen) toast("Cannot list the parts of this tab", true, 6000);
+    const why = entry.unlisted ? `: ${entry.unlisted}` : "";
+    if (gen === dlgGen) toast(`Cannot list the parts of this tab${why}`, true, 6000);
     return false;
   }
   let pictures: boolean;
@@ -418,6 +419,7 @@ async function openSend(entry: Entry, part: Part | null): Promise<boolean> {
     .join("");
   sendView?.disconnect();
   $("#send-pictures").hidden = true;
+  $("#send-pictures-note").hidden = true;
   if (pictured) showSendPictures(sending);
   updateMeta().catch(() => {});
   fillSendTargets(doc);
@@ -1029,6 +1031,7 @@ function showSendPictures(opened: Sending): void {
   const { doc, el, configuration, rows } = opened;
   const list = $("#send-parts");
   const button = $<HTMLButtonElement>("#send-pictures");
+  const note = $("#send-pictures-note");
   const parts = new Map(
     [...list.querySelectorAll<HTMLElement>("label")].map((row, i) => [row, rows[i].parts[0]]),
   );
@@ -1036,12 +1039,23 @@ function showSendPictures(opened: Sending): void {
   const offer = new Offer<HTMLElement>();
   const looked = new Set<HTMLElement>();
   let asking = 0;
-  const ask = async (part: Part) => {
+  const askNow = async (part: Part) => {
+    // Nobody sees it any more.
+    if (sending !== opened) return null;
     asking++;
     try {
       return await api.getItemThumb(doc, el, part);
     } finally {
       if (!--asking) updateMeta().catch(() => {});
+    }
+  };
+  const ask = async (part: Part) => {
+    try {
+      return await (atOnce
+        ? offer.unlessRefused(() => askNow(part))
+        : offer.inTurn(() => askNow(part)));
+    } finally {
+      if (offer.refusal) showOffer();
     }
   };
   // Label and click are changed together: a click costs what the button says.
@@ -1051,6 +1065,8 @@ function showSendPictures(opened: Sending): void {
       if (sending !== opened) return;
       const now = offer.now();
       button.hidden = !now;
+      note.hidden = !offer.refusal;
+      setText(note, offer.refusal);
       if (!now) return;
       setText(button, now.label);
       button.onclick = () => {
@@ -1443,6 +1459,8 @@ async function rescanSlicers(): Promise<void> {
 // when a part name matches, and is cleared by the user's next toggle or
 // filter edit.
 interface Entry {
+  // Why its parts could not be listed the last time.
+  unlisted?: string;
   el: Element;
   row: HTMLElement;
   box: HTMLElement | null;
@@ -1712,6 +1730,7 @@ async function loadParts(entry: Entry): Promise<boolean> {
   const box = entry.box;
   if (!box || !currentDoc) return false;
   box.innerHTML = '<div style="padding:8px 12px"><span class="spin"></span></div>';
+  entry.unlisted = "";
   try {
     const chosen = entry.config?.chosen ?? null;
     const data = chosen?.value
@@ -1725,7 +1744,8 @@ async function loadParts(entry: Entry): Promise<boolean> {
     return true;
   } catch (e) {
     if (gen !== dlgGen) return false;
-    box.innerHTML = `<div style="padding:8px 12px;color:#e74c3c">${esc(errMsg(e))}</div>`;
+    entry.unlisted = errMsg(e);
+    box.innerHTML = `<div style="padding:8px 12px;color:#e74c3c">${esc(entry.unlisted)}</div>`;
     return false;
   }
 }

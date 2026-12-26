@@ -52,6 +52,51 @@ describe("pictures that cost limited calls", () => {
     expect(o.now()).toBeNull();
   });
 
+  it("are asked for one after another, and no more once Onshape refuses", async () => {
+    const o = offer([1, 2, 3, 4, 5], [1, 2, 3, 4, 5]);
+    const asked: number[] = [];
+    const ask = (row: number) =>
+      o.inTurn(async () => {
+        asked.push(row);
+        if (row === 2) throw "the limit is used up (402). Sign in without keys";
+        return `picture ${row}`;
+      });
+    o.taken([1, 2, 3]);
+    const got = await Promise.allSettled([1, 2, 3].map(ask));
+    expect(asked).toEqual([1, 2]);
+    expect(got.map((g) => (g.status === "fulfilled" ? g.value : "failed"))).toEqual([
+      "picture 1",
+      "failed",
+      null,
+    ]);
+    expect(o.refusal).toBe("No pictures: the limit is used up (402). Sign in without keys");
+    // Nothing is offered nor asked for any more, also not by a click from before.
+    expect(o.now()).toBeNull();
+    expect(await ask(4)).toBeNull();
+    expect(asked).toEqual([1, 2]);
+  });
+
+  it("go on after one that failed for another reason", async () => {
+    const o = offer([1, 2], [1, 2]);
+    const failed = o.inTurn(() => Promise.reject(new Error("timed out")));
+    const next = o.inTurn(async () => "picture");
+    await expect(failed).rejects.toThrow("timed out");
+    expect(await next).toBe("picture");
+    expect(o.refusal).toBe("");
+    expect(o.now()?.rows).toEqual([1, 2]);
+  });
+
+  it("without keys are asked for at once, until Onshape refuses", async () => {
+    const o = offer([], []);
+    const slow = o.unlessRefused(async () => "picture");
+    const refused = o.unlessRefused(() => Promise.reject(new Error("used up (402)")));
+    await expect(refused).rejects.toThrow("402");
+    expect(await slow).toBe("picture");
+    const ask = vi.fn(async () => "picture");
+    expect(await o.unlessRefused(ask)).toBeNull();
+    expect(ask).not.toHaveBeenCalled();
+  });
+
   it("follow what is in view, but what was offered stays what a click gets", () => {
     const o = offer([1, 2, 3], [1, 2]);
     const before = o.now();

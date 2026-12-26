@@ -397,6 +397,7 @@ impl Onshape {
             }
             if onshape && status == StatusCode::PAYMENT_REQUIRED {
                 self.out_of_calls.store(true, Ordering::Relaxed);
+                // The page knows both texts by their "(402)" (`offer.ts`).
                 if metered {
                     self.note_limit_hit(app);
                     return Err(

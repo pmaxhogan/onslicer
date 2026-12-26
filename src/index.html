@@ -836,6 +836,16 @@
       #send-pictures {
         margin-left: auto;
       }
+      /* Keeps its room: else the list below grows without it, and has another row in view, for
+         which it comes back, and so on. */
+      #send-pictures[hidden] {
+        display: block !important;
+        visibility: hidden;
+      }
+      #send-pictures-note {
+        color: var(--muted);
+        font-size: 13px;
+      }
       .send-actions {
         display: flex;
         gap: 8px;
@@ -1112,6 +1122,7 @@
           <label id="send-all-row"><input id="send-all" type="checkbox" /> All parts</label>
           <button id="send-pictures" type="button" hidden></button>
         </div>
+        <div id="send-pictures-note" class="hint" hidden></div>
         <div id="send-parts"></div>
         <label>
           Project
