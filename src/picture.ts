@@ -101,7 +101,36 @@ export interface Drawn {
   place: Float32Array;
   // The size of a pixel in mm.
   scale: number;
+  // Where the part has a surface at the place that another one shows there, seen or not.
+  shares: Uint8Array;
 }
+
+// How much drawing is worth it, in pixels looked at; about a second. A usual part with
+// half a million triangles needs a tenth of it.
+const ENOUGH = 500_000_000;
+
+class TooMuch extends Error {}
+
+export class Work {
+  constructor(private left: number) {}
+
+  take(pixels: number): void {
+    this.left -= pixels;
+    if (this.left < 0) throw new TooMuch();
+  }
+}
+
+// What `draw` makes, or null when that is too much work.
+export function within<T>(pixels: number, draw: (work: Work) => T): T | null {
+  try {
+    return draw(new Work(pixels));
+  } catch (e) {
+    if (e instanceof TooMuch) return null;
+    throw e;
+  }
+}
+// What starting on a row costs, in pixels.
+const ROW = 8;
 
 const MARGIN = 0.06;
 const LIGHT = unit([-0.35, 0.55, 0.75]);
@@ -113,6 +142,9 @@ export function drawPart(
   height: number,
   // What has to fit in, when that is more than the part.
   box: Box = frame(mesh, view),
+  work = new Work(ENOUGH),
+  // For `shares`: the other part, seen from the same side.
+  other?: Drawn,
 ): Drawn {
   const size = width * height;
   const out: Drawn = {
@@ -124,6 +156,7 @@ export function drawPart(
     depth: new Float32Array(size).fill(-Infinity),
     place: new Float32Array(3 * size),
     scale: 1,
+    shares: new Uint8Array(other ? size : 0),
   };
   const [x0, x1, y0, y1] = box;
   const room = 1 - 2 * MARGIN;
@@ -155,15 +188,33 @@ export function drawPart(
       Math.max(0, Math.floor(Math.min(...y))),
       Math.min(height - 1, Math.ceil(Math.max(...y))),
     ];
-    for (let j = fromY; j <= toY; j++)
-      for (let i = fromX; i <= toX; i++) {
-        const [px, py] = [i + 0.5, j + 0.5];
+    const [stepB, stepC] = [(y[2] - y[0]) / area, (y[0] - y[1]) / area];
+    let looked = 0;
+    for (let j = fromY; j <= toY; j++) {
+      const py = j + 0.5;
+      const startB = (-x[0] * (y[2] - y[0]) - (x[2] - x[0]) * (py - y[0])) / area;
+      const startC = ((x[1] - x[0]) * (py - y[0]) + x[0] * (y[1] - y[0])) / area;
+      // Where all three are at least 0, one pixel more on both sides for rounding: a long
+      // thin triangle fills little of the room around it.
+      let [first, last] = [fromX, toX];
+      for (let k = 0; k < 3; k++) {
+        const start = k === 0 ? startB : k === 1 ? startC : 1 - startB - startC;
+        const step = k === 0 ? stepB : k === 1 ? stepC : -stepB - stepC;
+        const end = -start / step - 0.5;
+        if (step > 0) first = Math.max(first, Math.floor(end) - 1);
+        else if (step < 0) last = Math.min(last, Math.ceil(end) + 1);
+        else if (start < 0) last = -1;
+      }
+      looked += ROW + Math.max(0, last - first);
+      for (let i = first; i <= last; i++) {
+        const px = i + 0.5;
         const b = ((px - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (py - y[0])) / area;
         const c = ((x[1] - x[0]) * (py - y[0]) - (px - x[0]) * (y[1] - y[0])) / area;
         const a = 1 - b - c;
         if (a < 0 || b < 0 || c < 0) continue;
         const at = j * width + i;
         const depth = a * z[0] + b * z[1] + c * z[2];
+        if (other && isSame(depth - other.depth[at], seen[2], other.facing[at])) out.shares[at] = 1;
         if (depth <= out.depth[at]) continue;
         out.depth[at] = depth;
         out.triangle[at] = t;
@@ -171,9 +222,18 @@ export function drawPart(
         out.facing[at] = seen[2];
         for (let k = 0; k < 3; k++) out.place[3 * at + k] = a * p[0][k] + b * p[1][k] + c * p[2][k];
       }
+    }
+    work.take(looked);
   }
   return out;
 }
+
+// Curves are made of triangles, and not of the same ones each time. In mm.
+const SAME = 0.08;
+
+// From one surface to the other, not along the way one looks.
+const isSame = (nearer: number, ...facing: number[]) =>
+  Math.abs(nearer * Math.min(...facing)) < SAME;
 
 type Colour = readonly [number, number, number];
 
@@ -250,8 +310,10 @@ export function cutPictures(
     mesh,
     cuts.flatMap((c) => c.planes),
   );
-  const drawn = drawPart(mesh, view, width, height);
-  return cuts.map((cut) => paint(drawn, cut));
+  return within(ENOUGH, (work) => {
+    const drawn = drawPart(mesh, view, width, height, undefined, work);
+    return cuts.map((cut) => paint(drawn, cut));
+  });
 }
 
 // Two meshes of one part, seen from the same side.
@@ -260,28 +322,41 @@ interface Pair {
   after: Drawn;
 }
 
+function pairFrame(before: Float32Array, after: Float32Array, view: View): Box {
+  const [a, b] = [frame(before, view), frame(after, view)];
+  return [Math.min(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.max(a[3], b[3])];
+}
+
 function drawPair(
   before: Float32Array,
   after: Float32Array,
   view: View,
   width: number,
   height: number,
+  work: Work,
 ): Pair {
-  const [a, b] = [frame(before, view), frame(after, view)];
-  const box: Box = [
-    Math.min(a[0], b[0]),
-    Math.max(a[1], b[1]),
-    Math.min(a[2], b[2]),
-    Math.max(a[3], b[3]),
-  ];
-  return {
-    before: drawPart(before, view, width, height, box),
-    after: drawPart(after, view, width, height, box),
-  };
+  const box = pairFrame(before, after, view);
+  const first = drawPart(before, view, width, height, box, work);
+  return { before: first, after: drawPart(after, view, width, height, box, work, first) };
 }
 
-// Curves are made of triangles, and not of the same ones each time. In mm.
-const SAME = 0.08;
+// The edges of what only `one` of the two has and the other one hides: without them, of a
+// body with a larger one in its place nothing would be seen.
+function hiddenEdges(one: Drawn, other: Drawn, shares: Uint8Array): number[] {
+  const { width, triangle, depth, light } = one;
+  const isHidden = (at: number) =>
+    triangle[at] >= 0 && !shares[at] && other.triangle[at] >= 0 && other.depth[at] > depth[at];
+  const edges = [];
+  for (let at = 0; at < triangle.length; at++) {
+    if (!isHidden(at)) continue;
+    const beside = [at - 1, at + 1, at - width, at + width];
+    const ends = (n: number) =>
+      !isHidden(n) || isApart(one, at, n) || Math.abs(light[n] - light[at]) > 0.15;
+    // Two wide, as the page shows the picture smaller than it is.
+    if (beside.some(ends)) edges.push(at, at + 1, at + width);
+  }
+  return edges;
+}
 
 // What is seen first there: 1 what only the new part has, -1 what only the old one
 // had, 0 what both have.
@@ -289,9 +364,7 @@ function change({ before, after }: Pair, at: number): number {
   const [was, is] = [before.triangle[at] >= 0, after.triangle[at] >= 0];
   if (!was || !is) return Number(is) - Number(was);
   const nearer = after.depth[at] - before.depth[at];
-  // From one surface to the other, not along the way one looks.
-  const apart = nearer * Math.min(before.facing[at], after.facing[at]);
-  return Math.abs(apart) < SAME ? 0 : Math.sign(nearer);
+  return isSame(nearer, before.facing[at], after.facing[at]) ? 0 : Math.sign(nearer);
 }
 
 // A place that changed, as a number: which cell of a grid it is in, and whether it is
@@ -351,7 +424,8 @@ function changedPlaces(sides: Side[]): Map<number, number> {
 // when a place that changed is hidden there: nobody would know that something is gone.
 // Large parts are looked at from only two sides, one opposite the other, so that the
 // page does not stand still.
-function changeViews(before: Float32Array, after: Float32Array): View[] {
+// `both`: always two, the second one from the opposite side when one would do.
+function changeViews(before: Float32Array, after: Float32Array, both: boolean, work: Work): View[] {
   const views = [
     [-60, 30],
     [120, -30],
@@ -369,7 +443,7 @@ function changeViews(before: Float32Array, after: Float32Array): View[] {
   const triangles = (before.length + after.length) / 9;
   const [from, size] = room(before, after);
   const sides = views.slice(0, Math.max(2, Math.floor(1_000_000 / triangles))).map((view) => {
-    const pair = drawPair(before, after, view, 80, 48);
+    const pair = drawPair(before, after, view, 80, 48, work);
     const side: Side = { view, seen: new Map(), count: 0 };
     for (let at = 0; at < pair.after.triangle.length; at++) {
       const what = change(pair, at);
@@ -404,7 +478,11 @@ function changeViews(before: Float32Array, after: Float32Array): View[] {
   });
   const missing = byPlace.map((s) => hidden.reduce((sum, p) => sum + (s.get(p) ?? 0), 0));
   const most = Math.max(...missing);
-  return most ? [best.view, sides[missing.indexOf(most)].view] : [best.view];
+  if (most) return [best.view, sides[missing.indexOf(most)].view];
+  const at = sides.indexOf(best);
+  // As they are listed above.
+  const opposite = sides[at < 8 ? at ^ 1 : at ^ 2];
+  return both ? [best.view, opposite.view] : [best.view];
 }
 
 export interface Comparison {
@@ -415,18 +493,31 @@ export interface Comparison {
 }
 
 // The part before and after, laid over each other: blue is new, orange is gone. Null
-// when one of the files is no mesh that can be drawn.
+// when one of the files is no mesh that can be drawn, or too much of one. `full`: from two sides, and with the
+// edges of what is hidden.
 export function comparePicture(
   beforeFile: ArrayBuffer,
   afterFile: ArrayBuffer,
   width: number,
   height: number,
+  full = false,
 ): Comparison | null {
   const [before, after] = [readStl(beforeFile), readStl(afterFile)];
   if (!before || !after) return null;
+  return within(ENOUGH, (work) => compareMeshes(before, after, width, height, full, work));
+}
+
+function compareMeshes(
+  before: Float32Array,
+  after: Float32Array,
+  width: number,
+  height: number,
+  full: boolean,
+  work: Work,
+): Comparison {
   let changed = false;
-  const pictures = changeViews(before, after).map((view) => {
-    const pair = drawPair(before, after, view, width, height);
+  const pictures = changeViews(before, after, full, work).map((view) => {
+    const pair = drawPair(before, after, view, width, height, work);
     const pixels = new Uint8ClampedArray(4 * width * height);
     for (let at = 0; at < width * height; at++) {
       if (pair.before.triangle[at] < 0 && pair.after.triangle[at] < 0) continue;
@@ -436,6 +527,16 @@ export function comparePicture(
       const bright = brightness(what < 0 ? pair.before : pair.after, at);
       for (let k = 0; k < 3; k++) pixels[4 * at + k] = colour[k] * bright;
       pixels[4 * at + 3] = 255;
+    }
+    if (!full) return pixels;
+    const [box, { before: was, after: is }] = [pairFrame(before, after, view), pair];
+    const again = drawPart(before, view, width, height, box, work, is);
+    for (const [colour, edges] of [
+      [ORANGE, hiddenEdges(was, is, is.shares)],
+      [BLUE, hiddenEdges(is, was, again.shares)],
+    ] as const) {
+      changed ||= edges.length > 0;
+      for (const at of edges) pixels.set(colour, 4 * at);
     }
     return pixels;
   });

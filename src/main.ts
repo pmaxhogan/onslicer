@@ -932,6 +932,9 @@ function showAbout(asked: Question): void {
   const line = $("#question-pictures");
   line.textContent = asked.pictures ?? "";
   line.hidden = !asked.pictures || !document.querySelector("#question-parts canvas");
+  // It keeps its place, as the buttons are below it.
+  const none = !document.querySelector("#question-parts dl.pictured:not(.unpictured)");
+  line.style.visibility = none ? "hidden" : "";
 }
 
 const PICTURE = { width: 400, height: 208 };
@@ -943,6 +946,15 @@ function putPicture(canvas: HTMLCanvasElement, pixels: Uint8ClampedArray<ArrayBu
   const pen = canvas.getContext("2d");
   if (!pen) throw new Error("nothing to draw with");
   pen.putImageData(new ImageData(pixels, canvas.width, canvas.height), 0, 0);
+}
+
+function sayNoPreview(canvas: HTMLCanvasElement): void {
+  const pen = canvas.getContext("2d");
+  if (!pen) return;
+  pen.clearRect(0, 0, canvas.width, canvas.height);
+  const { color, fontFamily } = getComputedStyle(canvas);
+  Object.assign(pen, { fillStyle: color, font: `22px ${fontFamily}`, textAlign: "center" });
+  pen.fillText("no preview", canvas.width / 2, canvas.height / 2);
 }
 
 // The meshes of the links of one project: as it has them, and as they would be.
@@ -957,7 +969,7 @@ const meshesOf = (path: string): Meshes => ({
 });
 
 // Puts the pictures of a question into the places that are kept for them. Without
-// the meshes the places go away, and the question is the same.
+// the meshes these stay empty: nothing in the question moves under the pointer.
 async function drawPart(
   box: HTMLElement,
   part: Question["parts"][number],
@@ -969,17 +981,13 @@ async function drawPart(
   try {
     if (part.compare) {
       const [kept, next] = await Promise.all([meshes.kept(link), meshes.next(link)]);
-      const seen = comparePicture(kept, next, width, height);
+      const seen = comparePicture(kept, next, width, height, true);
       if (!seen) throw new Error("nothing to draw");
-      const first = canvases[0].parentElement;
-      if (seen.pictures.length > 1 && first) {
-        const second = first.cloneNode(true) as HTMLElement;
-        first.after(second);
-        canvases.push(...second.querySelectorAll("canvas"));
-      }
       seen.pictures.forEach((p, i) => putPicture(canvases[i], p));
-      const legend = box.querySelector(".legend");
-      if (legend) legend.textContent = compareLegend(seen.changed, seen.pictures.length);
+      const legend = box.querySelector<HTMLElement>(".legend");
+      if (!legend) return;
+      legend.style.minHeight = `${legend.offsetHeight}px`;
+      legend.textContent = compareLegend(seen.changed, seen.pictures.length, true);
       return;
     }
     const cuts = (part.options ?? []).flatMap((o) => (o.cut ? [o.cut] : []));
@@ -987,8 +995,8 @@ async function drawPart(
     if (!pictures) throw new Error("nothing to draw");
     pictures.forEach((p, i) => putPicture(canvases[i], p));
   } catch {
-    box.classList.remove("pictured");
-    box.querySelectorAll("canvas, .legend").forEach((e) => e.remove());
+    box.classList.add("unpictured");
+    canvases.forEach(sayNoPreview);
   }
 }
 
@@ -1197,15 +1205,16 @@ function showChange(box: HTMLElement, p: ProjectView): void {
     const meanwhile = changesDrawn.get(key);
     if (meanwhile !== undefined) return show(meanwhile);
     const { kept, next } = meshesOf(p.path);
-    const seen = await Promise.all([kept(link.id), next(link.id)])
-      .then(([was, is]) => comparePicture(was, is, CHANGE.width, CHANGE.height))
-      .catch(() => null);
+    const meshes = await Promise.all([kept(link.id), next(link.id)]).catch(() => null);
+    // Read again when the list is made the next time.
+    if (!meshes) return show(null);
+    const seen = comparePicture(...meshes, CHANGE.width, CHANGE.height);
     changesDrawn.set(key, seen);
     for (const old of changesDrawn.keys()) if (changesDrawn.size > 60) changesDrawn.delete(old);
     show(seen);
     await new Promise((r) => setTimeout(r));
   };
-  void inView(box).then(() => (changesQueue = changesQueue.then(draw)));
+  void inView(box).then(() => (changesQueue = changesQueue.then(draw).catch(() => {})));
 }
 
 function renderProjects(): void {

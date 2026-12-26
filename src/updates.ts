@@ -85,15 +85,17 @@ export const NO_PREVIEW =
   "The pictures show where the cut would have been, not what the update will make.";
 const NOT_PROJECT =
   "The pictures show the part in Onshape before and after, not your project with its cuts.";
-// `changed`: see `Comparison`.
-export function compareLegend(changed: boolean, pictures: number): string {
+// `changed`: see `Comparison`. `full`: as a question shows it (`comparePicture`).
+export function compareLegend(changed: boolean, pictures: number, full = false): string {
   if (!changed) return "No difference can be seen from outside.";
+  const lines = full ? " A line in blue or orange is the edge of what is hidden." : "";
   const sides = pictures > 1 ? " Two sides of the part." : "";
-  return `Blue is new, orange is gone, grey is as before.${sides}`;
+  return `Blue is new, orange is gone, grey is as before.${lines}${sides}`;
 }
 
 // A part of a question. `canvas`: where pictures go, or empty without any. The one of a
-// choice is in its label, so a click on it is a click on the choice.
+// choice is in its label, so a click on it is a click on the choice. All the room that they
+// can need is there from the start: an answer must not move when they come.
 export function partHtml(part: Question["parts"][number], i: number, canvas: string): string {
   const options = (part.options ?? []).map((o, j) => {
     const input = `<input type="radio" name="question-part-${i}" value="${j}"${o.first ? " checked" : ""} />`;
@@ -104,8 +106,8 @@ export function partHtml(part: Question["parts"][number], i: number, canvas: str
     `<dl${canvas ? ' class="pictured"' : ""}><dt>${esc(part.name)}</dt>` +
     part.lines.map((l) => `<dd class="line">${esc(l)}</dd>`).join("") +
     (part.caution ? `<dd class="caution">${esc(part.caution)}</dd>` : "") +
-    (canvas ? `<dd class="legend">${esc(part.legend ?? "")}</dd>` : "") +
-    (canvas && part.compare ? `<dd class="choice">${canvas}</dd>` : "") +
+    (canvas ? `<dd class="legend">${esc(part.legend ?? compareLegend(true, 2, true))}</dd>` : "") +
+    (canvas && part.compare ? `<dd class="choice">${canvas}</dd>`.repeat(2) : "") +
     options.join("") +
     "</dl>"
   );

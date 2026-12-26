@@ -170,7 +170,8 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
 - After an update that was refused or declined, the old mesh is put back beside the project: never advise "Reload from
   disk" there.
 - What the host can do is what it lists in `methods`; never call `host.reloadLinked` or `host.addParts` without that.
-- A picture stands beside a sentence, never instead of it: without a mesh, the page is the same without the picture. The
+- A picture stands beside a sentence, never instead of it: without a mesh, its place in a question stays empty and all else is
+  the same. All room for pictures is there when the question opens, so that no answer moves under the pointer. The
   engine only hands over meshes it has (`get_kept_mesh`, `get_new_mesh`), never asking Onshape for one, and a question opens
   before its pictures are drawn. They show the part in Onshape, not what an update will write, and the page says so.
 - The pictures on the create page: first what is on this computer (`get_item_thumb` without `mayAsk`, or drawn from an

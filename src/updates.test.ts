@@ -804,13 +804,16 @@ describe("a part of a question on the page", () => {
     expect(caution).toContain('<dd class="caution">none is &lt;right&gt;</dd>');
     expect(caution.indexOf("caution")).toBeLessThan(caution.indexOf("<canvas>"));
     expect(html).not.toContain("caution");
-    expect(partHtml({ name: "a", lines: [], compare: true }, 0, "<canvas></canvas>")).toMatch(
-      /canvas/,
-    );
+    // The room for both sides and the longest legend is there before anything is drawn.
+    const compared = partHtml({ name: "a", lines: [], compare: true }, 0, "<canvas></canvas>");
+    expect(compared.match(/<canvas>/g)).toHaveLength(2);
+    expect(compared).toContain(compareLegend(true, 2, true));
   });
 
   it("says that a change is shown from two sides", () => {
     expect(compareLegend(true, 1)).not.toContain("Two sides");
+    expect(compareLegend(true, 1)).not.toContain("hidden");
+    expect(compareLegend(true, 1, true)).toContain("the edge of what is hidden");
     expect(compareLegend(true, 2)).toContain("Two sides of the part.");
     expect(compareLegend(false, 1)).toBe("No difference can be seen from outside.");
   });

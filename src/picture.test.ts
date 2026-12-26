@@ -11,13 +11,25 @@ import {
   paint,
   readStl,
   VIOLET,
+  within,
   YELLOW,
   type Cut,
   type Drawn,
 } from "./picture";
 import type { Plane } from "./types";
 
-// A box from `a` to `b`, as a binary STL file.
+// A binary STL file.
+function stl(triangles: number[][][]): ArrayBuffer {
+  const file = new ArrayBuffer(84 + 50 * triangles.length);
+  const data = new DataView(file);
+  data.setUint32(80, triangles.length, true);
+  triangles.forEach((corners, i) =>
+    corners.flat().forEach((x, k) => data.setFloat32(84 + 50 * i + 12 + 4 * k, x, true)),
+  );
+  return file;
+}
+
+// A box from `a` to `b`.
 function box(a: number[], b: number[]): ArrayBuffer {
   const at = (i: number) => [0, 1, 2].map((k) => ((i >> k) & 1 ? b[k] : a[k]));
   const sides = ["0264", "1573", "0451", "2376", "0132", "4675"];
@@ -28,13 +40,7 @@ function box(a: number[], b: number[]): ArrayBuffer {
       [p, r, t],
     ];
   });
-  const file = new ArrayBuffer(84 + 50 * triangles.length);
-  const data = new DataView(file);
-  data.setUint32(80, triangles.length, true);
-  triangles.forEach((corners, i) =>
-    corners.flat().forEach((x, k) => data.setFloat32(84 + 50 * i + 12 + 4 * k, x, true)),
-  );
-  return file;
+  return stl(triangles);
 }
 
 const bar = box([-30, 0, 0], [30, 20, 12]);
@@ -178,8 +184,8 @@ function boxes(...files: ArrayBuffer[]): ArrayBuffer {
 
 describe("a picture of before and after", () => {
   // How many pixels have each colour.
-  function compare(before: ArrayBuffer, after: ArrayBuffer) {
-    const seen = comparePicture(before, after, 160, 110);
+  function compare(before: ArrayBuffer, after: ArrayBuffer, full = false) {
+    const seen = comparePicture(before, after, 160, 110, full);
     if (!seen) throw new Error("no picture");
     const counts = seen.pictures.map((pixels) => {
       const count: Record<string, number> = {};
@@ -255,6 +261,74 @@ describe("a picture of before and after", () => {
     expect(moved.count.BLUE).toBeGreaterThan(200);
     expect(moved.count.ORANGE).toBeGreaterThan(200);
     expect(moved.count.GREY).toBeUndefined();
+  });
+
+  it("shows both bodies when a larger one is in the place of the old one", () => {
+    const plate = box([-30, -20, 0], [30, 20, 4]);
+    const small = boxes(plate, box([-6, -6, 4], [6, 6, 14]));
+    const large = boxes(plate, box([-12, -12, 4], [12, 12, 22]));
+    for (const [before, after, seen, hidden] of [
+      [small, large, "BLUE", "ORANGE"],
+      [large, small, "ORANGE", "BLUE"],
+    ] as const) {
+      const { count: first } = compare(before, after, true);
+      expect(first[seen]).toBeGreaterThan(500);
+      expect(first[hidden]).toBeGreaterThan(30);
+      // An outline, not a second body over the first.
+      expect(first[hidden]).toBeLessThan(first[seen] / 2);
+    }
+  });
+
+  it("has no outline where nothing is hidden", () => {
+    const same = compare(bar, bar, true);
+    expect([same.changed, Object.keys(same.count), Object.keys(same.other)]).toEqual([
+      false,
+      ["GREY"],
+      ["GREY"],
+    ]);
+    // A longer bar: only its end is new.
+    const longer = compare(bar, box([-30, 0, 0], [40, 20, 12]), true).count;
+    expect(longer.BLUE).toBeGreaterThan(100);
+    expect(longer.ORANGE ?? 0).toBeLessThan(longer.BLUE / 4);
+  });
+
+  it("has two different sides in a question, whether or not one would do", () => {
+    const seen = comparePicture(bar, box([-30, 0, 0], [40, 20, 12]), 160, 110, true);
+    expect(seen?.pictures).toHaveLength(2);
+    expect(seen?.pictures[0]).not.toEqual(seen?.pictures[1]);
+  });
+
+  // A round bar of `n` strips along its whole length.
+  const round = (n: number, r: number) =>
+    stl(
+      Array.from({ length: 2 * n }, (_, i) => {
+        const p = (k: number, y: number) => {
+          const a = (2 * Math.PI * k) / n;
+          return [r * Math.cos(a), y, r * Math.sin(a)];
+        };
+        const k = i >> 1;
+        const far = p(k + 1, 200);
+        return i % 2 ? [p(k, 0), far, p(k, 200)] : [p(k, 0), p(k + 1, 0), far];
+      }),
+    );
+
+  it("costs little for long thin triangles, and is given up when it costs too much", () => {
+    const mesh = readStl(round(500, 5));
+    if (!mesh) throw new Error("no mesh");
+    const draw = (pixels: number) =>
+      within(pixels, (work) => drawPart(mesh, goodView(mesh, []), 400, 208, undefined, work));
+    // The room around its 1000 triangles is tens of millions of pixels.
+    const whole = draw(3_000_000);
+    expect(whole?.triangle.filter((t) => t >= 0).length).toBeGreaterThan(2000);
+    expect(draw(100_000)).toBeNull();
+    expect(compare(round(100, 5), round(100, 6), true).changed).toBe(true);
+  });
+
+  it("does not take another error for too much work", () => {
+    const broken = () => {
+      throw new Error("broken");
+    };
+    expect(() => within(1, broken)).toThrow("broken");
   });
 
   it("is none without both meshes", () => {
