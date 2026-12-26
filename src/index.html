@@ -400,12 +400,14 @@
         grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
         gap: 4px 12px;
       }
+      /* Answers without pictures of their own stand below the one of the part. */
+      #question-parts .pictured:not(:has(label canvas)) > .choice:has(label),
       #question-parts .pictured > :not(.choice) {
         grid-column: 1 / -1;
       }
       /* To be seen without scrolling, the places come before what is said of them, but not
          before a caution. */
-      #question-parts .pictured:has(input) > .line {
+      #question-parts .pictured:has(label canvas) > .line {
         order: 1;
       }
       #question-parts .pictured label {

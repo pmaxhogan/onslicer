@@ -216,6 +216,19 @@ describe("a body of a split part that may be another one now", () => {
     ]);
   });
 
+  it("is shown as the part before and after, beside pictures of a cut", () => {
+    const alone = ask(lid);
+    expect(alone?.parts[0]).toMatchObject({ compare: true, link: "l_lid" });
+    expect(alone?.pictures).toContain("before and after");
+    expect(alone?.pictures).not.toContain(NO_PREVIEW);
+    const planes = [{ normal: [1, 0, 0] as [number, number, number], offset: 1 }];
+    const readings = [{ n: 1, text: "cut at x = 1", likely: false, pieces: ["pin_A"], planes }];
+    const both = ask({ ...unsure("pin"), unclear: true, readings }, lid);
+    expect(both?.parts.map((p) => Boolean(p.compare))).toEqual([false, true]);
+    expect(both?.pictures).toContain(NO_PREVIEW);
+    expect(both?.pictures).toContain("before and after");
+  });
+
   it("is answered anew when it is asked again", () => {
     const again = addAnswers({ samePart: { l_lid: "0f" } }, { samePart: { l_lid: "a1" } });
     expect(again.samePart).toEqual({ l_lid: "a1" });

@@ -455,11 +455,15 @@ export function question(outcome: Outcome, oneAnswer = false): Question | null {
             (r) => `${r.part}: ${size(r.sizeBefore)} before, ${size(r.sizeAfter)} now`,
           ),
           options: sameOptions(p),
+          compare: true,
         })),
         ...named,
       ],
       choices: [{ label: "Continue", answers: {} }],
-      pictures: NO_PREVIEW,
+      pictures: [
+        ...(unclear.length || !replaced.length ? [NO_PREVIEW] : []),
+        ...(replaced.length ? [NOT_PROJECT] : []),
+      ].join(" "),
     };
   }
   if (outcome.kind === "unsure") {
