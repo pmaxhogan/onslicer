@@ -158,7 +158,7 @@ fn read_row(path: &Path, size: u64, modified_ms: u64) -> Row {
     }
 }
 
-/// The current rows; files that `old` knows at the same size and time are not
+/// The current rows; files that `old` could read at the same size and time are not
 /// opened. A library that does not exist yet is empty.
 fn scan(root: &Path, old: &Index) -> Result<Index, String> {
     let files = match project_files(root) {
@@ -178,7 +178,9 @@ fn scan(root: &Path, old: &Index) -> Result<Index, String> {
             .map_or(0, |d| d.as_millis() as u64);
         let known = old
             .get(&path)
-            .filter(|r| (r.read_as, r.size, r.modified_ms) == (READ_AS, meta.len(), modified_ms));
+            .filter(|r| (r.read_as, r.size, r.modified_ms) == (READ_AS, meta.len(), modified_ms))
+            // The reason can be gone without a change of the file.
+            .filter(|r| r.error.is_none());
         let row = match known {
             Some(row) => row.clone(),
             None => read_row(&path, meta.len(), modified_ms),
@@ -615,6 +617,19 @@ mod tests {
         write_project(&file, &[]);
         let new = scan(&dir.0, &old).unwrap();
         assert_eq!(new[&file].project.as_ref().unwrap().project_id, "p_1");
+    }
+
+    /// It may have been locked, or not have been on this computer yet.
+    #[test]
+    fn a_project_that_could_not_be_opened_is_tried_again() {
+        let dir = TempDir::new();
+        let file = dir.0.join("box.3mf");
+        write_project(&file, &[link_json("l_1", &part(), "e:t1", "abc")]);
+        let read = rescan(&dir.0);
+        let mut old = read.clone();
+        let row = old.get_mut(&file).unwrap();
+        (row.project, row.error) = (None, Some("cannot read the project file".into()));
+        assert_eq!(scan(&dir.0, &old).unwrap(), read);
     }
 
     /// It did not look for all that this one looks for, and the file has not changed.
