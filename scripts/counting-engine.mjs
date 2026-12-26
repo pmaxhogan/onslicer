@@ -13,11 +13,14 @@
 // projects are in "library". A --data-dir is ignored.
 //
 // Two documents, "sample box" and "other box", each with a tab "parts" with
-// the part "lid"; all of them have a picture. To change one, write a higher number, up to 59, into
-// <folder>/version-doc1 or <folder>/version-doc2: the lid gets 0.5 mm taller
-// with each. With ONSLICER_COUNTING_PARTS=50 a tab has 49 more parts, each with a
-// picture. With ONSLICER_COUNTING_KEYS=1 the sign-in is with made-up API keys, else with a
-// made-up session. It is deleted at the end. While there is a file <folder>/used-up,
+// the part "lid"; all of them have a picture. To change one, write a higher
+// number, up to 59, into <folder>/version-doc1 or <folder>/version-doc2: the lid
+// gets 0.5 mm taller with each. Settings, all optional:
+//   ONSLICER_COUNTING_PARTS=50    a tab has 49 more parts, each with a picture
+//   ONSLICER_COUNTING_DOCS=40     that many documents
+//   ONSLICER_COUNTING_DELAY=1000  each picture takes that many ms
+//   ONSLICER_COUNTING_KEYS=1      made-up API keys, else a made-up session
+// The made-up sign-in is only in memory. While there is a file <folder>/used-up,
 // each address with its text in it ("/thumbnails/", or "/" for all) is answered with 402,
 // as when the plan's calls are used up.
 import { spawn } from "node:child_process";
@@ -41,6 +44,7 @@ if (!existsSync(join(data, "settings.json")))
 // ---------- Onshape ----------
 
 const names = { doc1: "sample box", doc2: "other box" };
+for (let i = 3; i <= Number(process.env.ONSLICER_COUNTING_DOCS); i++) names[`doc${i}`] = `box ${i}`;
 const version = (id) => {
   const file = join(dir, `version-${id}`);
   return existsSync(file) ? Number(readFileSync(file, "utf8")) || 1 : 1;
@@ -111,13 +115,15 @@ function answer(path) {
   return null;
 }
 
-const onshape = createServer((request, response) => {
+const slow = Number(process.env.ONSLICER_COUNTING_DELAY) || 0;
+const onshape = createServer(async (request, response) => {
   const path = new URL(request.url, "http://localhost").pathname;
   const refused = usedUp(path);
   const body = refused ? null : answer(path);
   const status = refused ? 402 : body === null ? 404 : 200;
   const line = `${new Date().toISOString()} ${request.method} ${path} ${status}\n`;
   appendFileSync(join(dir, "requests.log"), line);
+  if (path.includes("/thumbnails/")) await new Promise((done) => setTimeout(done, slow));
   const raw = Buffer.isBuffer(body);
   const type = raw ? "application/octet-stream" : "application/json";
   response.writeHead(status, { "content-type": type });

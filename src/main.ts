@@ -3,6 +3,7 @@ import { check } from "@tauri-apps/plugin-updater";
 import * as api from "./api";
 import { configFormHtml, picksFrom } from "./config";
 import { Host, type ApplyResult } from "./host";
+import { Line, type Place } from "./line";
 import { firstOf, noPictures, Offer } from "./offer";
 import { ifFree, isLink, pickTarget, readsAtOnce } from "./pick";
 import { problem, sendRows, sendTargets, sentText, type SendRow } from "./send";
@@ -632,6 +633,9 @@ function toast(msg: string, isErr = false, ms = 3500, toRead = msg): void {
   toastTimer = setTimeout(() => (t.className = ""), noticeTime(toRead, ms));
 }
 
+// Behind all windows, and not drawn again when they are closed.
+const START_PAGE: Place = { front: 0, isOpen: () => true };
+
 function render(): void {
   const shown = filterDocs(docs, $<HTMLInputElement>("#search").value);
   const grid = $("#grid");
@@ -643,7 +647,7 @@ function render(): void {
     card.innerHTML = `
       <div class="noimg">\u2026</div>
       <div class="info"><div class="name">${esc(d.name)}</div><div class="date">${fmtDate(d.modifiedAt)}</div></div>`;
-    fillThumb(card, () => api.getThumb(d));
+    fillThumb(card, () => api.getThumb(d, START_PAGE));
     card.onclick = () => void openDoc(d);
     const btn = projectsButton(d);
     if (btn) card.querySelector(".info")?.appendChild(btn);
@@ -1068,12 +1072,16 @@ function showSendPictures(opened: Sending): void {
   const checked = offer.check();
   const looked = new Set<HTMLElement>();
   let asking = 0;
+  const page: Place = {
+    front: 2,
+    isOpen: () => sending === opened && $<HTMLDialogElement>("#send").open,
+  };
   const askNow = async (part: Part) => {
     // Nobody sees it any more.
-    if (sending !== opened) return null;
+    if (!page.isOpen()) return null;
     asking++;
     try {
-      return await api.getItemThumb(doc, el, part);
+      return await api.getItemThumb(doc, el, part, page);
     } finally {
       if (!--asking) updateMeta().catch(() => {});
     }
@@ -1173,7 +1181,8 @@ async function drawFirst(p: ProjectView): Promise<ArrayBuffer> {
 const CHANGE = { width: 320, height: 192 };
 // What was drawn already, as the list is made again often; the newest last.
 const changesDrawn = new Map<string, Comparison | null>();
-let changesQueue: Promise<unknown> = Promise.resolve();
+// One after the other, and none for a list that is gone by then.
+const changes = new Line(1);
 // A large part takes a moment to draw, so the project list only draws what is in view.
 const comesIntoView = new WeakMap<globalThis.Element, () => void>();
 const projectsInView = new IntersectionObserver((seen, observer) => {
@@ -1203,9 +1212,7 @@ function showChange(box: HTMLElement, p: ProjectView): void {
   };
   const drawn = changesDrawn.get(key);
   if (drawn !== undefined) return show(drawn);
-  // One after the other, and none for a list that is gone by then.
   const draw = async () => {
-    if (!box.isConnected) return;
     const meanwhile = changesDrawn.get(key);
     if (meanwhile !== undefined) return show(meanwhile);
     const { kept, next } = meshesOf(p.path);
@@ -1218,7 +1225,10 @@ function showChange(box: HTMLElement, p: ProjectView): void {
     show(seen);
     await new Promise((r) => setTimeout(r));
   };
-  void inView(box).then(() => (changesQueue = changesQueue.then(draw).catch(() => {})));
+  const list: Place = { front: 0, isOpen: () => box.isConnected };
+  void inView(box)
+    .then(() => changes.ask(list, draw))
+    .catch(() => {});
 }
 
 function renderProjects(): void {
@@ -1538,6 +1548,11 @@ let dlgFolders: Folder[] = [];
 let dlgNote: HTMLElement | null = null;
 let dlgGen = 0;
 
+const dlgPlace = (d: Doc): Place => ({
+  front: 1,
+  isOpen: () => $<HTMLDialogElement>("#dlg").open && currentDoc?.id === d.id,
+});
+
 // Thumbnails in the dialog load when their card scrolls into view (or is
 // unhidden by the filter or an expand), so a big part studio costs API calls
 // only for the parts actually looked at. Each image is 1 call, then cached.
@@ -1720,7 +1735,7 @@ function renderTabs(d: Doc, grid: HTMLElement, nodes: TabLayout[], folders: Fold
       actions.appendChild(entry.tabActions);
       renderTabActions(entry);
     }
-    lazyThumb(card, () => api.getItemThumb(d, el, null));
+    lazyThumb(card, () => api.getItemThumb(d, el, null, dlgPlace(d)));
     grid.appendChild(card);
     if (word) addConfig(entry, grid);
     if (entry.box) grid.appendChild(entry.box);
@@ -1754,7 +1769,7 @@ function renderParts(entry: Entry, items: Part[]): void {
     spacer.className = "grow";
     actions.appendChild(spacer);
     addActions(actions, entry, p, "Print");
-    lazyThumb(card, () => api.getItemThumb(doc, entry.el, p));
+    lazyThumb(card, () => api.getItemThumb(doc, entry.el, p, dlgPlace(doc)));
     grid.appendChild(card);
     entry.partRows.push({ p, row: card });
   }

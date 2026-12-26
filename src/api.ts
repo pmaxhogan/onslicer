@@ -6,6 +6,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { embeddedToken, httpEngine, watch } from "./engine";
+import { Line, type Place, whileOpen } from "./line";
 import { memo } from "./memo";
 import type {
   Answers,
@@ -222,8 +223,18 @@ const thumbs = memo(
   (url) => URL.revokeObjectURL(url),
 );
 
-export const getThumb = (doc: Doc) =>
-  thumbs.get(`doc:${doc.id}`, doc.thumbHref, () => invoke<ArrayBuffer>("get_thumb", { doc }));
+// For all pictures that Onshape may be asked for. News and the state of the checks each
+// hold one of the six connections all the time; two are left for what the user does.
+const fromOnshape = new Line(2);
+const picture = (
+  place: Place,
+  key: string,
+  href: string | null,
+  load: () => Promise<ArrayBuffer>,
+) => whileOpen(place, () => thumbs.get(key, href, () => fromOnshape.ask(place, load)));
+
+export const getThumb = (doc: Doc, place: Place) =>
+  picture(place, `doc:${doc.id}`, doc.thumbHref, () => invoke<ArrayBuffer>("get_thumb", { doc }));
 
 // The picture the slicer saved in a project.
 export const getProjectThumb = (path: string, modifiedMs: number) =>
@@ -253,8 +264,9 @@ const getPartMesh = (doc: Doc, el: Element, configuration: Configuration, part: 
   invoke<ArrayBuffer>("get_part_mesh", { doc, el, configuration, part });
 
 // A tab's thumbnail (part null) or one part's.
-export const getItemThumb = (doc: Doc, el: Element, part: Part | null) =>
-  thumbs.get(
+export const getItemThumb = (doc: Doc, el: Element, part: Part | null, place: Place) =>
+  picture(
+    place,
     part ? partPicture(doc, el, part) : `el:${doc.id}:${el.id}`,
     part ? part.thumbHref : el.thumbHref,
     () => invoke<ArrayBuffer>("get_item_thumb", { doc, el, part, mayAsk: true }),
