@@ -253,6 +253,46 @@ describe("pictures from Onshape", () => {
       expect(pictures.waiting).toHaveLength(most);
     });
 
+  it("are one more at a time once the user signs in without keys", async () => {
+    const pictures = byHand();
+    await start(
+      {
+        get_docs: () => ({ ...list([1, 2, 3, 4, 5, 6].map(doc)), newCalls: 0 }),
+        get_thumb: pictures.answer,
+        save_auth_settings: () => ({
+          mode: "session",
+          hasApiKeys: true,
+          username: "",
+          hasPassword: false,
+          hasSession: true,
+        }),
+      },
+      true,
+    );
+    expect(pictures.waiting).toHaveLength(2);
+    one("#settings-save").click();
+    await settle();
+    expect(asked("save_auth_settings")).toHaveLength(1);
+    expect(pictures.waiting).toHaveLength(3);
+  });
+
+  it("go on as before after a request that failed", async () => {
+    const pictures = byHand();
+    await start({
+      get_docs: () => ({ ...list([1, 2, 3, 4, 5, 6, 7, 8, 9].map(doc)), newCalls: 0 }),
+      get_thumb: pictures.answer,
+      get_elements: () => Promise.reject("no answer from Onshape"),
+    });
+    for (const n of [0, 1, 2]) {
+      all("#grid .card")[n].click();
+      await settle();
+      one("#dlg-close").click();
+    }
+    expect(asked("get_elements")).toHaveLength(3);
+    await pictures.next(PNG);
+    expect(pictures.waiting).toHaveLength(3);
+  });
+
   it("are not asked for any more for a document that was closed", async () => {
     const pictures = byHand();
     await start({
@@ -371,6 +411,36 @@ describe("the page to send parts", () => {
     expect(asked("get_item_thumb").filter((c) => c.args.mayAsk)).toHaveLength(4);
   });
 
+  it("has all its pictures before those of the window behind, also with keys", async () => {
+    const pictures = byHand();
+    const parts = [1, 2, 3, 4, 5, 6].map(part);
+    await start(
+      {
+        get_docs: () => ({ ...list([doc(1)]), newCalls: 0 }),
+        get_elements: () => list([tab(1)]),
+        get_parts: () => list(parts),
+        get_item_thumb: (args) => (args.mayAsk ? pictures.answer(args) : NONE),
+      },
+      true,
+    );
+    all("#grid .card")[0].click();
+    await settle();
+    one("#dlg-body .expand").click();
+    await settle();
+    outOfView = "#send-parts label:nth-child(-n + 3)";
+    all("#dlg-body .pgrid .send").at(-1)!.click();
+    await settle();
+    one("#send-pictures").click();
+    await settle();
+    for (let i = 0; i < 4; i++) await pictures.next(PNG);
+    const order = asked("get_item_thumb").filter((c) => c.args.mayAsk);
+    expect(order.map((c) => (c.args.part as Part).partId)).toEqual([
+      ...["p1", "p2"],
+      ...["p4", "p5", "p6"],
+      "p3",
+    ]);
+  });
+
   it("offers its pictures, also when the one before was slow and a button is held", async () => {
     const first = byHand();
     await start(
@@ -446,6 +516,34 @@ describe("the page to send parts", () => {
       expect(one("#send-pictures").hidden).toBe(!keys);
       expect(all("#send-parts img")).toHaveLength(keys ? 0 : 1);
     });
+
+  it("offers them again after each pause with keys, as it asks for none by itself", async () => {
+    let pausedUntil = 0;
+    outOfView = "#dlg";
+    const left = () => (pausedUntil - Date.now()) / 1000;
+    await start(
+      {
+        get_call_stats: () => ({ ...stats, pausedSecs: left() > 0 ? left() : null }),
+        get_item_thumb: ({ mayAsk }) => {
+          if (!mayAsk) return NONE;
+          pausedUntil = Date.now() + 100;
+          throw "too many (429)";
+        },
+      },
+      true,
+    );
+    const button = one("#send-pictures");
+    await open(0);
+    for (let n = 1; n <= 4; n++) {
+      await vi.waitFor(() => expect(button.hidden).toBe(false));
+      expect(button.textContent).toBe("Show pictures (uses up to 1 API call)");
+      button.click();
+      await settle();
+      expect(button.hidden).toBe(true);
+      expect(asked("get_item_thumb").filter((c) => c.args.mayAsk)).toHaveLength(n);
+    }
+    await vi.waitFor(() => expect(button.hidden).toBe(false));
+  });
 
   it("goes on by itself only twice while Onshape wants one pause after another", async () => {
     let pausedUntil = 0;

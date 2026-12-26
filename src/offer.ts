@@ -51,7 +51,6 @@ export class Offer<Row> {
   // With what tells its picture from others: several rows can share one.
   private without = new Map<Row, string>();
   private inView = new Set<Row>();
-  private last: Promise<unknown> = Promise.resolve();
   // Why there are no more pictures. Holds until the page is opened again, or as if it was.
   refusal: Refusal | null = null;
 
@@ -63,14 +62,8 @@ export class Offer<Row> {
     this.refusal ??= await this.refused().catch(() => null);
   }
 
-  // Asks for a picture once those before it are there, so that nothing more goes to
-  // Onshape after the first refusal. null when it is not asked for.
-  inTurn<T>(ask: () => Promise<T>): Promise<T | null> {
-    const picture = this.last.then(() => this.unlessRefused(ask));
-    this.last = picture.catch(() => {});
-    return picture;
-  }
-
+  // null when it is not asked for. The engine asks Onshape for none after a refusal, also
+  // of those that wait there by then.
   async unlessRefused<T>(ask: () => Promise<T>): Promise<T | null> {
     if (this.refusal) return null;
     try {

@@ -57,11 +57,11 @@ describe("pictures that cost limited calls", () => {
     expect(o.now()).toBeNull();
   });
 
-  it("are asked for one after another, and no more once Onshape refuses", async () => {
+  it("are not asked for any more once Onshape refuses", async () => {
     const o = offer([1, 2, 3, 4, 5], [1, 2, 3, 4, 5]);
     const asked: number[] = [];
     const ask = (row: number) =>
-      o.inTurn(async () => {
+      o.unlessRefused(async () => {
         asked.push(row);
         if (row === 2) {
           usedUp = USED_UP;
@@ -70,7 +70,8 @@ describe("pictures that cost limited calls", () => {
         return `picture ${row}`;
       });
     o.taken([1, 2, 3]);
-    const got = await Promise.allSettled([1, 2, 3].map(ask));
+    const got = await Promise.allSettled([1, 2].map(ask));
+    got.push(...(await Promise.allSettled([ask(3)])));
     expect(asked).toEqual([1, 2]);
     expect(got.map((g) => (g.status === "fulfilled" ? g.value : "failed"))).toEqual([
       "picture 1",
@@ -90,15 +91,14 @@ describe("pictures that cost limited calls", () => {
 
   it("go on after one that failed for another reason", async () => {
     const o = offer([1, 2], [1, 2]);
-    const failed = o.inTurn(() => Promise.reject(new Error("timed out")));
-    const next = o.inTurn(async () => "picture");
+    const failed = o.unlessRefused(() => Promise.reject(new Error("timed out")));
     await expect(failed).rejects.toThrow("timed out");
-    expect(await next).toBe("picture");
+    expect(await o.unlessRefused(async () => "picture")).toBe("picture");
     expect(o.refusal).toBeNull();
     expect(o.now()?.rows).toEqual([1, 2]);
   });
 
-  it("without keys are asked for at once, until Onshape refuses", async () => {
+  it("that are out when Onshape refuses are still shown", async () => {
     const o = offer([], []);
     const slow = o.unlessRefused(async () => "picture");
     usedUp = USED_UP;

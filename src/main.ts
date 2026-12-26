@@ -1101,9 +1101,7 @@ function showSendPictures(opened: Sending, wentOn = 0): void {
   };
   const ask = async (part: Part) => {
     try {
-      return await (atOnce
-        ? offer.unlessRefused(() => askNow(part))
-        : offer.inTurn(() => askNow(part)));
+      return await offer.unlessRefused(() => askNow(part));
     } finally {
       if (offer.refusal) showOffer();
     }

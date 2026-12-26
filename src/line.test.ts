@@ -57,6 +57,19 @@ describe("Line", () => {
     expect(names).toEqual(["a", "x", "y", "b", "c"]);
   });
 
+  it("does not put one first for a window that was closed", async () => {
+    const line = new Line(() => 1);
+    const { names, ask, end } = asked(line);
+    let open = true;
+    void ask("a", back);
+    void line.ask(back, async () => void names.push("b"), "b");
+    line.join("b", { front: 2, isOpen: () => open });
+    void ask("x", front);
+    open = false;
+    for (let i = 0; i < 3; i++) await end();
+    expect(names).toEqual(["a", "x", "b"]);
+  });
+
   it("gives up those that wait for a window that was closed", async () => {
     const { names, ask, end } = asked(new Line(() => 1));
     let open = true;
