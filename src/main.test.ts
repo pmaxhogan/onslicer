@@ -3,7 +3,7 @@
 // and what is in view can only be seen in a browser.
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CallStats, Doc, LibraryView, Part } from "./types";
+import type { CallStats, Doc, LibraryView, Part, ProjectView } from "./types";
 
 type Args = Record<string, unknown>;
 type Answer = (args: Args) => unknown;
@@ -631,6 +631,72 @@ describe("projects", () => {
     get_kept_mesh: () => mesh(10),
     get_new_mesh: () => mesh(20),
   };
+
+  const plain = (name: string, modifiedMs = 1): ProjectView => ({
+    ...library.projects[0],
+    path: `/lib/${name}/${name}.3mf`,
+    name,
+    modifiedMs,
+    links: [],
+  });
+
+  it("have a picture, a placeholder without one, and no error", async () => {
+    const projects = [plain("box"), plain("made"), plain("gone")];
+    await start({
+      list_projects: () => ({ library: "/lib", projects }),
+      get_project_thumb: ({ path }) => {
+        if (String(path).includes("gone")) throw new Error("no project at /lib/gone/gone.3mf");
+        return String(path).includes("box") ? PNG : NONE;
+      },
+    });
+    one("#view-projects").click();
+    await settle();
+    const [box, made, gone] = all(".project");
+    expect(box.querySelector("img")?.src).toBe("blob:picture");
+    expect(box.querySelector(".noimg")).toBeNull();
+    for (const [row, name] of [
+      [made, "made"],
+      [gone, "gone"],
+    ] as const) {
+      expect(row.querySelector("img")).toBeNull();
+      expect(row.querySelector(".noimg")?.textContent).toBe("no preview");
+      expect(row.querySelector(".name")?.textContent).toBe(name);
+      expect(row.querySelector(".folder")?.textContent).toBe(`/lib/${name}`);
+      expect(row.querySelector(".open")).not.toBeNull();
+    }
+    expect(one("#toast").className).toBe("");
+    expect(one("#toast").textContent).not.toContain("no project");
+  });
+
+  it("have their picture read again only when the file changed", async () => {
+    let projects = [plain("box"), plain("lamp")];
+    await start({
+      list_projects: () => ({ library: "/lib", projects }),
+      get_project_thumb: () => PNG,
+    });
+    const read = () => asked("get_project_thumb").map((c) => c.args.path);
+    one("#view-projects").click();
+    await settle();
+    expect(read()).toEqual(["/lib/box/box.3mf", "/lib/lamp/lamp.3mf"]);
+    await openAgain();
+    expect(read()).toHaveLength(2);
+    projects = [plain("box"), plain("lamp", 2)];
+    await openAgain();
+    expect(read().slice(2)).toEqual(["/lib/lamp/lamp.3mf"]);
+  });
+
+  it("say that a drawn part is not the picture of the project", async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) =>
+      done({ arrayBuffer: async () => PNG } as Blob),
+    );
+    await start({ ...own, get_project_thumb: () => NONE });
+    one("#view-projects").click();
+    await settle();
+    expect(all(".project img")).toHaveLength(1);
+    // The file can have one that is too large to be sent.
+    expect(one(".project").title).toContain("no picture that can be shown");
+    expect(one(".project").title).toContain("one of its parts");
+  });
 
   it("show the change of a part after one that could not be drawn", async () => {
     await start(own);

@@ -1328,8 +1328,7 @@ function renderProjects(): void {
       if (saved) return saved;
       await inView(row);
       const url = await api.getDrawnThumb(p.path, p.modifiedMs, () => drawFirst(p));
-      if (url)
-        row.title = "The slicer saved no picture of this project yet: this is one of its parts";
+      if (url) row.title = "The project has no picture that can be shown: this is one of its parts";
       return url;
     });
     row.querySelectorAll<HTMLElement>("[data-change]").forEach((e) => showChange(e, p));

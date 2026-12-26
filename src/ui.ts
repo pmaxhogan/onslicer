@@ -96,6 +96,11 @@ export function fileName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
+// Without the last segment of a Windows or POSIX path.
+export function folderName(path: string): string {
+  return path.replace(/[\\/][^\\/]*$/, "");
+}
+
 // Whether the selected sign-in mode has what it needs to make API calls.
 export function authConfigured(s: AuthSettings): boolean {
   switch (s.mode) {

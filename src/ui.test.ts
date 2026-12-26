@@ -11,6 +11,7 @@ import {
   esc,
   exportKey,
   fileName,
+  folderName,
   filterDocs,
   fmtDate,
   fmtWhen,
@@ -90,6 +91,8 @@ describe("formatting", () => {
     expect(fileName("C:\\Users\\me\\exports\\a\\b.stl")).toBe("b.stl");
     expect(fileName("/home/me/b.stl")).toBe("b.stl");
     expect(fileName("b.stl")).toBe("b.stl");
+    expect(folderName("C:\\Users\\me\\a b\\b.3mf")).toBe("C:\\Users\\me\\a b");
+    expect(folderName("/home/me/b.3mf")).toBe("/home/me");
   });
 });
 
