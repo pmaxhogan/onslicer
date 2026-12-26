@@ -348,6 +348,41 @@ describe("the page to send parts", () => {
     expect(note.title).toContain("Refresh tries again");
     expect(one("#send-pictures").hidden).toBe(true);
   });
+
+  for (const keys of [true, false])
+    it(`goes on when a pause is over, with ${keys ? "keys" : "a sign-in"}`, async () => {
+      let now = stats;
+      await start(
+        {
+          get_call_stats: () => now,
+          get_item_thumb: ({ mayAsk }) => {
+            if (!mayAsk) return NONE;
+            if (now.pausedSecs || !asked("get_item_thumb").some((c) => c.args.again)) {
+              asked("get_item_thumb").at(-1)!.args.again = true;
+              now = { ...stats, pausedSecs: 0.3 };
+              throw "too many (429)";
+            }
+            return PNG;
+          },
+        },
+        keys,
+      );
+      outOfView = "#dlg";
+      await open(0);
+      const note = one("#send-pictures-note");
+      if (keys) {
+        one("#send-pictures").click();
+        await settle();
+      }
+      expect(note.hidden).toBe(false);
+      expect(note.textContent).toContain("(429)");
+      now = stats;
+      await vi.waitFor(() => expect(note.hidden).toBe(true));
+      await settle();
+      // What was refused is offered or asked for again.
+      expect(one("#send-pictures").hidden).toBe(!keys);
+      expect(all("#send-parts img")).toHaveLength(keys ? 0 : 1);
+    });
 });
 
 describe("projects", () => {

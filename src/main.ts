@@ -1106,17 +1106,26 @@ function showSendPictures(opened: Sending): void {
   };
   // By opening: the last change of one must not take the place of the next one's while a
   // button of the mouse is held.
-  const change = `send pictures ${++openings}`;
+  const opening = ++openings;
+  const change = `send pictures ${opening}`;
+  let pause: ReturnType<typeof setTimeout> | undefined;
+  // As if the page was opened again; rows with a picture keep it.
+  const again = () => {
+    if (sending !== opened || opening !== openings) return;
+    sendView?.disconnect();
+    showSendPictures(opened);
+  };
   // Label and click are changed together: a click costs what the button says.
   const showOffer = () =>
     press.whenReleased(change, () => {
       // A slow look for a picture can end after the page was opened for something else.
-      if (sending !== opened) return;
+      if (sending !== opened || opening !== openings) return;
       const now = offer.now();
       button.hidden = !now;
       note.hidden = !offer.refusal;
       setText(note, offer.refusal?.short ?? "");
       note.title = offer.refusal?.text ?? "";
+      if (offer.refusal?.overIn) pause ??= setTimeout(again, offer.refusal.overIn);
       if (!now) return;
       setText(button, now.label);
       button.onclick = () => {

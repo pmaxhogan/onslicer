@@ -80,6 +80,7 @@ describe("pictures that cost limited calls", () => {
     expect(o.refusal).toEqual({
       text: "No new pictures: the limit is used up (402). Sign in without keys. Refresh tries again.",
       short: "No new pictures: no API calls left (402)",
+      overIn: null,
     });
     // Nothing is offered nor asked for any more, also not by a click from before.
     expect(o.now()).toBeNull();

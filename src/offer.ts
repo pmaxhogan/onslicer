@@ -18,6 +18,8 @@ export interface Refusal {
   text: string;
   // For where there is only one line.
   short: string;
+  // Over by itself after that many ms; null when it is not.
+  overIn: number | null;
 }
 
 // Why Onshape is asked for no pictures, null when it is. Any other call that it answers
@@ -30,6 +32,7 @@ export function noPictures(
     return {
       text: `No new pictures: ${usedUp}. Refresh tries again.`,
       short: "No new pictures: no API calls left (402)",
+      overIn: null,
     };
   if (!pausedSecs) return null;
   // The first full minute after it.
@@ -38,6 +41,7 @@ export function noPictures(
   return {
     text: `No new pictures until ${time}: Onshape is getting too many requests (429). After that, Refresh gets them.`,
     short: `No new pictures until ${time}: too many requests (429)`,
+    overIn: 1000 * pausedSecs + 100,
   };
 }
 
@@ -48,7 +52,7 @@ export class Offer<Row> {
   private without = new Map<Row, string>();
   private inView = new Set<Row>();
   private last: Promise<unknown> = Promise.resolve();
-  // Why there are no more pictures. Holds until the page is opened again.
+  // Why there are no more pictures. Holds until the page is opened again, or as if it was.
   refusal: Refusal | null = null;
 
   // `refused`: why Onshape is asked for none now, null when it is.
