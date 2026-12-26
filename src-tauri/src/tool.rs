@@ -424,6 +424,15 @@ fn refusal(finding: &Value, said: String) -> String {
                     file is left in the project, send the part again instead."
                 .into();
         }
+        // Also when a whole part of the link is there, which then waits with it.
+        (Some("cut-part"), _) => {
+            return "It is a piece of a cut, and nothing in the project says how it was cut, so it \
+                    cannot be updated. To update the rest, delete all pieces of that cut in the \
+                    slicer, save, and update again. They are then gone, with their paint and \
+                    settings: the update does not bring them back. If nothing from that file is \
+                    left in the project, send the part again instead."
+                .into();
+        }
         (Some("split-part"), Some("no-old-file")) => "The mesh that it was made from is missing",
         (Some("split-part"), Some("equal-bodies")) => {
             "It is one of several equal bodies of its mesh, and nothing says which one"
@@ -821,6 +830,16 @@ mod tests {
         assert!(lost.contains("delete it in the slicer, save, and update again."));
         assert!(lost.contains("the update does not bring it back"));
         assert!(lost.contains("send the part again"));
+        let piece = why("cut-part", None);
+        assert!(
+            piece.starts_with("a.stl: It is a piece of a cut"),
+            "{piece}"
+        );
+        assert!(
+            piece.contains("delete all pieces of that cut in the slicer, save, and update again.")
+        );
+        assert!(piece.contains("the update does not bring them back"));
+        assert!(piece.contains("send the part again"));
         assert_eq!(why("cut-bodies-merged", None), "a.stl: no");
         // Later tools only warn of it: they have done it themselves.
         let added = json!({ "level": "warn", "code": "cut-body-added", "text": "new" });

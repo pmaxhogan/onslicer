@@ -136,7 +136,11 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   with a backup of its own. Without a user only the moved parts wait (`Answers::alone`). An open project takes one answer for
   all of them (`oneAnswer` in `updates.ts`).
 - Beside a whole part, `project::target` names the pieces of every cut, also of one without a record: a piece that is not
-  named stays old and nobody is told. Only split-off ones without a record are left out, since the tool notes those.
+  named stays old and nobody is told. Only split-off bodies without a record are left out, also those of a cut piece, since
+  the tool notes them.
+- The tool can make a cut without a record again only if flat cuts of the mesh that the project keeps give its pieces. If
+  not (a groove, or a kept mesh that is newer than the pieces), it refuses the whole link ("cut-part"), also its whole
+  parts, until the pieces are deleted.
 - `bind.left` of a link: pieces that stayed old although the link has the new revision. The list names them while a part with
   that guid is in the saved project. Tools without that field leave no trace of such a piece.
 - A link in the tool's `skipped[]` can still have a part that was changed: count by `parts[]` (`tool::changed`).

@@ -2320,6 +2320,9 @@ pub mod tests {
         let mixed = |parts: Value| link("applied", parts, json!([at(4), at(2)]));
         assert_eq!(of(mixed(json!([at(0)]))), "guid:a,guid:e");
         assert_eq!(of(mixed(json!([]))), "guid:e,guid:c");
+        // Also left out beside a recorded piece, without a whole part.
+        let recorded = link("only-pieces", json!([]), json!([at(1), at(2)]));
+        assert_eq!(of(recorded), "guid:b");
         assert_eq!(of(link("no-part", json!([]), json!([]))), "");
         assert_eq!(target(&json!({}), "l_1"), Target::default());
 
@@ -3517,8 +3520,13 @@ pub mod tests {
 
     /// The same mesh with its far end 3 mm nearer.
     fn shorter(mesh: &[u8]) -> Vec<u8> {
+        shorter_along(0, mesh)
+    }
+
+    /// 0 is X, 1 is Y.
+    fn shorter_along(axis: usize, mesh: &[u8]) -> Vec<u8> {
         let mut mesh = mesh.to_vec();
-        let xs = (84..mesh.len()).step_by(50);
+        let xs = (84 + 4 * axis..mesh.len()).step_by(50);
         let xs: Vec<_> = xs.flat_map(|t| [t + 12, t + 24, t + 36]).collect();
         let x = |mesh: &[u8], at: usize| f32::from_le_bytes(mesh[at..at + 4].try_into().unwrap());
         let end = xs.iter().map(|at| x(&mesh, *at)).fold(f32::MIN, f32::max);
@@ -3782,6 +3790,130 @@ pub mod tests {
         .await;
         assert!(matches!(done.outcome, Outcome::Done { .. }), "{done:?}");
         assert_eq!((done.updated, done.skipped), (1, 0), "{done:?}");
+    }
+
+    /// The tool, as if it was called without these parts.
+    struct Without<'a, T>(&'a T, Vec<String>);
+
+    impl<T: Tool> Tool for Without<'_, T> {
+        async fn run(&self, args: Vec<OsString>) -> Result<(i32, Value), String> {
+            let (mut kept, mut args) = (vec![], args.into_iter());
+            while let Some(arg) = args.next() {
+                if arg != "--part" {
+                    kept.push(arg);
+                    continue;
+                }
+                let part = args.next().unwrap();
+                let named = part.to_string_lossy().into_owned();
+                if !self.1.iter().any(|guid| named.contains(guid)) {
+                    kept.extend([arg, part]);
+                }
+            }
+            self.0.run(kept).await
+        }
+    }
+
+    /// Deletes these objects, given by their place in the project and their id.
+    fn delete_objects(project: &Path, gone: &[(usize, u64)]) {
+        let without = |text: &mut String, from: String, to: &str| {
+            let at = text.find(&from).unwrap();
+            let end = at + text[at..].find(to).unwrap() + to.len();
+            text.replace_range(at..end, "");
+        };
+        rewrite(project, "3D/3dmodel.model", |mut text| {
+            for (_, id) in gone {
+                without(&mut text, format!("<object id=\"{id}\""), "</object>");
+                without(&mut text, format!("<item objectid=\"{id}\""), "/>");
+            }
+            text
+        });
+        rewrite(project, "Metadata/model_settings.config", |mut text| {
+            for (_, id) in gone {
+                without(&mut text, format!("<object id=\"{id}\""), "</object>");
+            }
+            text
+        });
+        // Numbered by place.
+        rewrite(project, "Metadata/cut_information.xml", |text| {
+            let mut objects = text.split("<object id=\"");
+            let mut now = objects.next().unwrap().to_string();
+            let left = objects.enumerate();
+            let left = left.filter(|(i, _)| !gone.iter().any(|(at, _)| at == i));
+            for (n, (_, object)) in left.enumerate() {
+                let (_, rest) = object.split_once('"').unwrap();
+                now += &format!("<object id=\"{}\"{rest}", n + 1);
+            }
+            if !now.ends_with("</objects>") {
+                now += "</objects>";
+            }
+            now
+        });
+    }
+
+    /// The whole part of a link was updated without the pieces of an old cut, as
+    /// older versions did. They do not fit the mesh that the project keeps now.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_updates_a_link_again_without_pieces_that_do_not_fit() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap());
+        let dir = TempDir::new();
+        let (project, cache) = (dir.0.join("p.3mf"), dir.0.join("cache"));
+        linked_sample(&sample.join("readings-dowel.3mf"), &project);
+        let link = linked(&project).links[0].id.clone();
+        let args = vec!["inspect".into(), project.clone().into()];
+        let (_, seen) = tool.run(args).await.unwrap();
+        let objects = seen["objects"].as_array().unwrap();
+        let pieces: Vec<_> = seen["links"][0]["pieces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .collect();
+        assert_eq!(pieces.len(), 2);
+        let place = |id: &Value| objects.iter().position(|o| o["id"] == *id).unwrap();
+        let halves: Vec<_> = pieces.iter().map(|p| place(&p["object_id"])).collect();
+        let guid = |i: &usize| {
+            objects[*i]["parts"][0]["guid"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let older = Without(&tool, halves.iter().map(guid).collect());
+
+        // Both halves are narrower in the new mesh.
+        let (narrow, next) = (dir.0.join("narrow.stl"), dir.0.join("next.stl"));
+        let mesh = shorter_along(1, &std::fs::read(sample.join("readings/part.stl")).unwrap());
+        std::fs::write(&narrow, &mesh).unwrap();
+        std::fs::write(&next, shorter(&mesh)).unwrap();
+        let new = [new_mesh(&cache, &link, &narrow).await];
+        let done = update(&older, &project, &new, &Answers::default()).await;
+        assert_eq!(done.unwrap().updated, 1);
+
+        let mut new = [new_mesh(&cache, &link, &next).await];
+        new[0].part.pinned.export.sig = "e:3".into();
+        let before = std::fs::read(&project).unwrap();
+        let refused = update(&tool, &project, &new, &Answers::default()).await;
+        let refused = refused.unwrap();
+        let Outcome::Refused { reasons } = &refused.outcome else {
+            panic!("{refused:?}");
+        };
+        let way_out = "delete all pieces of that cut in the slicer, save, and update again.";
+        assert!(reasons.iter().any(|r| r.contains(way_out)), "{reasons:?}");
+        assert!(std::fs::read(&project).unwrap() == before);
+
+        let id = |i: &usize| (*i, objects[*i]["id"].as_u64().unwrap());
+        delete_objects(&project, &halves.iter().map(id).collect::<Vec<_>>());
+        let was = widths(&tool, &project).await;
+        assert_eq!(was.len(), 2, "the whole part and the dowel");
+        let done = update(&tool, &project, &new, &Answers::default()).await;
+        let done = done.unwrap();
+        assert!(matches!(done.outcome, Outcome::Done { .. }), "{done:?}");
+        assert_eq!((done.updated, done.skipped), (1, 0), "{done:?}");
+        let now = widths(&tool, &project).await;
+        assert!(
+            (was[0] - now[0] - 3.0).abs() < 0.01 && now[1] == was[1],
+            "{was:?} {now:?}"
+        );
     }
 
     /// On `piece-left` of `ONSLICER_SAMPLE`: nothing says which body the parts
