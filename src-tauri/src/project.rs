@@ -3011,6 +3011,21 @@ pub mod tests {
                 assert_eq!(offered, [1, 2]);
                 let first = parts[0].readings.iter().find(|r| r.likely).map(|r| r.n);
                 assert_eq!(first, likely);
+                // For the pictures: each cut goes through the mesh that the project keeps.
+                let kept = crate::link::read_kept_mesh(&project, "l_0")
+                    .unwrap()
+                    .unwrap();
+                assert!(kept == old);
+                for reading in &parts[0].readings {
+                    let plane = &reading.planes[0];
+                    let sides = corners(&kept).map(|p| {
+                        let at: f64 = (0..3).map(|k| plane.normal[k] * p[k]).sum();
+                        at > plane.offset
+                    });
+                    let out = sides.filter(|out| *out).count();
+                    let all = corners(&kept).count();
+                    assert!(out > 0 && out < all, "{out} of {all}: {reading:?}");
+                }
 
                 let careful = update(&tool, &project, &longer, &Answers::careful()).await;
                 let careful = careful.unwrap();
@@ -3582,6 +3597,15 @@ pub mod tests {
         let (code, said) = tool.run(args.into()).await.unwrap();
         assert!([0, 6].contains(&code), "{said}");
         rewrite(project, "Metadata/model_settings.config", change);
+    }
+
+    /// The corners of all triangles of an STL file.
+    fn corners(mesh: &[u8]) -> impl Iterator<Item = [f64; 3]> + '_ {
+        let triangles = mesh[84..].as_chunks::<50>().0.iter();
+        let corners = triangles.flat_map(|t| t[12..48].as_chunks::<12>().0);
+        corners.map(|c| {
+            [0, 4, 8].map(|o| f64::from(f32::from_le_bytes(c[o..o + 4].try_into().unwrap())))
+        })
     }
 
     /// The same mesh with its far end 3 mm nearer.

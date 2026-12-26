@@ -5,6 +5,7 @@ import { configFormHtml, picksFrom } from "./config";
 import { Host, type ApplyResult } from "./host";
 import { ifFree, isLink, pickTarget, readsAtOnce } from "./pick";
 import { problem, sendRows, sendTargets, sentText, type SendRow } from "./send";
+import { cutPictures } from "./picture";
 import { emptyText, filterProjects, projectHtml, updatable, usesDocument } from "./projects";
 import {
   addAnswers,
@@ -16,6 +17,7 @@ import {
   refusals,
   writeNotes,
   closedText,
+  NO_PREVIEW,
   nextAnswers,
   notKept,
   toSend,
@@ -823,7 +825,7 @@ async function updateProject(p: ProjectView): Promise<void> {
     done.warnings.forEach((w) => warnings.add(w));
     let { updated } = done;
     for (let asked; (asked = question(done.outcome));) {
-      const answer = await askQuestion(p.name, asked);
+      const answer = await askQuestion(p.name, asked, (link) => api.getKeptMesh(p.path, link));
       if (!answer) {
         const text = closedText(updated, p.name, answers);
         if (text) toast(text, false, 8000);
@@ -859,23 +861,65 @@ async function updateOpen(p: ProjectView): Promise<void> {
   toast(text, bad, 8000);
 }
 
-// Null when the user closes it without an answer.
-async function askQuestion(name: string, asked: Question): Promise<Picked | null> {
+// In view as long as any picture is there, also when the list is scrolled.
+function showNoPreview(): void {
+  const line = $("#question-pictures");
+  line.textContent = NO_PREVIEW;
+  line.hidden = !document.querySelector("#question-parts canvas");
+}
+
+const PICTURE = { width: 400, height: 240 };
+
+// Puts the pictures of a question into the places that are kept for them. Without
+// the mesh the places go away, and the question is the same.
+async function drawChoices(
+  box: HTMLElement,
+  part: Question["parts"][number],
+  mesh: Promise<ArrayBuffer>,
+): Promise<void> {
+  const canvases = [...box.querySelectorAll("canvas")];
+  const cuts = (part.options ?? []).flatMap((o) => (o.cut ? [o.cut] : []));
+  const { width, height } = PICTURE;
+  try {
+    const pictures = cutPictures(await mesh, cuts, width, height);
+    const pens = canvases.map((c) => c.getContext("2d"));
+    if (!pictures || pens.includes(null)) throw new Error("nothing to draw");
+    pictures.forEach((p, i) => pens[i]?.putImageData(new ImageData(p, width, height), 0, 0));
+  } catch {
+    box.classList.remove("pictured");
+    box.querySelectorAll("canvas, .legend").forEach((e) => e.remove());
+  }
+  showNoPreview();
+}
+
+// Null when the user closes it without an answer. `mesh`: of a link, for pictures.
+async function askQuestion(
+  name: string,
+  asked: Question,
+  mesh?: (link: string) => Promise<ArrayBuffer>,
+): Promise<Picked | null> {
   const dlg = $<HTMLDialogElement>("#question");
   $("#question-title").textContent = `Update ${name}`;
   $("#question-text").textContent = asked.text;
-  $("#question-parts").innerHTML = `<dl>${asked.parts
+  const drawn = (part: Question["parts"][number]) => Boolean(mesh && part.legend);
+  // The label says the same as the picture.
+  const canvas = `<canvas width="${PICTURE.width}" height="${PICTURE.height}" aria-hidden="true"></canvas>`;
+  $("#question-parts").innerHTML = asked.parts
     .map(
       (part, i) =>
-        `<dt>${esc(part.name)}</dt>${part.lines.map((l) => `<dd>${esc(l)}</dd>`).join("")}` +
+        `<dl${drawn(part) ? ' class="pictured"' : ""}><dt>${esc(part.name)}</dt>` +
+        part.lines.map((l) => `<dd>${esc(l)}</dd>`).join("") +
+        (drawn(part) ? `<dd class="legend">${esc(part.legend)}</dd>` : "") +
         (part.options ?? [])
           .map(
             (o, j) =>
-              `<dd><label><input type="radio" name="question-part-${i}" value="${j}"${o.first ? " checked" : ""} /> ${esc(o.label)}</label></dd>`,
+              `<dd class="choice"><label><input type="radio" name="question-part-${i}" value="${j}"${o.first ? " checked" : ""} /> <span>${esc(o.label)}</span>${drawn(part) && o.cut ? canvas : ""}</label></dd>`,
           )
-          .join(""),
+          .join("") +
+        "</dl>",
     )
-    .join("")}</dl>`;
+    .join("");
+  showNoPreview();
   let answer: Picked | null = null;
   const problem = $("#question-problem");
   problem.hidden = true;
@@ -900,6 +944,11 @@ async function askQuestion(name: string, asked: Question): Promise<Picked | null
   // Something else may have been opened during a slow update.
   await closed($<HTMLDialogElement>("#settings"));
   dlg.showModal();
+  // Only now: the question does not wait for them.
+  const boxes = [...dlg.querySelectorAll<HTMLElement>("#question-parts dl")];
+  asked.parts.forEach((part, i) => {
+    if (mesh && drawn(part)) void drawChoices(boxes[i], part, mesh(part.link ?? ""));
+  });
   await closed(dlg);
   return answer;
 }

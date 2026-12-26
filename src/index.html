@@ -364,6 +364,34 @@
         color: var(--text);
         cursor: pointer;
       }
+      #question-parts dl {
+        margin: 0 0 12px;
+      }
+      /* Two choices beside each other, each with its picture. */
+      #question-parts .pictured {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 4px 12px;
+      }
+      #question-parts .pictured > :not(.choice) {
+        grid-column: 1 / -1;
+      }
+      #question-parts .pictured label {
+        flex-wrap: wrap;
+      }
+      #question-parts .pictured label span {
+        flex: 1;
+      }
+      #question-parts canvas {
+        flex: none;
+        width: 100%;
+        background: var(--panel-2);
+        border: 1px solid var(--border);
+        border-radius: 7px;
+      }
+      #question-parts input:checked ~ canvas {
+        border-color: var(--accent);
+      }
       #question-parts input {
         flex: none;
         width: auto;
@@ -1058,6 +1086,7 @@
       <div class="dlg-body">
         <div id="question-text"></div>
         <div id="question-parts"></div>
+        <div id="question-pictures" class="hint" hidden></div>
         <div id="question-problem" class="error" role="alert" hidden></div>
         <div class="send-actions">
           <button id="question-0" class="primary"></button>

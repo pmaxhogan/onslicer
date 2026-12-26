@@ -635,6 +635,21 @@ pub async fn get_project_thumb(app: AppHandle, path: PathBuf) -> Result<Response
     Ok(Response::new(bytes.unwrap_or_default()))
 }
 
+/// The mesh that a project keeps for one of its links, to draw it. Nothing when
+/// there is none.
+#[tauri::command]
+pub async fn get_kept_mesh(
+    app: AppHandle,
+    path: PathBuf,
+    link: String,
+) -> Result<Response, String> {
+    let path = library::known_project(&app, &path).await?;
+    let bytes = tauri::async_runtime::spawn_blocking(move || link::read_kept_mesh(&path, &link))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(Response::new(bytes.unwrap_or_default()))
+}
+
 #[tauri::command]
 pub fn get_auto_save(app: AppHandle) -> Result<bool, String> {
     Ok(settings::store(&app)?

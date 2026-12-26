@@ -241,6 +241,10 @@ export const getProjectThumb = (path: string, modifiedMs: number) =>
     invoke<ArrayBuffer>("get_project_thumb", { path }),
   );
 
+// The mesh that a project keeps for one of its links; empty when it has none.
+export const getKeptMesh = (path: string, link: string) =>
+  invoke<ArrayBuffer>("get_kept_mesh", { path, link });
+
 // A tab's thumbnail (part null) or one part's.
 export const getItemThumb = (doc: Doc, el: Element, part: Part | null) =>
   memoThumb(

@@ -6,6 +6,7 @@ import {
   appliedText,
   closedText,
   linkWarnings,
+  NO_PREVIEW,
   nextAnswers,
   notKept,
   question,
@@ -107,6 +108,60 @@ describe("an old cut that can be read in several ways", () => {
     expect(first(2)).toEqual([false, false, true]);
     // The third one fits both.
     expect(first(3)).toEqual([true, false, false, false]);
+  });
+
+  it("comes with a picture of each place, and one without a cut", () => {
+    const plane = (offset: number) => ({ normal: [1, 0, 0] as [number, number, number], offset });
+    const at = (n: number, pieces: string[], planes = [plane(n)]) => ({
+      ...reading(n, false, pieces),
+      planes,
+    });
+    const about = (...readings: UnsurePart["readings"]) => ask({ ...bar, readings })?.parts[0];
+    const cuts = (part: ReturnType<typeof about>) => part?.options?.map((o) => o.cut);
+    const none = { planes: [], sides: false };
+
+    const both = about(at(1, ["bar_A", "bar_B"]), at(3, ["bar_A", "bar_B"]));
+    expect(cuts(both)).toEqual([
+      { planes: [plane(1)], sides: true },
+      { planes: [plane(3)], sides: true },
+      none,
+    ]);
+    expect(both?.legend).toMatch(/^Green and blue are the two sides of the cut\.$/);
+    expect(NO_PREVIEW).toContain("not what the update will make");
+
+    const apart = about(at(1, ["bar_A"]), at(3, ["bar_B"]));
+    expect(cuts(apart)?.map((c) => c?.sides)).toEqual([false, false, false]);
+    expect(apart?.legend).toMatch(/^Green is the piece that the choice names, grey is the rest\.$/);
+    // Its name is not in the choices then.
+    expect(about(at(1, ["bar_B"]), at(3, ["bar_B"]))?.legend).toMatch(/^Green is bar_B, grey is/);
+    const mixed = about(at(1, ["bar_A", "bar_B"]), at(3, ["bar_B"]));
+    expect(mixed?.legend).toMatch(/sides of the cut\. If a choice names one piece, green is that/);
+    // Between two cuts there is one piece, however many have that place.
+    const middle = about(at(1, ["bar_A", "bar_B"], [plane(1), plane(3)]));
+    expect(cuts(middle)?.[0]?.sides).toBe(false);
+  });
+
+  it("has no pictures when a place is not known, and is the same without them", () => {
+    const planes = [{ normal: [1, 0, 0] as [number, number, number], offset: 1 }];
+    const drawn = ask({ ...bar, readings: bar.readings.map((r) => ({ ...r, planes })) });
+    for (const readings of [
+      bar.readings,
+      [
+        { ...bar.readings[0], planes },
+        { ...bar.readings[1], planes: [] },
+      ],
+    ]) {
+      const part = ask({ ...bar, readings })?.parts[0];
+      expect(part?.legend).toBeUndefined();
+      expect(part?.options?.some((o) => o.cut)).toBe(false);
+      const plain = drawn?.parts[0].options?.map(({ label, answers, first }) => ({
+        label,
+        answers,
+        first,
+      }));
+      expect(part?.options).toEqual(plain);
+      expect(part?.lines).toEqual(drawn?.parts[0].lines);
+    }
   });
 
   it("cannot be answered when nobody can tell", () => {

@@ -1,6 +1,7 @@
 // The pure half of bringing projects up to date: what is new, what the open
 // project already has, and what is said about a result.
 import type { ApplyResult } from "./host";
+import type { Cut } from "./picture";
 import type {
   Answers,
   LinkView,
@@ -39,12 +40,21 @@ interface Option {
   answers: Picked;
   // Chosen until the user takes another one.
   first: boolean;
+  // For a picture beside it, on the mesh that the project keeps for the part.
+  cut?: Cut;
 }
 
 export interface Question {
   text: string;
   // `options`: one of them has to be chosen for the part.
-  parts: { name: string; lines: string[]; link?: string; options?: Option[] }[];
+  // `legend`: the colours of the pictures, only for when there are any.
+  parts: {
+    name: string;
+    lines: string[];
+    link?: string;
+    options?: Option[];
+    legend?: string;
+  }[];
   // `forAll`: whatever is chosen for the parts.
   choices: { label: string; answers: Picked; forAll?: boolean }[];
 }
@@ -56,6 +66,36 @@ const size = (mm: number[]) =>
 const leaveCut = ({ link, sameName }: UnsurePart): Picked =>
   sameName?.length ? { leaveCut: [link] } : { leave: [link] };
 
+// The place of each reading as a picture. Not some of them: the user compares.
+function readingCuts({ readings }: UnsurePart): Cut[] | null {
+  const cuts = readings.map(({ pieces, planes = [] }) => ({
+    planes,
+    sides: planes.length === 1 && new Set(pieces).size > 1,
+  }));
+  return cuts.length && cuts.every((c) => c.planes.length) ? cuts : null;
+}
+
+// Under all the pictures.
+export const NO_PREVIEW =
+  "The pictures show where the cut would have been, not what the update will make.";
+
+function legend(part: UnsurePart): string | undefined {
+  const cuts = readingCuts(part);
+  if (!cuts) return undefined;
+  const pieces = [...new Set(part.readings.flatMap((r) => r.pieces))];
+  const sides = cuts.filter((c) => c.sides).length;
+  return [
+    ...(sides ? ["Green and blue are the two sides of the cut."] : []),
+    ...(sides === cuts.length
+      ? []
+      : sides
+        ? ["If a choice names one piece, green is that piece and grey is the rest."]
+        : pieces.length === 1
+          ? [`Green is ${pieces[0]}, grey is the rest.`]
+          : ["Green is the piece that the choice names, grey is the rest."]),
+  ].join(" ");
+}
+
 // Where the old cut of a part was. Nobody knows, so what is not certain is only
 // proposed, and without a proposal the part stays as it is.
 function readingOptions(part: UnsurePart): Option[] {
@@ -65,16 +105,23 @@ function readingOptions(part: UnsurePart): Option[] {
   const waits =
     !likely || fitsNoneTogether(part) || Boolean(part.sameName?.length || part.replaced?.length);
   const pieces = new Set(readings.map((r) => r.pieces.join(", ")));
+  const cuts = readingCuts(part);
   return [
-    ...readings.map((r) => ({
+    ...readings.map((r, i) => ({
       label:
         r.text +
         (pieces.size > 1 ? ` (${r.pieces.join(", ")})` : "") +
         (r === likely ? " - the likely one" : ""),
       answers: { readings: [{ link, n: r.n }] },
       first: r === likely && !waits,
+      ...(cuts ? { cut: cuts[i] } : {}),
     })),
-    { label: "Leave this part as it is", answers: leaveCut(part), first: waits },
+    {
+      label: "Leave this part as it is",
+      answers: leaveCut(part),
+      first: waits,
+      ...(cuts ? { cut: { planes: [], sides: false } } : {}),
+    },
   ];
 }
 
@@ -364,6 +411,7 @@ export function question(outcome: Outcome, oneAnswer = false): Question | null {
               : []),
           ],
           options: readingOptions(p),
+          legend: legend(p),
         })),
         ...replaced.map((p) => ({
           link: p.link,

@@ -111,6 +111,7 @@ pub async fn call(app: &AppHandle, command: &str, args: Value) -> Result<Answer,
         }
         "reveal_project" => done(commands::reveal_project(h, a.get("path")?).await),
         "get_project_thumb" => done(commands::get_project_thumb(h, a.get("path")?).await),
+        "get_kept_mesh" => done(commands::get_kept_mesh(h, a.get("path")?, a.get("link")?).await),
         "get_project_settings" => done(commands::get_project_settings(h)),
         "set_project_settings" => done(commands::set_project_settings(h, a.get("settings")?)),
         "cancel_web_check" => {

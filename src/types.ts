@@ -306,6 +306,13 @@ export interface MovedPart {
   follow: string;
 }
 
+// All points p with normal * p = offset, in mm where the part has it in Onshape.
+// The normal points out of the piece.
+export interface Plane {
+  normal: [number, number, number];
+  offset: number;
+}
+
 // A cut part that changed a lot. Sizes in mm; `stayed` 0 to 1.
 export interface UnsurePart {
   link: string;
@@ -313,7 +320,7 @@ export interface UnsurePart {
   // First of all it has to be said where the old cut was: one of `readings`.
   // Only for closed projects; the program around the page does not send these.
   unclear: boolean;
-  readings: { n: number; text: string; likely: boolean; pieces: string[] }[];
+  readings: { n: number; text: string; likely: boolean; pieces: string[]; planes?: Plane[] }[];
   // Why there are none.
   stuck: string | null;
   // Or whether these are the same parts after a large change. Also only for

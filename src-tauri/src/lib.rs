@@ -102,6 +102,7 @@ pub fn run() {
             commands::open_project,
             commands::reveal_project,
             commands::get_project_thumb,
+            commands::get_kept_mesh,
             commands::get_thumb,
             commands::get_item_thumb,
             commands::save_export,

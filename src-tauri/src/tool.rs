@@ -324,6 +324,14 @@ pub struct Replaced {
     pub size_after: Vec<f64>,
 }
 
+/// A plane of a cut, in mm where the part has it in Onshape: all points `p` with
+/// `normal * p == offset`. The normal points out of the piece.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Plane {
+    pub normal: [f64; 3],
+    pub offset: f64,
+}
+
 /// One way to read an old cut that nobody recorded.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -334,6 +342,8 @@ pub struct Reading {
     pub likely: bool,
     /// The names of the pieces it is about.
     pub pieces: Vec<String>,
+    /// Where it is, for a picture. Empty when any of it is not known.
+    pub planes: Vec<Plane>,
 }
 
 /// The user said that this `SameName` is the linked part.
@@ -551,6 +561,23 @@ pub fn say_what_can_wait(all: &mut [Unsure]) {
     }
 }
 
+/// All of them or none: with some of its planes a cut would be another one.
+fn planes(v: &Value) -> Vec<Plane> {
+    let plane = |p: &Value| {
+        let normal: Vec<_> = p["normal"]
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_f64)
+            .collect();
+        Some(Plane {
+            normal: normal.try_into().ok()?,
+            offset: p["offset"].as_f64()?,
+        })
+    };
+    let all = v.as_array().map(|all| all.iter().map(plane).collect());
+    all.flatten().unwrap_or_default()
+}
+
 /// `json`: the whole result. The tool says its contract in it since it takes an
 /// answer to the question.
 fn unsure(u: &Value, json: &Value) -> Unsure {
@@ -567,6 +594,7 @@ fn unsure(u: &Value, json: &Value) -> Unsure {
                 text: text(&r["text"]),
                 likely: r["used"] == true,
                 pieces: list(&r["pieces"]).iter().map(text).collect(),
+                planes: planes(&r["planes"]),
             })
         })
         .collect();
@@ -1011,6 +1039,28 @@ mod tests {
         };
         assert!(why(json!({ "contract": 3 })).contains("turned"));
         assert!(why(json!({})).contains("older than the app expects"));
+    }
+
+    #[test]
+    fn a_reading_says_where_its_planes_are_or_nothing_of_it() {
+        let plane = |x: Value, offset: Value| json!({ "normal": [x, 0, 1], "offset": offset });
+        let good = Plane {
+            normal: [0.5, 0.0, 1.0],
+            offset: -3.25,
+        };
+        let one = plane(json!(0.5), json!(-3.25));
+        assert_eq!(planes(&json!([one])), [good]);
+        assert_eq!(planes(&json!([one, one])).len(), 2);
+        for odd in [
+            json!(null),
+            json!([]),
+            json!([one, plane(json!("x"), json!(1))]),
+            json!([one, plane(json!(1), json!(null))]),
+            json!([one, { "normal": [0, 0, 1, 0], "offset": 1 }]),
+            json!([null]),
+        ] {
+            assert_eq!(planes(&odd), [], "{odd}");
+        }
     }
 
     #[test]
