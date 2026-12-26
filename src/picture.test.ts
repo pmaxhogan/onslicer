@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   BLUE,
@@ -313,6 +314,36 @@ describe("a picture of before and after", () => {
         return i % 2 ? [p(k, 0), far, p(k, 200)] : [p(k, 0), p(k + 1, 0), far];
       }),
     );
+
+  const ball = (n: number, r: number) => {
+    const p = (i: number, j: number) => {
+      const [a, b] = [(Math.PI * i) / n, (2 * Math.PI * j) / n];
+      return [r * Math.sin(a) * Math.cos(b), r * Math.sin(a) * Math.sin(b), r * Math.cos(a)];
+    };
+    return stl(
+      Array.from({ length: 2 * n * n }, (_, t) => {
+        const [i, j] = [Math.floor(t / 2 / n), (t >> 1) % n];
+        const far = p(i + 1, j + 1);
+        return t % 2 ? [p(i, j), far, p(i, j + 1)] : [p(i, j), p(i + 1, j), far];
+      }),
+    );
+  };
+
+  // Written down before the drawing was made faster. When it is meant to look different,
+  // look at the pictures, and write down the new ones.
+  it("is the same byte for byte as before", () => {
+    const drawn = (before: ArrayBuffer, after: ArrayBuffer) => {
+      const hash = createHash("sha256");
+      comparePicture(before, after, 320, 192, true)?.pictures.forEach((p) => hash.update(p));
+      return hash.digest("hex").slice(0, 16);
+    };
+    expect([
+      drawn(bar, box([-30, 2, 0], [40, 20, 9])),
+      drawn(round(500, 5), round(500, 6)),
+      drawn(ball(40, 20), ball(40, 21)),
+      drawn(ball(30, 20), round(200, 12)),
+    ]).toEqual(["0e42c78f044b38c3", "faa8edcea8ec3b07", "e1b4d3fbff696fdc", "01ba316cced8a6bd"]);
+  });
 
   it("costs little for long thin triangles, and is given up when it costs too much", () => {
     const mesh = readStl(round(500, 5));

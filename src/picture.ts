@@ -155,6 +155,29 @@ const ROW = 8;
 const MARGIN = 0.06;
 const LIGHT = unit([-0.35, 0.55, 0.75]);
 
+// How far the point at `i` is along `axis`.
+const along = (mesh: Float32Array, i: number, axis: Vec) =>
+  mesh[i] * axis[0] + mesh[i + 1] * axis[1] + mesh[i + 2] * axis[2];
+
+// Puts into `out` which way the triangle at `p` faces.
+function setNormal(out: [number, number, number], mesh: Float32Array, p: number): void {
+  const [ax, ay, az] = [
+    mesh[p + 3] - mesh[p],
+    mesh[p + 4] - mesh[p + 1],
+    mesh[p + 5] - mesh[p + 2],
+  ];
+  const [bx, by, bz] = [
+    mesh[p + 6] - mesh[p],
+    mesh[p + 7] - mesh[p + 1],
+    mesh[p + 8] - mesh[p + 2],
+  ];
+  out[0] = ay * bz - az * by;
+  out[1] = az * bx - ax * bz;
+  out[2] = ax * by - ay * bx;
+  const length = Math.hypot(out[0], out[1], out[2]) || 1;
+  for (let k = 0; k < 3; k++) out[k] /= length;
+}
+
 export function drawPart(
   mesh: Float32Array,
   view: View,
@@ -186,30 +209,35 @@ export function drawPart(
     (x0 + x1) / 2 - (width * out.scale) / 2,
     (y0 + y1) / 2 + (height * out.scale) / 2,
   ];
-  const corner = (i: number): Vec => [mesh[i], mesh[i + 1], mesh[i + 2]];
-  for (let t = 0; 9 * t < mesh.length; t++) {
+  // WebKit is slow in a long loop of a function that is seldom called, and with small arrays
+  // that are made for each triangle: ten times as long as this for a round part with 20,000
+  // triangles. So each triangle is a call, and these are made once.
+  // Of the three corners: where they are in the picture, and how near.
+  const [x, y, z] = [0, 1, 2].map(() => new Float64Array(3));
+  const flat: [number, number, number] = [0, 0, 0];
+  const drawTriangle = (t: number) => {
     work.take(ROW);
-    const p = [corner(9 * t), corner(9 * t + 3), corner(9 * t + 6)];
-    const x = p.map((q) => (dot(q, right) - left) / out.scale);
-    const y = p.map((q) => (top - dot(q, up)) / out.scale);
-    const z = p.map((q) => dot(q, to));
+    const p = 9 * t;
+    for (let k = 0; k < 3; k++) {
+      x[k] = (along(mesh, p + 3 * k, right) - left) / out.scale;
+      y[k] = (top - along(mesh, p + 3 * k, up)) / out.scale;
+      z[k] = along(mesh, p + 3 * k, to);
+    }
     const area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
-    if (Math.abs(area) < 1e-9) continue;
-    const across = (q: Vec, r: Vec): Vec => [r[0] - q[0], r[1] - q[1], r[2] - q[2]];
-    const flat = unit(cross(across(p[0], p[1]), across(p[0], p[2])));
+    if (Math.abs(area) < 1e-9) return;
+    setNormal(flat, mesh, p);
     // The light comes from beside whoever looks, on whichever side is seen.
     const side = dot(flat, to) < 0 ? -1 : 1;
-    const seen: Vec = [side * dot(flat, right), side * dot(flat, up), side * dot(flat, to)];
-    const light = 0.45 + 0.55 * Math.max(0, dot(seen, LIGHT));
-    const [fromX, toX] = [
-      Math.max(0, Math.floor(Math.min(...x))),
-      Math.min(width - 1, Math.ceil(Math.max(...x))),
-    ];
-    const [fromY, toY] = [
-      Math.max(0, Math.floor(Math.min(...y))),
-      Math.min(height - 1, Math.ceil(Math.max(...y))),
-    ];
-    const [stepB, stepC] = [(y[2] - y[0]) / area, (y[0] - y[1]) / area];
+    const facing = side * dot(flat, to);
+    const lit =
+      side * dot(flat, right) * LIGHT[0] + side * dot(flat, up) * LIGHT[1] + facing * LIGHT[2];
+    const light = 0.45 + 0.55 * Math.max(0, lit);
+    const fromX = Math.max(0, Math.floor(Math.min(x[0], x[1], x[2])));
+    const toX = Math.min(width - 1, Math.ceil(Math.max(x[0], x[1], x[2])));
+    const fromY = Math.max(0, Math.floor(Math.min(y[0], y[1], y[2])));
+    const toY = Math.min(height - 1, Math.ceil(Math.max(y[0], y[1], y[2])));
+    const stepB = (y[2] - y[0]) / area;
+    const stepC = (y[0] - y[1]) / area;
     let looked = 0;
     for (let j = fromY; j <= toY; j++) {
       const py = j + 0.5;
@@ -217,7 +245,8 @@ export function drawPart(
       const startC = ((x[1] - x[0]) * (py - y[0]) + x[0] * (y[1] - y[0])) / area;
       // Where all three are at least 0, one pixel more on both sides for rounding: a long
       // thin triangle fills little of the room around it.
-      let [first, last] = [fromX, toX];
+      let first = fromX;
+      let last = toX;
       for (let k = 0; k < 3; k++) {
         const start = k === 0 ? startB : k === 1 ? startC : 1 - startB - startC;
         const step = k === 0 ? stepB : k === 1 ? stepC : -stepB - stepC;
@@ -235,17 +264,19 @@ export function drawPart(
         if (a < 0 || b < 0 || c < 0) continue;
         const at = j * width + i;
         const depth = a * z[0] + b * z[1] + c * z[2];
-        if (other && isSame(depth - other.depth[at], seen[2], other.facing[at])) out.shares[at] = 1;
+        if (other && isSame(depth - other.depth[at], facing, other.facing[at])) out.shares[at] = 1;
         if (depth <= out.depth[at]) continue;
         out.depth[at] = depth;
         out.triangle[at] = t;
         out.light[at] = light;
-        out.facing[at] = seen[2];
-        for (let k = 0; k < 3; k++) out.place[3 * at + k] = a * p[0][k] + b * p[1][k] + c * p[2][k];
+        out.facing[at] = facing;
+        for (let k = 0; k < 3; k++)
+          out.place[3 * at + k] = a * mesh[p + k] + b * mesh[p + 3 + k] + c * mesh[p + 6 + k];
       }
     }
     work.take(looked);
-  }
+  };
+  for (let t = 0; 9 * t < mesh.length; t++) drawTriangle(t);
   return out;
 }
 
@@ -253,8 +284,8 @@ export function drawPart(
 const SAME = 0.08;
 
 // From one surface to the other, not along the way one looks.
-const isSame = (nearer: number, ...facing: number[]) =>
-  Math.abs(nearer * Math.min(...facing)) < SAME;
+const isSame = (nearer: number, facing: number, other: number) =>
+  Math.abs(nearer * Math.min(facing, other)) < SAME;
 
 type Colour = readonly [number, number, number];
 
