@@ -24,6 +24,8 @@ pub const REQUESTS: &str = "requests";
 pub const API_CALL_LIMIT: &str = "apiCallLimit";
 /// Re-export changed tracked files on their own while the app is open.
 pub const AUTO_SAVE: &str = "autoSave";
+/// Pictures of the parts on the page where a project is made; on if not set.
+pub const SEND_PICTURES: &str = "sendPictures";
 
 pub fn store(app: &AppHandle) -> Result<Arc<Store<Wry>>, String> {
     app.store(data::app_data_dir(app)?.join(SETTINGS_FILE))

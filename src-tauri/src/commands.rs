@@ -678,6 +678,61 @@ pub async fn get_new_mesh(app: AppHandle, path: PathBuf, link: String) -> Result
     Ok(Response::new(bytes))
 }
 
+/// The mesh of a part as it was exported for a project before, to draw it.
+/// Nothing when Onshape would have to be asked, or for a very large one: a list
+/// of parts has many pictures.
+#[tauri::command]
+pub async fn get_part_mesh(
+    app: AppHandle,
+    doc: Doc,
+    el: Element,
+    configuration: configs::Configuration,
+    part: Part,
+) -> Result<Response, String> {
+    let nothing = || Ok(Response::new(vec![]));
+    let configuration = if configuration.value.is_empty() {
+        match configs::known_defaults(&app, &doc, &el).await {
+            Some(defaults) => defaults,
+            None => return nothing(),
+        }
+    } else {
+        configuration
+    };
+    let part = [part];
+    let sources = source::part_sources(&doc, &el, &configuration, &part, &part)?;
+    let Some(source) = sources.first() else {
+        return nothing();
+    };
+    let Some(file) = pinned::kept(&pinned::cache_dir(&app)?, &doc, source).await else {
+        return nothing();
+    };
+    match tokio::fs::metadata(&file).await {
+        Ok(size) if size.len() <= MAX_LISTED => {}
+        _ => return nothing(),
+    }
+    let bytes = tokio::fs::read(&file).await.map_err(|e| e.to_string())?;
+    Ok(Response::new(bytes))
+}
+
+/// 100,000 triangles.
+const MAX_LISTED: u64 = 5 << 20;
+
+/// Whether the parts have pictures when a project is made. Each one that is not
+/// on this computer is a request to Onshape.
+#[tauri::command]
+pub fn get_send_pictures(app: AppHandle) -> Result<bool, String> {
+    Ok(settings::store(&app)?
+        .get(settings::SEND_PICTURES)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true))
+}
+
+#[tauri::command]
+pub fn set_send_pictures(app: AppHandle, on: bool) -> Result<(), String> {
+    settings::store(&app)?.set(settings::SEND_PICTURES, on);
+    settings::flush(&app)
+}
+
 #[tauri::command]
 pub fn get_auto_save(app: AppHandle) -> Result<bool, String> {
     Ok(settings::store(&app)?

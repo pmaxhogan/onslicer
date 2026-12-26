@@ -756,14 +756,18 @@ pub async fn get_item_thumb(
         Some(p) => {
             let prefix = format!("{}-{}-{}", doc.id, el.id, part_file_id(&p.part_id));
             let href = p.thumb_href.as_deref();
-            cached_thumb(app, "cache/thumbs/parts", &prefix, href, may_ask).await
+            cached_thumb(app, PART_THUMBS, &prefix, href, may_ask).await
         }
     }
 }
 
+/// Pictures of parts stay, also those of older versions: they are small, and the
+/// part can be back at one, by an undo in Onshape.
+const PART_THUMBS: &str = "cache/thumbs/parts";
+
 /// `<dir>/<prefix>-<stamp>.png`, downloaded from `href` on a miss. A download
-/// replaces the older stamps of the same prefix; the trailing '-' keeps that
-/// cleanup from matching another item whose prefix extends this one.
+/// replaces the older stamps of the same prefix, except for parts; the trailing
+/// '-' keeps that cleanup from matching another item whose prefix extends this one.
 async fn cached_thumb(
     app: &AppHandle,
     dir: &str,
@@ -791,8 +795,10 @@ async fn cached_thumb(
         return Ok(None);
     }
     let bytes = body_bytes(res).await?;
-    let old = format!("{prefix}-");
-    remove_matching(&data_path(app, dir)?, |name| name.starts_with(&old)).await?;
+    if dir != PART_THUMBS {
+        let old = format!("{prefix}-");
+        remove_matching(&data_path(app, dir)?, |name| name.starts_with(&old)).await?;
+    }
     files::write(&path, bytes.clone()).await?;
     Ok(Some(bytes))
 }

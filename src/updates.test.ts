@@ -83,18 +83,18 @@ describe("an old cut that can be read in several ways", () => {
       return ask({ ...bar, readings })?.parts[0];
     };
     const apart = about(["bar_A"], ["bar_B"], ["bar_A"], ["bar_B"]);
-    expect(apart?.lines).toHaveLength(1);
-    expect(apart?.lines[0]).toContain("none of these places is right: leave the part as it is, or");
-    expect(apart?.lines[0]).toContain("delete the pieces in the slicer, save, and update again.");
-    expect(apart?.lines[0]).toContain("send the part again instead.");
+    expect(apart?.lines).toEqual([]);
+    expect(apart?.caution).toContain("none of these places is right: leave the part as it is, or");
+    expect(apart?.caution).toContain("delete the pieces in the slicer, save, and update again.");
+    expect(apart?.caution).toContain("send the part again instead.");
     // What is offered stays the same.
     expect(apart?.options).toHaveLength(5);
     expect(apart?.options?.map((o) => o.first)).toEqual([false, false, false, false, true]);
     // One place for both, or only one half that fits in more than one.
-    expect(about(["bar_A", "bar_B"], ["bar_A"], ["bar_B"])?.lines).toEqual([]);
-    expect(about(["bar_B"], ["bar_B"])?.lines).toEqual([]);
+    expect(about(["bar_A", "bar_B"], ["bar_A"], ["bar_B"])?.caution).toBeUndefined();
+    expect(about(["bar_B"], ["bar_B"])?.caution).toBeUndefined();
     // With two cuts, every piece has places of its own.
-    expect(about(["bar_A"], ["bar_B"], ["bar_C"])?.lines).toEqual([]);
+    expect(about(["bar_A"], ["bar_B"], ["bar_C"])?.caution).toBeUndefined();
   });
 
   it("proposes no likely place when none fits both halves", () => {
@@ -786,6 +786,11 @@ describe("a part of a question on the page", () => {
     for (const said of ["Before: 1 mm", "cut at 1 mm", "Leave it"])
       expect(words(html)).toContain(said);
     expect(html.match(/<input /g)).toHaveLength(2);
+    // Only this one stands above the pictures; the page puts the other lines below them.
+    const caution = partHtml({ ...part, caution: "none is <right>" }, 0, "<canvas></canvas>");
+    expect(caution).toContain('<dd class="caution">none is &lt;right&gt;</dd>');
+    expect(caution.indexOf("caution")).toBeLessThan(caution.indexOf("<canvas>"));
+    expect(html).not.toContain("caution");
     expect(partHtml({ name: "a", lines: [], compare: true }, 0, "<canvas></canvas>")).toMatch(
       /canvas/,
     );

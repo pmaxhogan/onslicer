@@ -116,6 +116,16 @@ async fn unchanged(dir: &Path, doc: &Doc) -> Result<Option<Snapshot>, String> {
     Ok(known.filter(|s| doc.modified_at.is_some() && same(s)))
 }
 
+/// The mesh of `source` that was exported before, if it is the newest revision as
+/// far as `doc` says. No call: None when it is not on this computer.
+pub async fn kept(dir: &Path, doc: &Doc, source: &Source) -> Option<PathBuf> {
+    let snapshot = unchanged(dir, doc).await.ok()??;
+    let snapshots = [(doc.id.clone(), snapshot)].into();
+    known(dir, source, &snapshots, &FoundParts::default())
+        .await
+        .mesh
+}
+
 /// The current state of a document: 2 calls when it changed since the last
 /// time, else none. Without a modifiedAt it cannot be known to be unchanged.
 pub async fn snapshot(remote: &impl Remote, dir: &Path, doc: &Doc) -> Result<Snapshot, String> {
@@ -488,6 +498,29 @@ pub mod tests {
         assert_ne!(b.export.fp.cad, a.export.fp.cad);
         assert_eq!(b.export.request_key, a.export.request_key);
         assert!(a.file.is_file(), "the project still uses the old one");
+    }
+
+    #[tokio::test]
+    async fn a_mesh_that_is_here_is_found_without_a_call() {
+        let (fake, dir) = (Fake::new(), TempDir::new());
+        let source = &sources("e1", &["JHD"])[0];
+        assert_eq!(kept(&dir.0, &at("1"), source).await, None);
+        let now = state(&fake, &dir.0, "1").await;
+        assert_eq!(kept(&dir.0, &at("1"), source).await, None);
+        let export = self::export(&fake, &dir.0, source, &now).await.unwrap();
+        let calls = fake.calls();
+        assert_eq!(kept(&dir.0, &at("1"), source).await, Some(export.file));
+        // The document changed since, or may have: then it can be an old one.
+        assert_eq!(kept(&dir.0, &at("2"), source).await, None);
+        assert_eq!(kept(&dir.0, &doc_without_time(), source).await, None);
+        assert_eq!(fake.calls(), calls);
+    }
+
+    fn doc_without_time() -> Doc {
+        Doc {
+            modified_at: None,
+            ..doc()
+        }
     }
 
     #[tokio::test]

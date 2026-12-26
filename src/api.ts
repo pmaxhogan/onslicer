@@ -198,6 +198,10 @@ export const listTracked = () => invoke<Tracked[]>("list_tracked");
 export const untrackExport = (key: string) => invoke<void>("untrack_export", { key });
 export const openExports = () => invoke<void>("open_exports");
 
+// Whether the parts have pictures when a project is made.
+export const getSendPictures = () => invoke<boolean>("get_send_pictures");
+export const setSendPictures = (on: boolean) => invoke<void>("set_send_pictures", { on });
+
 export const getAutoSave = () => invoke<boolean>("get_auto_save");
 export const setAutoSave = (on: boolean) => invoke<void>("set_auto_save", { on });
 
@@ -239,12 +243,47 @@ export const getKeptMesh = (path: string, link: string) =>
 export const getNewMesh = (path: string, link: string) =>
   invoke<ArrayBuffer>("get_new_mesh", { path, link });
 
-// A tab's thumbnail (part null) or one part's. Without `mayAsk` only one that is on
-// this computer; then "none" is not remembered as "Onshape has none".
-export const getItemThumb = (doc: Doc, el: Element, part: Part | null, mayAsk = true) =>
+// The mesh of a part that was exported before; empty when Onshape would have to be asked.
+const getPartMesh = (doc: Doc, el: Element, configuration: Configuration, part: Part) =>
+  invoke<ArrayBuffer>("get_part_mesh", { doc, el, configuration, part });
+
+const itemThumb = (
+  doc: Doc,
+  el: Element,
+  part: Part | null,
+  mayAsk: boolean,
+  use: (bytes: ArrayBuffer) => ArrayBuffer,
+) =>
   thumbs.get(
-    (mayAsk ? "" : "here:") +
-      (part ? `part:${doc.id}:${el.id}:${part.partId}` : `el:${doc.id}:${el.id}`),
+    part ? `part:${doc.id}:${el.id}:${part.partId}` : `el:${doc.id}:${el.id}`,
     part ? part.thumbHref : el.thumbHref,
-    () => invoke<ArrayBuffer>("get_item_thumb", { doc, el, part, mayAsk }),
+    async () => use(await invoke<ArrayBuffer>("get_item_thumb", { doc, el, part, mayAsk })),
+  );
+
+// A tab's thumbnail (part null) or one part's.
+export const getItemThumb = (doc: Doc, el: Element, part: Part | null) =>
+  itemThumb(doc, el, part, true, (bytes) => bytes);
+
+// Fails without a picture, so that "not here yet" is not kept as "there is none".
+function here(bytes: ArrayBuffer): ArrayBuffer {
+  if (!bytes.byteLength) throw new Error("not on this computer");
+  return bytes;
+}
+
+// The one of a part if it is on this computer. Onshape is not asked.
+export const getThumbHere = (doc: Doc, el: Element, part: Part) =>
+  itemThumb(doc, el, part, false, here);
+
+// One that the page draws of a part whose mesh is on this computer.
+export const getDrawnPart = (
+  doc: Doc,
+  el: Element,
+  configuration: Configuration,
+  part: Part,
+  draw: (mesh: ArrayBuffer) => Promise<ArrayBuffer>,
+) =>
+  thumbs.get(
+    `drawn part:${doc.id}:${el.id}:${part.partId}`,
+    `${doc.modifiedAt} ${configuration.value}`,
+    async () => here(await draw(here(await getPartMesh(doc, el, configuration, part)))),
   );

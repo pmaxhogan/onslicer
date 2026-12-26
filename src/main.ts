@@ -3,6 +3,7 @@ import { check } from "@tauri-apps/plugin-updater";
 import * as api from "./api";
 import { configFormHtml, picksFrom } from "./config";
 import { Host, type ApplyResult } from "./host";
+import { firstOf, Offer } from "./offer";
 import { ifFree, isLink, pickTarget, readsAtOnce } from "./pick";
 import { problem, sendRows, sendTargets, sentText, type SendRow } from "./send";
 import {
@@ -335,7 +336,7 @@ interface Sending {
 }
 
 let sending: Sending | null = null;
-let sendThumbs: IntersectionObserver | null = null;
+let sendView: IntersectionObserver | null = null;
 let projectTool: ProjectTool | null = null;
 
 const OTHER_FILE = "";
@@ -385,8 +386,13 @@ async function openSend(entry: Entry, part: Part | null): Promise<boolean> {
     if (gen === dlgGen) toast("Cannot list the parts of this tab", true, 6000);
     return false;
   }
+  let pictures: boolean;
   try {
-    [projectTool] = await Promise.all([api.getProjectTool(), loadProjects()]);
+    [projectTool, pictures] = await Promise.all([
+      api.getProjectTool(),
+      api.getSendPictures().catch(() => false),
+      loadProjects(),
+    ]);
   } catch (e) {
     toast(errMsg(e), true, 6000);
     return false;
@@ -401,7 +407,7 @@ async function openSend(entry: Entry, part: Part | null): Promise<boolean> {
   const label = sending.configuration?.label;
   $("#send-title").textContent = `Send ${entry.el.name}${label ? ` (${label})` : ""} to a project`;
   $("#send-all-row").hidden = rows.length < 2;
-  const pictured = rows.some((r) => r.parts[0].thumbHref);
+  const pictured = pictures && rows.some((r) => r.parts[0].thumbHref);
   $("#send-parts").innerHTML = rows
     .map((r, i) => {
       const on = !part || r.parts.some((p) => p.partId === part.partId);
@@ -410,13 +416,9 @@ async function openSend(entry: Entry, part: Part | null): Promise<boolean> {
       return `<label><input type="checkbox" value="${i}"${on ? " checked" : ""} />${pictured ? '<span class="noimg"></span>' : ""}<span>${esc(count + r.name)}${note}</span></label>`;
     })
     .join("");
-  // Limited calls are for what the user asked for, and nobody asked for a picture.
-  const mayAsk = readsAtOnce(authSettings);
-  sendThumbs?.disconnect();
-  sendThumbs = watchThumbs($("#send-parts"));
-  document.querySelectorAll<HTMLElement>("#send-parts label").forEach((row, i) => {
-    lazyThumb(row, () => api.getItemThumb(doc, entry.el, rows[i].parts[0], mayAsk), sendThumbs, "");
-  });
+  sendView?.disconnect();
+  $("#send-pictures").hidden = true;
+  if (pictured) showSendPictures(sending);
   fillSendTargets(doc);
   sendError(projectTool.missing);
   updateSendForm();
@@ -1020,19 +1022,96 @@ async function askQuestion(name: string, asked: Question, meshes?: Meshes): Prom
   return answer;
 }
 
+// The pictures of the parts that can be sent, for the rows in view: what is on this
+// computer, else from Onshape. Where its calls are limited, only after a click.
+function showSendPictures({ doc, el, configuration, rows }: Sending): void {
+  const list = $("#send-parts");
+  const button = $<HTMLButtonElement>("#send-pictures");
+  const parts = new Map(
+    [...list.querySelectorAll<HTMLElement>("label")].map((row, i) => [row, rows[i].parts[0]]),
+  );
+  const atOnce = readsAtOnce(authSettings);
+  const offer = new Offer<HTMLElement>();
+  const looked = new Set<HTMLElement>();
+  let asking = 0;
+  const ask = async (part: Part) => {
+    asking++;
+    try {
+      return await api.getItemThumb(doc, el, part);
+    } finally {
+      if (!--asking) updateMeta().catch(() => {});
+    }
+  };
+  // Label and click are changed together: a click costs what the button says.
+  const showOffer = () =>
+    press.whenReleased("send pictures", () => {
+      const now = offer.now();
+      button.hidden = !now;
+      if (!now) return;
+      setText(button, now.label);
+      button.onclick = () => {
+        offer.taken(now.rows);
+        for (const row of now.rows) {
+          const part = parts.get(row);
+          if (part) fillThumb(row, () => ask(part), "");
+        }
+        showOffer();
+      };
+    });
+  const look = (row: HTMLElement, part: Part) =>
+    fillThumb(
+      row,
+      async () => {
+        const chosen = configuration ?? { value: "", label: "" };
+        const here = await firstOf([
+          () => api.getThumbHere(doc, el, part),
+          () => api.getDrawnPart(doc, el, chosen, part, drawMesh),
+        ]);
+        if (here) return here;
+        if (atOnce) return ask(part);
+        offer.missing(row);
+        showOffer();
+        return null;
+      },
+      "",
+    );
+  sendView = new IntersectionObserver(
+    (seen) => {
+      for (const { target, isIntersecting } of seen) {
+        const row = target as HTMLElement;
+        const part = parts.get(row);
+        offer.view(row, isIntersecting);
+        if (!part || !isIntersecting || looked.has(row)) continue;
+        looked.add(row);
+        look(row, part);
+      }
+      showOffer();
+    },
+    // One row more on both sides; not where the user has to be told what is in view.
+    { root: list, rootMargin: atOnce ? "40px 0px" : "0px" },
+  );
+  for (const row of parts.keys()) sendView.observe(row);
+}
+
+// A picture of a mesh as a file; empty when it cannot be drawn.
+async function drawMesh(mesh: ArrayBuffer): Promise<ArrayBuffer> {
+  const { width, height } = PICTURE;
+  const pictures = cutPictures(mesh, [{ planes: [], sides: false }], width, height);
+  if (!pictures) return new ArrayBuffer(0);
+  const canvas = document.createElement("canvas");
+  Object.assign(canvas, { width, height });
+  putPicture(canvas, pictures[0]);
+  const png = await new Promise<Blob | null>((done) => canvas.toBlob(done));
+  return png ? png.arrayBuffer() : new ArrayBuffer(0);
+}
+
 // A project that the slicer has not saved yet has no picture of its own: its first
 // part then. Empty when there is none that can be drawn.
 async function drawFirst(p: ProjectView): Promise<ArrayBuffer> {
-  const { width, height } = PICTURE;
   for (const link of p.links.slice(0, 3)) {
     const mesh = await api.getKeptMesh(p.path, link.id).catch(() => new ArrayBuffer(0));
-    const pictures = cutPictures(mesh, [{ planes: [], sides: false }], width, height);
-    if (!pictures) continue;
-    const canvas = document.createElement("canvas");
-    Object.assign(canvas, { width, height });
-    putPicture(canvas, pictures[0]);
-    const png = await new Promise<Blob | null>((done) => canvas.toBlob(done));
-    if (png) return png.arrayBuffer();
+    const picture = await drawMesh(mesh);
+    if (picture.byteLength) return picture;
   }
   return new ArrayBuffer(0);
 }
@@ -1137,6 +1216,20 @@ async function changeProjectSettings(change: () => Promise<ProjectSettings>): Pr
   } catch (e) {
     show(errMsg(e));
   }
+}
+
+async function changeSendPictures(on: boolean): Promise<void> {
+  try {
+    await api.setSendPictures(on);
+  } catch (e) {
+    toast("Cannot save the setting: " + errMsg(e), true, 6000);
+    await showPictureSetting();
+  }
+}
+
+async function showPictureSetting(): Promise<void> {
+  const on = await api.getSendPictures();
+  $<HTMLSelectElement>("#set-send-pictures").value = on ? "on" : "off";
 }
 
 async function saveProjectSettings(changed: Partial<ProjectSettings>): Promise<void> {
@@ -1376,24 +1469,14 @@ let dlgGen = 0;
 const thumbLoads = new WeakMap<globalThis.Element, () => void>();
 let thumbObserver: IntersectionObserver | null = null;
 
-function lazyThumb(
-  card: HTMLElement,
-  load: () => Promise<string | null>,
-  observer = thumbObserver,
-  none = "no preview",
-): void {
-  thumbLoads.set(card, () => fillThumb(card, load, none));
-  observer?.observe(card);
+function lazyThumb(card: HTMLElement, load: () => Promise<string | null>): void {
+  thumbLoads.set(card, () => fillThumb(card, load));
+  thumbObserver?.observe(card);
 }
 
 function resetThumbObserver(): void {
   thumbObserver?.disconnect();
-  thumbObserver = watchThumbs($("#dlg-body"));
-}
-
-// Loads the picture of each card of `lazyThumb` that comes into view in `root`.
-function watchThumbs(root: HTMLElement): IntersectionObserver {
-  return new IntersectionObserver(
+  thumbObserver = new IntersectionObserver(
     (seen, obs) => {
       for (const s of seen) {
         if (!s.isIntersecting) continue;
@@ -1402,7 +1485,7 @@ function watchThumbs(root: HTMLElement): IntersectionObserver {
         thumbLoads.delete(s.target);
       }
     },
-    { root, rootMargin: "200px" },
+    { root: $("#dlg-body"), rootMargin: "200px" },
   );
 }
 
@@ -1968,6 +2051,7 @@ async function openSettings(): Promise<void> {
     renderKeyUsage(),
     renderChecks().catch(() => {}),
     changeProjectSettings(api.getProjectSettings),
+    showPictureSetting().catch(() => {}),
     api
       .getProjectTool()
       .then((tool) => ($("#set-objects-row").hidden = !tool.canGroup))
@@ -2143,6 +2227,10 @@ $("#set-updates").onchange = (e) =>
   void saveProjectSettings({
     updates: (e.target as HTMLSelectElement).value as ProjectSettings["updates"],
   });
+$("#set-send-pictures").onchange = (e) => {
+  const box = e.target as HTMLSelectElement;
+  void changeSendPictures(box.value === "on");
+};
 $("#set-objects").onchange = (e) =>
   void saveProjectSettings({
     objects: (e.target as HTMLSelectElement).value as ProjectSettings["objects"],

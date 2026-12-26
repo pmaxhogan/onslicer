@@ -51,6 +51,8 @@ export interface Question {
   parts: {
     name: string;
     lines: string[];
+    // To be read before anything is chosen: stands above the pictures.
+    caution?: string;
     link?: string;
     options?: Option[];
     legend?: string;
@@ -101,6 +103,7 @@ export function partHtml(part: Question["parts"][number], i: number, canvas: str
   return (
     `<dl${canvas ? ' class="pictured"' : ""}><dt>${esc(part.name)}</dt>` +
     part.lines.map((l) => `<dd class="line">${esc(l)}</dd>`).join("") +
+    (part.caution ? `<dd class="caution">${esc(part.caution)}</dd>` : "") +
     (canvas ? `<dd class="legend">${esc(part.legend ?? "")}</dd>` : "") +
     (canvas && part.compare ? `<dd class="choice">${canvas}</dd>` : "") +
     options.join("") +
@@ -434,18 +437,14 @@ export function question(outcome: Outcome, oneAnswer = false): Question | null {
         ...unclear.map((p) => ({
           link: p.link,
           name: partName(p.meshFile),
-          lines: [
-            ...(p.stuck ? [p.stuck] : []),
-            ...(fitsNoneTogether(p)
-              ? [
-                  "No place fits more than one piece, so the part in the project may be newer " +
-                    "than the pieces. Then none of these places is right: leave the part as it " +
-                    "is, or delete the pieces in the slicer, save, and update again. The update " +
-                    "does not bring them back. If nothing from that file is left in the project " +
-                    "then, send the part again instead.",
-                ]
-              : []),
-          ],
+          lines: p.stuck ? [p.stuck] : [],
+          caution: fitsNoneTogether(p)
+            ? "No place fits more than one piece, so the part in the project may be newer " +
+              "than the pieces. Then none of these places is right: leave the part as it " +
+              "is, or delete the pieces in the slicer, save, and update again. The update " +
+              "does not bring them back. If nothing from that file is left in the project " +
+              "then, send the part again instead."
+            : undefined,
           options: readingOptions(p),
           legend: legend(p),
         })),

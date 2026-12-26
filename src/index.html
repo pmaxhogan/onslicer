@@ -16,7 +16,7 @@
            white text stands on. */
         --accent: #598cf1;
         --accent-fill: #2f6fed;
-        --accent-over: #5d8ff1;
+        --accent-over: #2a64d5;
         --accent-down: #2659be;
       }
       * {
@@ -403,7 +403,8 @@
       #question-parts .pictured > :not(.choice) {
         grid-column: 1 / -1;
       }
-      /* To be seen without scrolling, the places come before what is said of them. */
+      /* To be seen without scrolling, the places come before what is said of them, but not
+         before a caution. */
       #question-parts .pictured:has(input) > .line {
         order: 1;
       }
@@ -775,8 +776,13 @@
         flex-direction: column;
         gap: 12px;
       }
+      /* Room for the list and, below it, the buttons. */
+      #send .dlg-body {
+        max-height: 84vh;
+      }
       #send-parts {
-        max-height: 34vh;
+        flex: none;
+        max-height: 30vh;
         overflow-y: auto;
         border: 1px solid var(--border);
         border-radius: 8px;
@@ -805,6 +811,17 @@
       #send-all-row input,
       #send-parts input {
         width: auto;
+      }
+      .send-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .send-top:not(:has(> :not([hidden]))) {
+        display: none;
+      }
+      #send-pictures {
+        margin-left: auto;
       }
       .send-actions {
         display: flex;
@@ -1078,7 +1095,10 @@
         <button id="send-close" aria-label="Close">&#x2715;</button>
       </div>
       <form class="dlg-body" id="send-form">
-        <label id="send-all-row"><input id="send-all" type="checkbox" /> All parts</label>
+        <div class="send-top">
+          <label id="send-all-row"><input id="send-all" type="checkbox" /> All parts</label>
+          <button id="send-pictures" type="button" hidden></button>
+        </div>
         <div id="send-parts"></div>
         <label>
           Project
@@ -1267,6 +1287,17 @@
             <option value="oneObject">One object with several parts</option>
           </select>
         </label>
+        <label
+          >Pictures on the create page
+          <select id="set-send-pictures">
+            <option value="on">On</option>
+            <option value="off">Off</option>
+          </select>
+        </label>
+        <div class="hint">
+          Each picture is read from Onshape once. With API keys, only after a click on "Show
+          pictures".
+        </div>
         <div id="projects-error" class="error" hidden></div>
 
         <h3>Tracked exports</h3>

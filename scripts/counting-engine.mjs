@@ -15,8 +15,11 @@
 // Two documents, "sample box" and "other box", each with a tab "parts" with
 // the part "lid", which has a picture. To change one, write a higher number, up to 59, into
 // <folder>/version-doc1 or <folder>/version-doc2: the lid gets 0.5 mm taller
-// with each. The made-up sign-in is deleted at the end.
+// with each. With ONSLICER_COUNTING_PARTS=50 a tab has 49 more parts, each with a
+// picture. With ONSLICER_COUNTING_KEYS=1 the sign-in is with made-up API keys, else with a
+// made-up session. It is deleted at the end.
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -52,21 +55,30 @@ const picture = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
   "base64",
 );
-const thumbnail = (id) => ({
-  sizes: [{ size: "300x170", href: `/api/v6/thumbnails/d/${id}/lid/${version(id)}` }],
-});
+// As at Onshape, the address changes with the picture.
+const thumbnail = (id, part) => {
+  const hash = createHash("sha256")
+    .update(`${id} ${part} ${version(id)}`)
+    .digest("hex");
+  return { sizes: [{ size: "300x170", href: `/api/thumbnails/${hash}/s/300x170` }] };
+};
+const count = Number(process.env.ONSLICER_COUNTING_PARTS) || 1;
+const parts = (id) =>
+  Array.from({ length: count }, (_, i) => {
+    const [partId, name] = i ? [`P${i + 1}`, `part ${i + 1}`] : ["JHD", "lid"];
+    return { partId, name, bodyType: "solid", thumbnailInfo: thumbnail(id, partId) };
+  });
 
 function answer(path) {
   if (path === "/api/v6/documents") {
     const items = Object.keys(names).map(document);
     return { items: items.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt)) };
   }
+  if (path.includes("/thumbnails/")) return picture;
   const id = Object.keys(names).find((n) => path.split("/").includes(n));
   if (!id) return null;
   if (path.endsWith(`/documents/${id}`)) return document(id);
-  if (path.includes("/thumbnails/")) return picture;
-  if (path.includes("/parts/"))
-    return [{ partId: "JHD", name: "lid", bodyType: "solid", thumbnailInfo: thumbnail(id) }];
+  if (path.includes("/parts/")) return parts(id);
   switch (path.split("/").at(-1)) {
     case "currentmicroversion":
       return { microversion: `mid${version(id)}` };
@@ -114,15 +126,18 @@ engine.on("error", (e) => {
 });
 
 let port = 0;
-async function signIn(session) {
-  const input = { mode: "session", username: "", password: "", accessKey: "", secretKey: "" };
+const keys = Boolean(process.env.ONSLICER_COUNTING_KEYS);
+async function signIn(secret) {
+  const [key, session] = keys ? [secret, ""] : ["", secret];
+  const mode = keys ? "apiKey" : "session";
+  const input = { mode, username: "", password: "", accessKey: key, secretKey: key, session };
   const answer = await fetch(`http://127.0.0.1:${port}/api/call/save_auth_settings`, {
     method: "POST",
     headers: {
       authorization: `Bearer ${typed.split("\n")[0].trim()}`,
       "content-type": "application/json",
     },
-    body: JSON.stringify({ input: { ...input, session } }),
+    body: JSON.stringify({ input }),
   });
   if (!answer.ok) throw new Error(await answer.text());
 }

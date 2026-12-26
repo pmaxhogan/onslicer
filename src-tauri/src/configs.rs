@@ -519,6 +519,16 @@ pub async fn configuration(
     })
 }
 
+/// The spelled-out defaults of a tab if they are known already. No call.
+pub async fn known_defaults(app: &AppHandle, doc: &Doc, el: &Element) -> Option<Configuration> {
+    let inputs = peek(app, doc, el).await.ok()??;
+    let resolved = resolve(&inputs, &Picks::default()).ok()?;
+    Some(Configuration {
+        value: resolved.encoded()?,
+        label: resolved.label,
+    })
+}
+
 /// What an export is asked for: `chosen`, or the spelled-out defaults if
 /// nothing was. Without any, Onshape takes what its browser page showed last.
 pub async fn named<D>(
