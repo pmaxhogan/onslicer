@@ -882,6 +882,6 @@ describe("a part of a question on the page", () => {
     expect(besideLegend(true, 2)).not.toMatch(/hidden|two sides/i);
     expect(besideLegend(true, 4)).toContain("Two sides of the part.");
     for (const none of [compareLegend(false), besideLegend(false, 2)])
-      expect(none).toBe("No difference of 0.1 mm or more can be seen from outside.");
+      expect(none).toBe("No difference of 0.1 mm or more shows in these pictures.");
   });
 });

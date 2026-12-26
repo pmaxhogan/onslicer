@@ -87,7 +87,7 @@ const NOT_PROJECT =
   "The pictures show the part in Onshape before and after, not your project with its cuts.";
 // A little more than what the pictures leave out (`SAME` there).
 const LESS = "differs by less than 0.1 mm";
-const NOTHING_SEEN = "No difference of 0.1 mm or more can be seen from outside.";
+const NOTHING_SEEN = "No difference of 0.1 mm or more shows in these pictures.";
 const TWO_SIDES = "Two sides of the part.";
 // Below the pictures of a question (`comparePicture`). `changed`: see `Comparison`.
 export function compareLegend(changed: boolean): string {
