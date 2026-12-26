@@ -175,7 +175,7 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   before its pictures are drawn. They show the part in Onshape, not what an update will write, and the page says so.
 - The pictures on the create page: first what is on this computer (`get_item_thumb` without `mayAsk`, or drawn from an
   export of the same version, `get_part_mesh`), else one request per part, for rows in view only. With API keys only after a
-  click on a button that says how many calls it can cost (`offer.ts`). `cache/thumbs/parts` keeps every version.
+  click on a button that says how many calls it can cost (`offer.ts`). `cache/thumbs/parts` keeps the last 3 versions of each.
 - An update by the tool leaves the slicer's picture of the project as it was. That it is old is only in the times inside the
   file: the slicer writes `_rels/.rels` last, the tool never (`link::has_old_picture`).
 - Why a part was refused stays as a note only until an update of that project (by path: two can have one name) ends without

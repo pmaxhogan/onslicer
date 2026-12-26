@@ -102,6 +102,34 @@ pub async fn remove_matching(dir: &Path, matches: impl Fn(&str) -> bool) -> Resu
     Ok(())
 }
 
+/// Deletes the pictures `<prefix>-<stamp>.png` in `dir` except the `keep` that
+/// were written last. A stamp has no '-' (`thumb_key`).
+async fn drop_older(dir: &Path, prefix: &str, keep: usize) -> Result<(), String> {
+    let is_one = |name: &str| {
+        let stamp = name
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_prefix('-')?.strip_suffix(".png"));
+        stamp.is_some_and(|stamp| !stamp.contains('-'))
+    };
+    let fail = |e: std::io::Error| format!("cannot clean {}: {e}", dir.display());
+    let mut entries = match tokio::fs::read_dir(dir).await {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(fail(e)),
+    };
+    let mut pictures = vec![];
+    while let Some(entry) = entries.next_entry().await.map_err(fail)? {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if is_one(&name) {
+            let written = entry.metadata().await.and_then(|m| m.modified());
+            pictures.push((written.map_err(fail)?, name));
+        }
+    }
+    pictures.sort_by(|a, b| b.cmp(a));
+    let old: Vec<_> = pictures.into_iter().skip(keep).map(|p| p.1).collect();
+    remove_matching(dir, |name| old.iter().any(|o| o == name)).await
+}
+
 // ---------- Onshape responses ----------
 
 fn onshape(app: &AppHandle) -> tauri::State<'_, Onshape> {
@@ -761,13 +789,14 @@ pub async fn get_item_thumb(
     }
 }
 
-/// Pictures of parts stay, also those of older versions: they are small, and the
-/// part can be back at one, by an undo in Onshape.
+/// Pictures of parts, also of the versions before: a part can be back at one, by
+/// an undo in Onshape, and must not cost a call again.
 const PART_THUMBS: &str = "cache/thumbs/parts";
+const PART_THUMBS_KEPT: usize = 3;
 
 /// `<dir>/<prefix>-<stamp>.png`, downloaded from `href` on a miss. A download
-/// replaces the older stamps of the same prefix, except for parts; the trailing
-/// '-' keeps that cleanup from matching another item whose prefix extends this one.
+/// replaces the older stamps of the same prefix (for parts, all but the last few);
+/// the trailing '-' keeps that cleanup from matching another item whose prefix extends this one.
 async fn cached_thumb(
     app: &AppHandle,
     dir: &str,
@@ -795,10 +824,17 @@ async fn cached_thumb(
         return Ok(None);
     }
     let bytes = body_bytes(res).await?;
-    if dir != PART_THUMBS {
-        let old = format!("{prefix}-");
-        remove_matching(&data_path(app, dir)?, |name| name.starts_with(&old)).await?;
+    let folder = data_path(app, dir)?;
+    if dir == PART_THUMBS {
+        files::write(&path, bytes.clone()).await?;
+        // The picture is there, whatever becomes of the old ones.
+        if let Err(e) = drop_older(&folder, prefix, PART_THUMBS_KEPT).await {
+            eprintln!("{e}");
+        }
+        return Ok(Some(bytes));
     }
+    let old = format!("{prefix}-");
+    remove_matching(&folder, |name| name.starts_with(&old)).await?;
     files::write(&path, bytes.clone()).await?;
     Ok(Some(bytes))
 }
@@ -1477,6 +1513,31 @@ mod tests {
 
     fn keys(r: &ExportRecords) -> Vec<&str> {
         r.items.keys().map(String::as_str).collect()
+    }
+
+    #[tokio::test]
+    async fn only_the_newest_pictures_of_a_part_stay() {
+        let t = TempDir::new();
+        drop_older(&t.0.join("missing"), "d-e-J", 3).await.unwrap();
+        let hour = std::time::Duration::from_secs(3600);
+        let start = std::time::SystemTime::now() - 10 * hour;
+        // Of another part, whose id only begins the same, and of one that is
+        // called like a version.
+        let others = ["d-e-JK-a.png", "d-e-J-x-a.png", "d-e-J-1.tmp"];
+        let mine = ["d-e-J-5.png", "d-e-J-1.png", "d-e-J-4.png", "d-e-J-2.png"];
+        for (i, name) in others.iter().chain(&mine).enumerate() {
+            let file = std::fs::File::create(t.0.join(name)).unwrap();
+            file.set_modified(start + hour * i as u32).unwrap();
+        }
+        drop_older(&t.0, "d-e-J", 3).await.unwrap();
+        let left = std::fs::read_dir(&t.0).unwrap();
+        let mut left: Vec<_> = left
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        let mut want = [&others[..], &mine[1..]].concat();
+        want.sort();
+        assert_eq!(left, want);
     }
 
     #[tokio::test]
