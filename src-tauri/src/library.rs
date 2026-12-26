@@ -569,11 +569,11 @@ pub fn check_template(path: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::Value;
+    use serde_json::{json, Value};
 
     use super::*;
     use crate::files::tests::TempDir;
-    use crate::link::tests::{link_json, write_project, write_with_times, write_zip};
+    use crate::link::tests::{link_json, write_linked, write_project, write_with_times, write_zip};
     use crate::pinned::tests::{sources, state, Fake};
     use crate::source::Source;
 
@@ -650,6 +650,68 @@ mod tests {
             let old: Index = data::read_json(&stored).await.unwrap_or_default();
             assert!(is_old(&scan(&dir.0, &old).unwrap()));
         }
+    }
+
+    /// When this fails, raise [`READ_AS`] together with what is expected here: else
+    /// the rows of the version before are shown as they are, until each file changes.
+    #[test]
+    fn what_is_read_from_a_project_goes_with_its_version() {
+        let dir = TempDir::new();
+        let file = dir.0.join("box.3mf");
+        let mut link = link_json("l_1", &part(), "e:t1", "abc");
+        link["request_key"] = "key".into();
+        link["applied"]["doc_modified_at"] = "2026-11-30T00:00:00.000Z".into();
+        link["bind"]["pieces"] = json!([{ "guid": "g3" }]);
+        link["bind"]["left"] = json!([
+            { "guid": "g1", "name": "a.stl", "reason": "unanswered", "by": "shape" },
+            { "guid": "gone", "name": "b.stl" },
+        ]);
+        let entries = [
+            ("Metadata/plate_1.png", 1),
+            ("3D/Objects/object_1.model", 5),
+            ("_rels/.rels", 1),
+        ];
+        let parts = "<object id=\"1\"><metadata key=\"name\" value=\"box\"/>\
+                     <part id=\"1\" uuid=\"g1\"></part></object>";
+        write_linked(&file, &entries, &json!([link, {}]), parts);
+        let mut row = serde_json::to_value(&rescan(&dir.0)[&file]).unwrap();
+        for of_the_file in ["size", "modifiedMs"] {
+            assert!(row[of_the_file].take().is_u64());
+        }
+        let source = json!({
+            "kind": "part",
+            "document_id": "doc1", "document_name": "sample",
+            "wvm": "w", "wvm_id": "ws1",
+            "element_id": "e1", "element_name": "tab e1", "element_type": "PARTSTUDIO",
+            "part_id": "JHD", "part_name": "JHD",
+            "name_default": false, "name_unique": true,
+            "body_type": "solid", "assembly": null,
+            "configuration": "", "configuration_from": "picked", "configuration_label": "",
+        });
+        let link = json!({
+            "id": "l_1",
+            "source": source,
+            "requestKey": "key",
+            "meshFile": "JHD.stl",
+            "sig": "e:t1",
+            "fpCad": "abc",
+            "modifiedAt": "2026-11-30T00:00:00.000Z",
+            "exportedAt": "2026-12-01T00:00:00.000Z",
+            "pieces": 1,
+            "detached": false,
+            "noPart": false,
+            "left": [{ "guid": "g1", "name": "a.stl" }],
+        });
+        let expected = json!({
+            "readAs": 2,
+            "size": null,
+            "modifiedMs": null,
+            "project": {
+                "projectId": "p_1", "links": [link], "unreadable": 1, "pictureOld": true,
+            },
+            "error": null,
+        });
+        assert_eq!(row, expected);
     }
 
     #[test]

@@ -614,18 +614,22 @@ pub mod tests {
     /// A project of entries that were written at these minutes, without any links. Plate
     /// 3 has a picture that cannot be shown.
     pub fn write_with_times(file: &Path, entries: &[(&str, u8)]) {
-        let links = json!({ "schema": SCHEMA, "project_id": "p_1", "links": [] }).to_string();
+        write_linked(file, entries, &json!([]), "");
+    }
+
+    /// The same with these links, and this list of parts.
+    pub fn write_linked(file: &Path, entries: &[(&str, u8)], links: &Value, parts: &str) {
+        let links = json!({ "schema": SCHEMA, "project_id": "p_1", "links": links }).to_string();
         let mut zip = zip::ZipWriter::new(File::create(file).unwrap());
-        for (name, minute) in entries.iter().chain(&[(LINK_ENTRY, 59)]) {
+        for (name, minute) in entries.iter().chain(&[(PARTS_ENTRY, 0), (LINK_ENTRY, 59)]) {
             let at = zip::DateTime::from_date_and_time(2026, 12, 1, 9, *minute, 0).unwrap();
             let options = zip::write::SimpleFileOptions::default().last_modified_time(at);
             zip.start_file(*name, options).unwrap();
             let picture = png(if name.contains("plate_3") { 0 } else { 512 }, 512, 100);
-            let is_picture = name.ends_with(".png");
-            let bytes = if is_picture {
-                &picture[..]
-            } else {
-                links.as_bytes()
+            let bytes = match *name {
+                PARTS_ENTRY => parts.as_bytes(),
+                name if name.ends_with(".png") => &picture,
+                _ => links.as_bytes(),
             };
             zip.write_all(bytes).unwrap();
         }
