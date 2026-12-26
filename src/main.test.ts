@@ -1017,6 +1017,28 @@ describe("projects", () => {
       expect(one("#notes").textContent).not.toContain("Yellow");
     });
 
+    it("say why a cut has no picture", async () => {
+      const cuts = [
+        { link: "l1", sig: "e:2", plane },
+        { link: "l2", sig: "e:2", plane: null },
+      ];
+      const why = "No picture for lid 2: only a single flat cut can be shown.";
+      await update({ update_project: () => done({ cuts }) });
+      expect(one("#notes").textContent).toContain(why);
+      expect(all("#notes figure").map((f) => f.textContent)).toEqual(["lid 1"]);
+      expect(withSig().map((c) => c.args.link)).toEqual(["l1"]);
+      one("#notes button").click();
+
+      const last = { cuts: [cuts[1]], warnings: ["other"] };
+      answers.update_project = () =>
+        done({ ...last, outcome: { kind: "done", warnings: ["other"] } });
+      one(".project .update").click();
+      await settle();
+      expect(one("#notes").textContent).toContain(why);
+      expect(one("#notes").textContent).not.toContain("Yellow");
+      expect(all("#notes canvas")).toHaveLength(0);
+    });
+
     it("say so when a part is too large for a picture", async () => {
       const head = mesh(10).slice(0, 84);
       await update({

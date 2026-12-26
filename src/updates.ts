@@ -108,6 +108,10 @@ export function besideLegend(changed: boolean, pictures: number, marked = true):
 export const CUT_LEGEND =
   "Yellow and violet are the two sides of the cut, in the part from Onshape. The pictures do not show the pieces in your project.";
 
+// The other cuts, by the names of their parts.
+export const notPictured = (names: string[]): string =>
+  `No picture for ${names.join(", ")}: only a single flat cut can be shown.`;
+
 export const REFUSED_LEGEND =
   "Not updated: shown in the version that the project has, without cuts.";
 

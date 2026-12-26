@@ -436,7 +436,7 @@ export interface ProjectUpdate {
   refused: string[];
   // Those parts, as the project has them.
   refusedParts?: PartShown[];
-  // Where the cuts are that `warnings` are about.
+  // Where the cuts are that `warnings` are about; null when that cannot be shown.
   cuts?: PartShown[];
   // Which parts are new and which are not, when it was stopped halfway.
   lastStep?: string | null;

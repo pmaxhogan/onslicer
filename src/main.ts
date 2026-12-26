@@ -37,6 +37,7 @@ import {
   closedText,
   CUT_LEGEND,
   REFUSED_LEGEND,
+  notPictured,
   besideLegend,
   compareLegend,
   nextAnswers,
@@ -945,8 +946,14 @@ function drawNotes(): void {
       said.append(text);
       const shown = document.createElement("div");
       shown.className = "shown";
-      const { pictures: cuts, refusedPictures: refused } = note;
-      if (cuts?.length) shown.append(shownParts(note.path, cuts, CUT_LEGEND));
+      const { pictures: cuts = [], refusedPictures: refused } = note;
+      const flat = cuts.filter((c) => c.plane);
+      if (flat.length) shown.append(shownParts(note.path, flat, CUT_LEGEND));
+      if (flat.length < cuts.length) {
+        const why = document.createElement("div");
+        why.textContent = notPictured(cuts.filter((c) => !c.plane).map((c) => c.name));
+        shown.append(why);
+      }
       if (refused?.length) shown.append(shownParts(note.path, refused, REFUSED_LEGEND));
       if (shown.hasChildNodes()) said.append(shown);
       const close = document.createElement("button");

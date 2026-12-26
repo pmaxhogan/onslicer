@@ -543,7 +543,8 @@ pub struct Updated {
     pub refused: Vec<String>,
     /// The parts that were refused, as the project has them, for a picture.
     pub refused_parts: Vec<Shown>,
-    /// Where the cuts are that `warnings` are about, for a picture.
+    /// Where the cuts are that `warnings` are about, for a picture; without a plane when
+    /// that cannot be shown.
     pub cuts: Vec<Shown>,
     /// Which parts are new and which are not, when it was stopped halfway. Only
     /// about this call.
@@ -1017,12 +1018,12 @@ async fn update_once(
     } else {
         cuts.clear();
     }
-    let shown = |(link, plane): (String, Plane)| {
+    let shown = |(link, plane): (String, Option<Plane>)| {
         let swap = kept.iter().find(|swap| swap.link == link)?;
         Some(Shown {
             sig: swap.entry["applied"]["sig"].as_str()?.into(),
             link,
-            plane: Some(plane),
+            plane,
         })
     };
     Ok(Updated {

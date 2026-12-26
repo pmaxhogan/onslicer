@@ -184,7 +184,7 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   work, a line says so: of a mesh over the limit the engine sends only the head (`isTooLarge`).
 - Beside a warning about a cut in the note after an update (`Updated::cuts`, `shownParts`): the mesh that the project keeps
   since then, by its revision, so a later update cannot put another part under the words. Only for a cut that is one flat
-  plane: the tool says the planes of all pieces together, and with two of them a picture could show a cut where none is.
+  plane: the tool says the planes of all pieces together, and with two of them a picture could show a cut where none is, so a line says that there is none.
   Beside a refusal (`Updated::refused_parts`) stands the part as the project has it, and goes with the refusal.
 - The pictures on the create page: first what is on this computer (`get_item_thumb` without `mayAsk`, or drawn from an
   export of the same version, `get_part_mesh`), else one request per part, for rows in view only. With API keys only after a

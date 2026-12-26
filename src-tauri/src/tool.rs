@@ -526,10 +526,10 @@ pub fn changed(json: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Where each link was cut that a warning is about, in its new mesh. Only a cut that is
-/// one flat plane: with more of them nothing says which piece each belongs to, so a
-/// picture could show a cut where none is.
-pub fn noted_cuts(json: &Value) -> Vec<(String, Plane)> {
+/// The links with a cut that a warning is about, and where that is in the new mesh. The
+/// place only of a cut that is one flat plane: with more of them nothing says which piece
+/// each belongs to, so a picture could show a cut where none is.
+pub fn noted_cuts(json: &Value) -> Vec<(String, Option<Plane>)> {
     let list = |key: &str| json[key].as_array().into_iter().flatten();
     let warned = |cut: &Value| {
         list("findings").any(|f| {
@@ -543,9 +543,9 @@ pub fn noted_cuts(json: &Value) -> Vec<(String, Plane)> {
         .filter(|cut| warned(cut))
         .filter_map(|cut| {
             let all = planes(&cut["planes"], "offset_after");
-            let first = all.first()?;
-            let is_one = all.iter().all(|p| first.is_same(p));
-            is_one.then(|| Some((cut["link"].as_str()?.into(), first.clone())))?
+            let first = all.first();
+            let place = first.filter(|first| all.iter().all(|p| first.is_same(p)));
+            Some((cut["link"].as_str()?.into(), place.cloned()))
         })
         .collect()
 }
@@ -1134,7 +1134,8 @@ mod tests {
             normal: [1.0, 0.0, 0.0],
             offset: 5.0,
         };
-        let there = [("l_0".to_string(), good)];
+        let there = [("l_0".to_string(), Some(good))];
+        let without_place = [("l_0".to_string(), None)];
         let one = json!([plane(1.0, 5.0)]);
         assert_eq!(found(one.clone(), &warned), there);
         // Each of two pieces names it, from its own side.
@@ -1153,7 +1154,7 @@ mod tests {
             json!([]),
             json!(null),
         ] {
-            assert_eq!(found(planes.clone(), &warned), [], "{planes}");
+            assert_eq!(found(planes.clone(), &warned), without_place, "{planes}");
         }
         for (key, value) in [("level", "info"), ("code", "paint-lost"), ("file", "l_1")] {
             let mut other = warned.clone();
