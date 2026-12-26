@@ -330,12 +330,11 @@ pub struct Reading {
     pub pieces: Vec<String>,
 }
 
-/// What the user said about a `SameName`.
+/// The user said that this `SameName` is the linked part.
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 pub struct Told {
     pub link: String,
     pub id: String,
-    pub same: bool,
 }
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
@@ -359,7 +358,7 @@ pub struct Answers {
     /// with the `Unsure::replaced_id` that the user has seen. Only the user
     /// says so. When something changed since, the tool asks again.
     pub same_part: BTreeMap<String, String>,
-    /// Only what the user said. The project keeps a no.
+    /// Only what the user said.
     pub same_name: Vec<Told>,
     /// The links of parts that stay as they are.
     pub leave: Vec<String>,
@@ -407,12 +406,6 @@ fn refusal(finding: &Value, said: String) -> String {
         }
         (Some("old-mesh-differs"), _) | (Some("split-part"), Some("not-in-old-file")) => {
             "It no longer matches the mesh that it was made from"
-        }
-        (Some("cut-with-another-part"), _) => {
-            return "It was cut or split together with another part that has the same name, so it \
-                    cannot be updated alone. Delete the pieces of both in the slicer, save, and \
-                    add the part again."
-                .into();
         }
         // Only for a part in one piece. Sending it again does nothing as long as
         // pieces of a cut from the same file are there.
@@ -818,7 +811,6 @@ mod tests {
             ("old-mesh-differs", None, "no longer matches"),
             ("split-part", Some("equal-bodies"), "equal bodies"),
             ("split-part", None, "which body"),
-            ("cut-with-another-part", None, "pieces of both"),
             ("split-part", Some("of a later tool"), "which body"),
         ] {
             let text = why(code, reason);

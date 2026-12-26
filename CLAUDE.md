@@ -124,11 +124,9 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   A body of a split part may be another part now (`Unsure::replaced`): `--same-part` goes out only after the user said yes
   to that very question (`replaced_id`), never by itself.
 - A part can have the name of a linked one and another shape ("undecided" in `inspect`): the user says whether it is that part
-  (`Unsure::same_name`), and without one it stays as it is. The slicer and the tool keep a no in the link's `bind.not_this`;
-  a link that has only that is `Link::no_part`, and gives way when the part is sent again. But pieces of a cut without a
-  record are in no list of the link, only their names say it (`link::has_named`). In an open project such a link is offered no update: the slicer does not
-  know of the no.
-- `--when-unsure skip` leaves only cuts and split parts alone, and holds for the whole call. A yes or no about a name is
+  (`Unsure::same_name`), and without a yes it stays as it is in this update and is asked about at the next one. Only closed
+  projects: the program around the page does not ask. A list `bind.not_this` in a link is passed on and read by nobody.
+- `--when-unsure skip` leaves only cuts and split parts alone, and holds for the whole call. A yes about a name is
   kept with it, and no part of a link gets a new shape while its cut is left. A yes beside split parts that are left is not
   sent (`yesBesideSplit` in `updates.ts`): with that part, `project::target` no longer names the split ones, so nobody would
   be asked about them again. `leave` sends nothing of the link (`toSend`).

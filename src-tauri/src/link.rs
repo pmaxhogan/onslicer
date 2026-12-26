@@ -50,14 +50,9 @@ pub struct Link {
     pub pieces: usize,
     /// Kept without a source on purpose; never checked.
     pub detached: bool,
-    /// The user said that the part with its name is another one, and no other
-    /// part belongs to it. Nothing to update before it is sent again.
+    /// The program that has the project open says that no part belongs to it.
+    /// Nothing to update before it is sent again.
     pub no_part: bool,
-    /// The same, but in its file there are parts with that name. Those belong to
-    /// it for the tool. A slicer that has the project open does not know of the
-    /// no, so there it still counts as `no_part`.
-    #[serde(default)]
-    pub only_named: bool,
     /// Parts that stayed old when the rest of the link was updated, since
     /// nothing says which body of the new mesh they are.
     #[serde(default)]
@@ -83,7 +78,6 @@ fn text(v: &Value) -> Option<String> {
 
 fn parse_link(v: &Value) -> Option<Link> {
     let (applied, bind) = (&v["applied"], &v["bind"]);
-    let some = |list: &Value| list.as_array().is_some_and(|l| !l.is_empty());
     Some(Link {
         id: text(&v["id"])?,
         source: serde_json::from_value(v["source"].clone()).ok()?,
@@ -93,10 +87,9 @@ fn parse_link(v: &Value) -> Option<Link> {
         fp_cad: text(&applied["fp"]["cad"]),
         modified_at: text(&applied["doc_modified_at"]),
         exported_at: text(&applied["exported_at"]),
-        pieces: v["bind"]["pieces"].as_array().map_or(0, Vec::len),
+        pieces: bind["pieces"].as_array().map_or(0, Vec::len),
         detached: v["detached"].as_bool().unwrap_or(false),
-        no_part: some(&bind["not_this"]) && !some(&bind["guids"]) && !some(&bind["pieces"]),
-        only_named: false,
+        no_part: false,
         left: bind["left"]
             .as_array()
             .into_iter()
@@ -149,7 +142,7 @@ pub fn put_open(links: &mut Vec<Link>, open: &InOpen) -> BTreeSet<String> {
             let is_saved = |l: &Link| saved.iter().any(|s| s.id == l.id && s.sig == l.sig);
             *links = all.iter().filter_map(parse_link).collect();
             for link in links.iter_mut() {
-                link.no_part |= without_part.contains(&link.id);
+                link.no_part = without_part.contains(&link.id);
                 // Only its file says which of them are still there.
                 let saved = saved.iter().find(|s| s.id == link.id);
                 link.left = saved.map(|s| s.left.clone()).unwrap_or_default();
@@ -176,7 +169,6 @@ fn put_unsaved(links: &mut Vec<Link>, unsaved: &Unsaved) -> BTreeSet<String> {
     let mut put = BTreeSet::new();
     let mut new: BTreeMap<_, _> = unsaved.iter().collect();
     for link in links.iter_mut() {
-        link.no_part |= link.only_named;
         new.remove(&link.id);
         let entry = newer(unsaved, &link.id, link.sig.as_deref());
         if let Some(l) = entry.and_then(parse_link) {
@@ -271,24 +263,11 @@ pub fn read(file: &Path) -> Result<Option<LinkedProject>, String> {
         return Ok(None);
     };
     let mut project = parse(&data)?;
-    if project
-        .links
-        .iter()
-        .any(|l| l.no_part || !l.left.is_empty())
-    {
-        // Without that list a part too many is the safe answer: an update that
-        // is offered in vain says so, one that is not offered does not. The same
-        // goes for parts that were left.
+    if project.links.iter().any(|l| !l.left.is_empty()) {
+        // Without that list a part too many is the safe answer.
         let parts = read_entry(file, PARTS_ENTRY, MAX_PARTS).ok().flatten();
         let parts = parts.unwrap_or_default();
         let parts = String::from_utf8_lossy(&parts);
-        for link in project.links.iter_mut().filter(|l| l.no_part) {
-            let raw = data["links"].as_array().into_iter().flatten();
-            let mut raw = raw.filter(|l| l["id"] == link.id.as_str());
-            let others = raw.next().map(|l| &l["bind"]["not_this"]);
-            link.only_named = parts.is_empty() || has_named(&parts, &link.mesh_file, others);
-            link.no_part = !link.only_named;
-        }
         if !parts.is_empty() {
             let there: Vec<_> = parts.split("<part ").skip(1).flat_map(guids).collect();
             let is_there = |l: &Left| there.iter().any(|g| g.eq_ignore_ascii_case(&l.guid));
@@ -298,30 +277,6 @@ pub fn read(file: &Path) -> Result<Option<LinkedProject>, String> {
         }
     }
     Ok(Some(project))
-}
-
-/// Whether a part has the name `mesh_file`, or that of a piece of it, and is
-/// none of `others`. A cut without a record leaves nothing else to go by. Only
-/// roughly the tool's own rule, which is asked before anything is done.
-fn has_named(parts: &str, mesh_file: &str, others: Option<&Value>) -> bool {
-    let name = mesh_file.to_lowercase();
-    let others: Vec<_> = others
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .collect();
-    let is_other = |guid: &str| {
-        let mut others = others.iter().filter_map(|g| g.as_str());
-        others.any(|g| g.eq_ignore_ascii_case(guid))
-    };
-    parts.split("<part ").skip(1).any(|part| {
-        let part = part.split("</part>").next().unwrap_or_default();
-        let named = values(part, "value").iter().any(|value| {
-            let file = value.rsplit(['/', '\\']).next().unwrap_or_default();
-            file.to_lowercase().starts_with(&name)
-        });
-        named && !guids(part).iter().any(|g| is_other(g))
-    })
 }
 
 /// The values of the attribute `key` in XML.
@@ -411,60 +366,6 @@ pub mod tests {
         crate::pinned::tests::sources("e1", &["JHD"]).remove(0)
     }
 
-    /// The pieces of a cut without a record are known by their names only.
-    #[test]
-    fn a_no_beside_pieces_that_only_have_names_leaves_a_link_with_parts() {
-        let dir = TempDir::new();
-        let file = dir.0.join("a.3mf");
-        let part = |guid: &str, name: &str| {
-            format!(
-                r#"<object id="1"><metadata key="name" value="x"/><part id="1" uuid="{guid}">
-                <metadata key="name" value="{name}"/></part></object>"#
-            )
-        };
-        for (parts, no_part) in [
-            (part("G1", "JHD &amp; 2.stl"), true),
-            (part("g1", "JHD &amp; 2.stl") + &part("g2", "lid.stl"), true),
-            (
-                part("g1", "JHD &amp; 2.stl") + &part("g2", "JHD &amp; 2.stl"),
-                false,
-            ),
-            (
-                part("g1", "JHD &amp; 2.stl") + &part("g2", "jhd &amp; 2.stl_A"),
-                false,
-            ),
-            (
-                part("g1", "JHD &amp; 2.stl") + &part("", "JHD &amp; 2.stl_3"),
-                false,
-            ),
-        ] {
-            let mut link = link_json("l_1", &source(), "e:t1", "abc");
-            link["mesh_file"] = "JHD & 2.stl".into();
-            link["bind"] = json!({ "guids": [], "pieces": [], "not_this": ["g1"] });
-            let data = json!({ "schema": SCHEMA, "project_id": "p_1", "links": [link] });
-            let data = data.to_string();
-            let entries = [
-                (LINK_ENTRY, data.as_bytes()),
-                (PARTS_ENTRY, parts.as_bytes()),
-            ];
-            write_zip(&file, &entries);
-            let read = read(&file).unwrap().unwrap();
-            assert_eq!(read.links[0].no_part, no_part, "{parts}");
-
-            // Not in an open project, whatever it says, or when it says nothing.
-            let mut links = read.links.clone();
-            assert!(put_open(&mut links, &InOpen::default()).is_empty());
-            assert!(links[0].no_part);
-            for without in [BTreeSet::new(), BTreeSet::from(["l_1".to_string()])] {
-                let mut links = read.links.clone();
-                let raw: Value = serde_json::from_str(&data).unwrap();
-                let told = raw["links"].as_array().unwrap().clone();
-                put_open(&mut links, &InOpen::Told(told, without.clone()));
-                assert!(links[0].no_part);
-            }
-        }
-    }
-
     #[test]
     fn a_part_that_was_left_is_told_as_long_as_it_is_there() {
         let dir = TempDir::new();
@@ -511,30 +412,24 @@ pub mod tests {
         assert!(names(&read(&file).unwrap().unwrap().links).is_empty());
     }
 
+    /// Nothing but the slicer knows whether a part belongs to it, and it may still
+    /// have a list of parts that do not.
     #[test]
-    fn a_no_to_the_only_part_leaves_a_link_without_one() {
-        for (bind, no_part) in [
-            (json!({}), false),
-            (json!({ "guids": [], "pieces": [] }), false),
-            (
-                json!({ "guids": [], "pieces": [], "not_this": ["g1"] }),
-                true,
-            ),
-            (
-                json!({ "guids": ["g2"], "pieces": [], "not_this": ["g1"] }),
-                false,
-            ),
-            (
-                json!({ "guids": [], "pieces": [{ "guid": "g3" }], "not_this": ["g1"] }),
-                false,
-            ),
-        ] {
-            let mut link = link_json("l_1", &source(), "e:t1", "abc");
-            link["bind"] = bind;
-            let read = parse_link(&link).unwrap();
-            assert_eq!(read.no_part, no_part, "{}", link["bind"]);
-            assert_eq!(read.followed(), !no_part);
+    fn only_the_open_project_says_that_a_link_has_no_part() {
+        let mut raw = link_json("l_1", &source(), "e:t1", "abc");
+        raw["bind"] = json!({ "guids": [], "pieces": [], "not_this": ["g1"] });
+        let read = parse_link(&raw).unwrap();
+        assert!(!read.no_part && read.followed());
+        for (without, no_part) in [(vec![], false), (vec!["l_1".to_string()], true)] {
+            let mut links = vec![read.clone()];
+            let told = InOpen::Told(vec![raw.clone()], without.into_iter().collect());
+            put_open(&mut links, &told);
+            assert_eq!(links[0].no_part, no_part);
+            assert_eq!(links[0].followed(), !no_part);
         }
+        let mut links = vec![read];
+        put_open(&mut links, &InOpen::default());
+        assert!(!links[0].no_part);
     }
 
     #[test]

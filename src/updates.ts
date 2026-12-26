@@ -112,7 +112,6 @@ function namedParts(part: UnsurePart): Question["parts"] {
   return sameName.map(({ id, object, sizeHere, sizeLinked, bound }) => {
     const all =
       cut || bound || sameName.length > 1 ? "all parts from this file as they are" : "it as it is";
-    const say = (same: boolean): Answers => ({ sameName: [{ link, id, same }] });
     return {
       link,
       name: partName(meshFile) + (object ? ` in ${object}` : ""),
@@ -126,8 +125,11 @@ function namedParts(part: UnsurePart): Question["parts"] {
       ],
       options: [
         { label: `Decide later: leave ${all} for now`, answers: { leave: [link] }, first: true },
-        { label: "Yes: update it and link it again", answers: say(true), first: false },
-        { label: "No: it is another part, do not ask again", answers: say(false), first: false },
+        {
+          label: "Yes: update it and link it again",
+          answers: { sameName: [{ link, id }] },
+          first: false,
+        },
       ],
     };
   });
@@ -137,7 +139,7 @@ function namedParts(part: UnsurePart): Question["parts"] {
 // with its name. With that part the next update would no longer ask about the
 // split ones, so such a yes cannot be kept. One beside a cut can.
 function yesBesideSplit(all: Answers, more: Picked): string[] {
-  const yes = new Set(all.sameName?.filter((s) => s.same).map((s) => s.link));
+  const yes = new Set(all.sameName?.map((s) => s.link));
   const split = new Set([...(more.leaveSplit ?? []), ...Object.keys(all.samePart ?? {})]);
   return (more.leaveCut ?? []).filter((link) => yes.has(link) && split.has(link));
 }
@@ -171,7 +173,7 @@ export function notKept(asked: Question, picked: Picked): string | null {
   );
 }
 
-// The answers in the tool's words. A yes or no is kept also when the tool skips
+// The answers in the tool's words. A yes is kept also when the tool skips
 // the cut of the same file. "skip" holds for the whole update: another cut that
 // changed a lot is then left as it is, too, and asked about at the next one.
 export function toSend({ leaveCut = [], leaveSplit, ...answers }: Picked): Answers {

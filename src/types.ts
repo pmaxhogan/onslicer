@@ -426,8 +426,8 @@ export interface Answers {
   // Links of which all of `replaced` are the same parts, with `replacedId`.
   // Only when the user said so.
   samePart?: Record<string, string>;
-  // Whether a part of `sameName` is the linked one. The project keeps a no.
-  sameName?: { link: string; id: string; same: boolean }[];
+  // Parts of `sameName` that are the linked one.
+  sameName?: { link: string; id: string }[];
   // Links of parts that stay as they are.
   leave?: string[];
   projectState?: string | null;

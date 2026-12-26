@@ -475,7 +475,7 @@ mod tests {
         fetch(&fake, &dir.0, &[l.clone()], &[], true).await;
         l.detached = true;
         fetch(&fake, &dir.0, &[l.clone()], &[at("1")], true).await;
-        // The user said that the part in the project is another one.
+        // The open project has no part of it any more.
         (l.detached, l.no_part) = (false, true);
         fetch(&fake, &dir.0, &[l], &[at("1")], true).await;
         assert_eq!(fake.calls(), 0);
