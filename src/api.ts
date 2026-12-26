@@ -51,8 +51,32 @@ const engine = token === null ? null : httpEngine(token, (url, init) => fetch(ur
 
 export const embedded = engine !== null;
 
-const invoke = <T>(command: string, args?: Record<string, unknown>): Promise<T> =>
+const request = <T>(command: string, args?: Record<string, unknown>): Promise<T> =>
   engine ? engine.invoke<T>(command, args) : tauriInvoke<T>(command, args);
+
+// How many requests are out that are neither for a picture from Onshape nor held all the
+// time.
+let others = 0;
+// With API keys the engine asks Onshape for one picture after another: more only wait.
+let mostPictures = 2;
+// A web view has six connections to the engine. News and the state of the checks each hold
+// one all the time, and one stays free for what the user does next.
+const fromOnshape = new Line(() => Math.min(mostPictures, 3 - others));
+
+async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  others++;
+  try {
+    return await request<T>(command, args);
+  } finally {
+    others--;
+    fromOnshape.next();
+  }
+}
+
+export function setSignedIn(signedIn: boolean): void {
+  mostPictures = signedIn ? 3 : 2;
+  fromOnshape.next();
+}
 
 export const version = () => (engine ? engine.version() : getVersion());
 
@@ -81,7 +105,7 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 // How the checks for changes stand, now and whenever that changes.
 export function onChecks(show: (s: CheckStatus) => void): void {
   const read = (after?: number) =>
-    invoke<CheckStatus>("get_check_status", { after: after ?? null });
+    request<CheckStatus>("get_check_status", { after: after ?? null });
   void watch(read, show, sleep);
 }
 
@@ -223,9 +247,7 @@ const thumbs = memo(
   (url) => URL.revokeObjectURL(url),
 );
 
-// For all pictures that Onshape may be asked for. News and the state of the checks each
-// hold one of the six connections all the time; one is left for what the user does.
-const fromOnshape = new Line(3);
+// For all pictures that Onshape may be asked for.
 const picture = (
   place: Place,
   key: string,
@@ -241,7 +263,7 @@ const picture = (
 };
 
 export const getThumb = (doc: Doc, place: Place) =>
-  picture(place, `doc:${doc.id}`, doc.thumbHref, () => invoke<ArrayBuffer>("get_thumb", { doc }));
+  picture(place, `doc:${doc.id}`, doc.thumbHref, () => request<ArrayBuffer>("get_thumb", { doc }));
 
 // The picture the slicer saved in a project.
 export const getProjectThumb = (path: string, modifiedMs: number) =>
@@ -276,7 +298,7 @@ export const getItemThumb = (doc: Doc, el: Element, part: Part | null, place: Pl
     place,
     part ? partPicture(doc, el, part) : `el:${doc.id}:${el.id}`,
     part ? part.thumbHref : el.thumbHref,
-    () => invoke<ArrayBuffer>("get_item_thumb", { doc, el, part, mayAsk: true }),
+    () => request<ArrayBuffer>("get_item_thumb", { doc, el, part, mayAsk: true }),
   );
 
 // Fails without a picture, so that "not here yet" is not kept as "there is none".

@@ -26,7 +26,7 @@ const front: Place = { front: 1, isOpen: () => true };
 
 describe("Line", () => {
   it("lets only a few go out at a time", async () => {
-    const { names, ask, end } = asked(new Line(2));
+    const { names, ask, end } = asked(new Line(() => 2));
     const all = ["a", "b", "c", "d"].map((name) => ask(name, back));
     await settled();
     expect(names).toEqual(["a", "b"]);
@@ -36,8 +36,21 @@ describe("Line", () => {
     expect(await Promise.all(all)).toEqual(["a", "b", "c", "d"]);
   });
 
+  it("goes on when more may go out again", async () => {
+    let most = 0;
+    const line = new Line(() => most);
+    const { names, ask } = asked(line);
+    for (const name of ["a", "b", "c"]) void ask(name, back);
+    await settled();
+    expect(names).toEqual([]);
+    most = 2;
+    line.next();
+    await settled();
+    expect(names).toEqual(["a", "b"]);
+  });
+
   it("puts those that wait behind the ones of a window in front of theirs", async () => {
-    const { names, ask, end } = asked(new Line(1));
+    const { names, ask, end } = asked(new Line(() => 1));
     for (const name of ["a", "b", "c"]) void ask(name, back);
     for (const name of ["x", "y"]) void ask(name, front);
     for (let i = 0; i < 5; i++) await end();
@@ -45,7 +58,7 @@ describe("Line", () => {
   });
 
   it("gives up those that wait for a window that was closed", async () => {
-    const { names, ask, end } = asked(new Line(1));
+    const { names, ask, end } = asked(new Line(() => 1));
     let open = true;
     const window: Place = { front: 1, isOpen: () => open };
     const out = ask("out", window);
@@ -65,7 +78,7 @@ describe("Line", () => {
   });
 
   it("goes on after one that fails, at once or later", async () => {
-    const line = new Line(1);
+    const line = new Line(() => 1);
     const thrown = line.ask(back, () => {
       throw new Error("at once");
     });
@@ -82,7 +95,7 @@ describe("a shared request", () => {
   const load = async () => new ArrayBuffer(1);
   // As in `api.ts`.
   const pictures = () => {
-    const line = new Line(1);
+    const line = new Line(() => 1);
     const urls = memo(
       () => "url",
       () => {},
@@ -134,7 +147,7 @@ describe("whileOpen", () => {
   const closed: Place = { front: 1, isOpen: () => false };
   // Given up with the window of whoever asked first, `times` times.
   const shared = (times: number) => {
-    const line = new Line(1);
+    const line = new Line(() => 1);
     let left = times;
     return () => line.ask(left-- > 0 ? closed : front, () => Promise.resolve("it"));
   };

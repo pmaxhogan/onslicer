@@ -39,7 +39,8 @@ export class Line {
   private out = 0;
   private waiting: Waiting[] = [];
 
-  constructor(private most: number) {}
+  // `most`: how many may be out now. When that is more than before, call `next`.
+  constructor(private most: () => number) {}
 
   // `place` wants what somebody else may wait for under this name: it goes as early as the
   // one in front, and is only given up with both.
@@ -66,7 +67,7 @@ export class Line {
     });
   }
 
-  private next(): void {
+  next(): void {
     const closed = this.waiting.filter((w) => !isOpen(w));
     if (closed.length) {
       this.waiting = this.waiting.filter((w) => !closed.includes(w));
@@ -75,7 +76,7 @@ export class Line {
       setTimeout(() => this.next());
       return;
     }
-    while (this.out < this.most && this.waiting.length) {
+    while (this.out < this.most() && this.waiting.length) {
       const front = Math.max(...this.waiting.map(frontOf));
       const at = this.waiting.findIndex((w) => frontOf(w) === front);
       const [first] = this.waiting.splice(at, 1);

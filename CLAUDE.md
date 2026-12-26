@@ -187,10 +187,10 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   studio has no configurations (`Part::one_shape`): the id that Onshape gives for the one of a picture cannot be compared
   with an instance's.
 - In the page, every picture from Onshape goes through one `Line` (`line.ts`, used in `api.ts`): a web view has six
-  connections to the engine, two are taken for good, and a click must not wait behind forty pictures. Three at a time leave
-  one for clicks: never more. A window that wants what another one waits for joins it (`Line.join`), so that what is in
-  front comes first. What is on this
-  computer does not go through it.
+  connections to the engine, two are taken for good, and a click must not wait behind forty pictures. So at most
+  three at a time (two with keys, where more gain nothing), and one less for each other request that is out: one connection
+  stays free. All requests of the page go through `invoke` there, which counts them. A window that wants what another one
+  waits for joins it (`Line.join`), so that what is in front comes first. What is on this computer does not go through it.
 - An update by the tool leaves the slicer's picture of the project as it was. That it is old is only in the times inside the
   file: the slicer writes `_rels/.rels` last, the tool never (`link::has_old_picture`).
 - Why a part was refused stays as a note only until an update of that project (by path: two can have one name) ends without

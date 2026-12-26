@@ -1238,7 +1238,7 @@ const CHANGE = { width: 320, height: 192 };
 // What was drawn already, as the list is made again often; the newest last.
 const changesDrawn = new Map<string, Comparison | null>();
 // One after the other, and none for a list that is gone by then.
-const changes = new Line(1);
+const changes = new Line(() => 1);
 // A large part takes a moment to draw, so the project list only draws what is in view.
 const comesIntoView = new WeakMap<globalThis.Element, () => void>();
 const projectsInView = new IntersectionObserver((seen, observer) => {
@@ -2167,8 +2167,13 @@ function showModeFields(): void {
   }
 }
 
-function fillAuthForm(s: AuthSettings): void {
+function signedInWith(s: AuthSettings): void {
   authSettings = s;
+  api.setSignedIn(readsAtOnce(s));
+}
+
+function fillAuthForm(s: AuthSettings): void {
+  signedInWith(s);
   $<HTMLSelectElement>("#set-mode").value = s.mode;
   $<HTMLInputElement>("#set-username").value = s.username;
   const secrets: [string, boolean, string][] = [
@@ -2440,7 +2445,7 @@ void (async () => {
     toast("Cannot read the sign-in settings: " + errMsg(e), true, 6000);
     return;
   }
-  authSettings = auth;
+  signedInWith(auth);
   if (!authConfigured(auth)) {
     await openSettings();
     return;

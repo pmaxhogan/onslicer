@@ -199,7 +199,6 @@ describe("pictures from Onshape", () => {
       get_elements: () => list([{ ...tab(1), thumbHref: "https://cad.onshape.com/e1" }]),
     });
     expect(all("#grid .card")).toHaveLength(5);
-    // The browser has six connections, and two are taken for good.
     expect(pictures.waiting).toHaveLength(3);
 
     all("#grid .card")[4].click();
@@ -215,6 +214,44 @@ describe("pictures from Onshape", () => {
     for (let i = 0; i < 4; i++) await pictures.next(PNG);
     expect(all("#grid img")).toHaveLength(5);
   });
+
+  // The browser has six connections, and two are taken for good.
+  for (const keys of [true, false])
+    it(`leave a connection free for a click, with ${keys ? "keys" : "a sign-in"}`, async () => {
+      const pictures = byHand();
+      const slow = byHand();
+      const most = keys ? 2 : 3;
+      await start(
+        {
+          get_docs: () => ({ ...list([1, 2, 3, 4, 5, 6, 7, 8, 9].map(doc)), newCalls: 0 }),
+          get_thumb: pictures.answer,
+          get_elements: (args) =>
+            (args.doc as Doc).id === "d1"
+              ? slow.answer(args)
+              : { ...list([tab(1)]), withThumbs: true },
+        },
+        keys,
+      );
+      expect(pictures.waiting).toHaveLength(most);
+      // A list of tabs takes long, and nobody waits for it any more.
+      all("#grid .card")[0].click();
+      await settle();
+      one("#dlg-close").click();
+      expect(slow.waiting).toHaveLength(1);
+      // Those that are out are not called back.
+      expect(pictures.waiting).toHaveLength(most);
+      await pictures.next(PNG);
+      expect(pictures.waiting).toHaveLength(2);
+      await pictures.next(PNG);
+      expect(pictures.waiting).toHaveLength(2);
+      // Another document has its tabs at once.
+      all("#grid .card")[1].click();
+      await settle();
+      expect(all("#dlg-body .card.item")).toHaveLength(1);
+      expect(pictures.waiting).toHaveLength(2);
+      await slow.next(list([]));
+      expect(pictures.waiting).toHaveLength(most);
+    });
 
   it("are not asked for any more for a document that was closed", async () => {
     const pictures = byHand();
