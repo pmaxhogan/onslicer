@@ -990,7 +990,7 @@ async function drawPart(
       seen.pictures.forEach((p, i) => putPicture(canvases[i], p));
       const legend = box.querySelector<HTMLElement>(".legend");
       if (!legend) return;
-      legend.style.minHeight = `${legend.offsetHeight}px`;
+      legend.style.minHeight = `${legend.getBoundingClientRect().height}px`;
       legend.textContent = compareLegend(seen.changed, seen.pictures.length, true);
       return;
     }

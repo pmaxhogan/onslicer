@@ -180,7 +180,8 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
 - Every picture from Onshape goes through `pictures::kept_or_asked`: after a 402 none is asked for, in any mode, until
   another call has succeeded or the sign-in is changed (`Onshape::used_up`, which the page gets with the call counts). With
   keys they are asked for one after another. An instance in an assembly has the picture of its part only when the part
-  studio has no configurations (`Part::one_shape`): nothing tells which one a picture is of.
+  studio has no configurations (`Part::one_shape`): the id that Onshape gives for the one of a picture cannot be compared
+  with an instance's.
 - An update by the tool leaves the slicer's picture of the project as it was. That it is old is only in the times inside the
   file: the slicer writes `_rels/.rels` last, the tool never (`link::has_old_picture`).
 - Why a part was refused stays as a note only until an update of that project (by path: two can have one name) ends without

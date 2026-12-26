@@ -64,8 +64,9 @@ fn is_image(bytes: &[u8]) -> bool {
 }
 
 /// An instance in an assembly can show its part in another configuration than the
-/// part list of its studio, and nothing in Onshape's answers tells which one a
-/// picture is of. So it only has one when the studio has no configurations.
+/// part list of its studio. Onshape names the one of a picture
+/// (`thumbnailConfigurationId`), but not in the words that an instance has for its
+/// own. So an instance only has one when the studio has no configurations.
 pub fn only_of_the_same_shape(items: &mut [Part]) {
     for item in items {
         if item.source.is_some() && !item.one_shape {
