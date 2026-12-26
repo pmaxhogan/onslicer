@@ -364,6 +364,22 @@
         color: var(--text);
         cursor: pointer;
       }
+      /* Its place is kept from the start, so that the list does not move. */
+      .links .change {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        height: 96px;
+        margin: 4px 0 8px;
+        color: var(--muted);
+        font-size: 12.5px;
+      }
+      .links .change canvas {
+        height: 96px;
+        background: var(--panel-2);
+        border: 1px solid var(--border);
+        border-radius: 7px;
+      }
       #question-parts dl {
         margin: 0 0 12px;
       }
@@ -388,6 +404,10 @@
         background: var(--panel-2);
         border: 1px solid var(--border);
         border-radius: 7px;
+      }
+      #question-pictures {
+        color: var(--muted);
+        font-size: 13px;
       }
       #question-parts input:checked ~ canvas {
         border-color: var(--accent);

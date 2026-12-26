@@ -50,9 +50,11 @@ function viewFrom(turn: number, height: number): View {
   return { to, right, up: cross(to, right) };
 }
 
+type Box = [number, number, number, number];
+
 // Left, right, bottom and top of the part as seen from there.
-function frame(mesh: Float32Array, { right, up }: View): [number, number, number, number] {
-  const box: [number, number, number, number] = [Infinity, -Infinity, Infinity, -Infinity];
+function frame(mesh: Float32Array, { right, up }: View): Box {
+  const box: Box = [Infinity, -Infinity, Infinity, -Infinity];
   for (let i = 0; i < mesh.length; i += 3) {
     const p: Vec = [mesh[i], mesh[i + 1], mesh[i + 2]];
     const [x, y] = [dot(p, right), dot(p, up)];
@@ -93,6 +95,8 @@ export interface Drawn {
   // For each pixel: the triangle there, or -1; how bright it is; and its place.
   triangle: Int32Array;
   light: Float32Array;
+  // How much it faces whoever looks, 1 for all.
+  facing: Float32Array;
   depth: Float32Array;
   place: Float32Array;
   // The size of a pixel in mm.
@@ -102,18 +106,26 @@ export interface Drawn {
 const MARGIN = 0.06;
 const LIGHT = unit([-0.35, 0.55, 0.75]);
 
-export function drawPart(mesh: Float32Array, view: View, width: number, height: number): Drawn {
+export function drawPart(
+  mesh: Float32Array,
+  view: View,
+  width: number,
+  height: number,
+  // What has to fit in, when that is more than the part.
+  box: Box = frame(mesh, view),
+): Drawn {
   const size = width * height;
   const out: Drawn = {
     width,
     height,
     triangle: new Int32Array(size).fill(-1),
     light: new Float32Array(size),
+    facing: new Float32Array(size),
     depth: new Float32Array(size).fill(-Infinity),
     place: new Float32Array(3 * size),
     scale: 1,
   };
-  const [x0, x1, y0, y1] = frame(mesh, view);
+  const [x0, x1, y0, y1] = box;
   const room = 1 - 2 * MARGIN;
   out.scale = Math.max((x1 - x0) / (room * width), (y1 - y0) / (room * height)) || 1;
   const { to, right, up } = view;
@@ -156,6 +168,7 @@ export function drawPart(mesh: Float32Array, view: View, width: number, height: 
         out.depth[at] = depth;
         out.triangle[at] = t;
         out.light[at] = light;
+        out.facing[at] = seen[2];
         for (let k = 0; k < 3; k++) out.place[3 * at + k] = a * p[0][k] + b * p[1][k] + c * p[2][k];
       }
   }
@@ -167,7 +180,7 @@ type Colour = readonly [number, number, number];
 export const GREEN: Colour = [70, 200, 110];
 export const BLUE: Colour = [90, 150, 240];
 export const GREY: Colour = [165, 172, 180];
-const CUT: Colour = [255, 140, 30];
+export const ORANGE: Colour = [255, 140, 30];
 
 // Where a cut is. `sides`: both of its sides are asked about, so both get a colour.
 // Without a plane the part is whole.
@@ -176,10 +189,29 @@ export interface Cut {
   sides: boolean;
 }
 
+// The pixels right of and below `at`.
+function neighbours({ width, triangle }: Drawn, at: number): number[] {
+  const all = [(at + 1) % width ? at + 1 : -1, at + width < triangle.length ? at + width : -1];
+  return all.filter((n) => n >= 0 && triangle[n] >= 0);
+}
+
+const isApart = ({ depth, scale }: Drawn, at: number, n: number) =>
+  Math.abs(depth[n] - depth[at]) > 6 * scale;
+
+// How bright a pixel is, darker on an edge of the part: another face, or something
+// behind it.
+function brightness(drawn: Drawn, at: number): number {
+  const { light } = drawn;
+  const edge = neighbours(drawn, at).some(
+    (n) => isApart(drawn, at, n) || Math.abs(light[n] - light[at]) > 0.04,
+  );
+  return edge ? light[at] * 0.55 : light[at];
+}
+
 // The pixels of the part, four numbers each. Green is the piece, and where it ends the
 // cut is marked.
 export function paint(drawn: Drawn, { planes, sides }: Cut): Uint8ClampedArray<ArrayBuffer> {
-  const { width, height, triangle, light, depth, place, scale } = drawn;
+  const { width, height, triangle, place } = drawn;
   const out = new Uint8ClampedArray(4 * width * height);
   const inside = (at: number) => {
     const p: Vec = [place[3 * at], place[3 * at + 1], place[3 * at + 2]];
@@ -190,16 +222,9 @@ export function paint(drawn: Drawn, { planes, sides }: Cut): Uint8ClampedArray<A
   for (let at = 0; at < triangle.length; at++) {
     if (triangle[at] < 0) continue;
     let colour = !planes.length ? GREY : isIn[at] ? GREEN : sides ? BLUE : GREY;
-    let bright = light[at];
-    const next = [(at + 1) % width ? at + 1 : -1, at + width < triangle.length ? at + width : -1];
-    for (const n of next) {
-      if (n < 0 || triangle[n] < 0) continue;
-      const apart = Math.abs(depth[n] - depth[at]) > 6 * scale;
-      // An edge of the part: another face, or something behind it.
-      if (apart || Math.abs(light[n] - light[at]) > 0.04)
-        bright = Math.min(bright, light[at] * 0.55);
-      if (!apart && isIn[n] !== isIn[at]) [colour, bright] = [CUT, 1];
-    }
+    let bright = brightness(drawn, at);
+    const cut = (n: number) => isIn[n] !== isIn[at] && !isApart(drawn, at, n);
+    if (neighbours(drawn, at).some(cut)) [colour, bright] = [ORANGE, 1];
     for (let k = 0; k < 3; k++) out[4 * at + k] = colour[k] * bright;
     out[4 * at + 3] = 255;
   }
@@ -222,4 +247,101 @@ export function cutPictures(
   );
   const drawn = drawPart(mesh, view, width, height);
   return cuts.map((cut) => paint(drawn, cut));
+}
+
+// Two meshes of one part, seen from the same side.
+interface Pair {
+  before: Drawn;
+  after: Drawn;
+}
+
+function drawPair(
+  before: Float32Array,
+  after: Float32Array,
+  view: View,
+  width: number,
+  height: number,
+): Pair {
+  const [a, b] = [frame(before, view), frame(after, view)];
+  const box: Box = [
+    Math.min(a[0], b[0]),
+    Math.max(a[1], b[1]),
+    Math.min(a[2], b[2]),
+    Math.max(a[3], b[3]),
+  ];
+  return {
+    before: drawPart(before, view, width, height, box),
+    after: drawPart(after, view, width, height, box),
+  };
+}
+
+// Curves are made of triangles, and not of the same ones each time. In mm.
+const SAME = 0.08;
+
+// What is seen first there: 1 what only the new part has, -1 what only the old one
+// had, 0 what both have.
+function change({ before, after }: Pair, at: number): number {
+  const [was, is] = [before.triangle[at] >= 0, after.triangle[at] >= 0];
+  if (!was || !is) return Number(is) - Number(was);
+  const nearer = after.depth[at] - before.depth[at];
+  // From one surface to the other, not along the way one looks.
+  const apart = nearer * Math.min(before.facing[at], after.facing[at]);
+  return Math.abs(apart) < SAME ? 0 : Math.sign(nearer);
+}
+
+function changedPixels(pair: Pair): number {
+  let count = 0;
+  for (let at = 0; at < pair.after.triangle.length; at++) if (change(pair, at)) count += 1;
+  return count;
+}
+
+// The side from which most of the change is seen, also from below. Large parts are
+// looked at from fewer sides, so that the page does not stand still.
+function changeView(before: Float32Array, after: Float32Array): View {
+  const usual = viewFrom(-60, 30);
+  const views = [30, 50, -30].flatMap((height) =>
+    [-60, 30, 120, 210].map((turn) => viewFrom(turn, height)),
+  );
+  const triangles = (before.length + after.length) / 9;
+  const some = views.slice(0, Math.max(1, Math.floor(1_000_000 / triangles)));
+  let best = usual;
+  let most = 0;
+  for (const view of some) {
+    // The usual side, unless another one shows clearly more.
+    const seen =
+      changedPixels(drawPair(before, after, view, 80, 48)) / (view === some[0] ? 1 : 1.2);
+    if (seen > most) [best, most] = [view, seen];
+  }
+  return best;
+}
+
+export interface Comparison {
+  pixels: Uint8ClampedArray<ArrayBuffer>;
+  // Whether any of the change can be seen.
+  changed: boolean;
+}
+
+// The part before and after, laid over each other: blue is new, orange is gone. Null
+// when one of the files is no mesh that can be drawn.
+export function comparePicture(
+  beforeFile: ArrayBuffer,
+  afterFile: ArrayBuffer,
+  width: number,
+  height: number,
+): Comparison | null {
+  const [before, after] = [readStl(beforeFile), readStl(afterFile)];
+  if (!before || !after) return null;
+  const pair = drawPair(before, after, changeView(before, after), width, height);
+  const pixels = new Uint8ClampedArray(4 * width * height);
+  let changed = false;
+  for (let at = 0; at < width * height; at++) {
+    if (pair.before.triangle[at] < 0 && pair.after.triangle[at] < 0) continue;
+    const what = change(pair, at);
+    changed ||= what !== 0;
+    const colour = what > 0 ? BLUE : what < 0 ? ORANGE : GREY;
+    const bright = brightness(what < 0 ? pair.before : pair.after, at);
+    for (let k = 0; k < 3; k++) pixels[4 * at + k] = colour[k] * bright;
+    pixels[4 * at + 3] = 255;
+  }
+  return { pixels, changed };
 }

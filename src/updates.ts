@@ -54,7 +54,11 @@ export interface Question {
     link?: string;
     options?: Option[];
     legend?: string;
+    // Whether a picture of it before and after would help. Needs `link`.
+    compare?: boolean;
   }[];
+  // What the pictures are not. Stands under them.
+  pictures?: string;
   // `forAll`: whatever is chosen for the parts.
   choices: { label: string; answers: Picked; forAll?: boolean }[];
 }
@@ -75,9 +79,15 @@ function readingCuts({ readings }: UnsurePart): Cut[] | null {
   return cuts.length && cuts.every((c) => c.planes.length) ? cuts : null;
 }
 
-// Under all the pictures.
 export const NO_PREVIEW =
   "The pictures show where the cut would have been, not what the update will make.";
+const NOT_PROJECT =
+  "The pictures show the part in Onshape before and after, not your project with its cuts.";
+// `changed`: see `Comparison`.
+export const compareLegend = (changed: boolean): string =>
+  changed
+    ? "Blue is new, orange is gone, grey is as before."
+    : "No difference can be seen from outside.";
 
 function legend(part: UnsurePart): string | undefined {
   const cuts = readingCuts(part);
@@ -327,8 +337,13 @@ function movedQuestion(moved: MovedPart[], oneAnswer: boolean): Question {
   if (oneAnswer || links.length < 2 || links.includes("")) {
     return {
       text,
-      parts: moved.map((p) => ({
+      pictures: NOT_PROJECT,
+      parts: moved.map((p, i) => ({
         name: partName(p.meshFile),
+        // One picture for a cut and a whole part of one link.
+        ...(p.link
+          ? { link: p.link, compare: moved.findIndex((q) => q.link === p.link) === i }
+          : {}),
         lines: [along(p.by), `Keep: ${p.stay}`, `Move: ${p.follow}`].filter(Boolean),
       })),
       choices: [
@@ -340,12 +355,14 @@ function movedQuestion(moved: MovedPart[], oneAnswer: boolean): Question {
   const answer = (link: string, move: "stay" | "follow") => ({ moves: { [link]: move } });
   return {
     text,
+    pictures: NOT_PROJECT,
     // A cut and a whole part can be of one link.
     parts: links.map((link) => {
       const parts = moved.filter((p) => p.link === link);
       const say = (key: "stay" | "follow") => [...new Set(parts.map((p) => p[key]))].join(" ");
       return {
         link,
+        compare: true,
         name: partName(parts[0].meshFile),
         lines: [...new Set(parts.map((p) => along(p.by)))].filter(Boolean),
         options: [
@@ -424,6 +441,7 @@ export function question(outcome: Outcome, oneAnswer = false): Question | null {
         ...named,
       ],
       choices: [{ label: "Continue", answers: {} }],
+      pictures: NO_PREVIEW,
     };
   }
   if (outcome.kind === "unsure") {
@@ -449,8 +467,12 @@ export function question(outcome: Outcome, oneAnswer = false): Question | null {
       text:
         "You cut this in the slicer, and it changed a lot in Onshape since. " +
         "The cuts may end up in the wrong place.",
+      pictures: NOT_PROJECT,
       parts: outcome.parts.map((p) => ({
         name: partName(p.meshFile),
+        link: p.link,
+        // Without a size the tool did not find the part in the new mesh.
+        compare: asks(p) ? undefined : p.sizeAfter.length > 0,
         lines: asks(p)
           ? [p.message ?? "", "The slicer asks you about this one."].filter(Boolean)
           : [

@@ -297,6 +297,20 @@ pub async fn fetch(
     problems
 }
 
+/// The mesh that an update of `link` would put in, to draw it. Only from the
+/// caches; None when there is no update.
+pub async fn new_mesh(dir: &Path, link: &Link) -> Option<PathBuf> {
+    let mut snapshots = Snapshots::new();
+    for id in documents(link) {
+        if let Some(s) = pinned::cached_snapshot(dir, id).await {
+            snapshots.insert(id.to_string(), s);
+        }
+    }
+    let known = pinned::known(dir, &link.source, &snapshots, &found_parts(dir).await).await;
+    let update = link_state(link, &known) == LinkState::UpdateAvailable;
+    known.mesh.filter(|_| update)
+}
+
 /// What there is to update for `links`, from the caches: no call, unless a
 /// file in them was lost.
 pub async fn changes(
@@ -387,6 +401,7 @@ mod tests {
             .is_empty());
         assert_eq!(fake.calls(), calls + 4);
         assert_eq!(state(&dir.0, &l).await, LinkState::Current);
+        assert_eq!(new_mesh(&dir.0, &l).await, None);
 
         fake.change("mid3", &[("e1", "t3")], 6.0);
         assert!(fetch(&fake, &dir.0, &links, &[at("3")], true)
@@ -395,9 +410,19 @@ mod tests {
         assert_eq!(state(&dir.0, &l).await, LinkState::UpdateAvailable);
         // Known now: no more calls until the next change.
         let calls = fake.calls();
+        let (changes, _) = changes(&fake, &dir.0, &links).await;
+        let new = new_mesh(&dir.0, &l).await;
+        assert_eq!(new.as_ref(), Some(&changes[0].part.pinned.file));
         assert!(fetch(&fake, &dir.0, &links, &[at("3")], true)
             .await
             .is_empty());
+        assert_eq!(fake.calls(), calls);
+        std::fs::remove_file(new.unwrap()).unwrap();
+        assert_eq!(
+            new_mesh(&dir.0, &l).await,
+            None,
+            "never fetched for a picture"
+        );
         assert_eq!(fake.calls(), calls);
     }
 

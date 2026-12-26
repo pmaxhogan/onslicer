@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   BLUE,
+  comparePicture,
   cutPictures,
   drawPart,
   goodView,
   GREEN,
   GREY,
+  ORANGE,
   paint,
   readStl,
   type Cut,
@@ -45,7 +47,7 @@ function draw(planes: Plane[] = []): Drawn {
 // Which of the colours a pixel is made of, however bright it is.
 function colourAt(pixels: Uint8ClampedArray, at: number): string {
   const p = [...pixels.slice(4 * at, 4 * at + 3)];
-  const names = { GREEN, BLUE, GREY, CUT: [255, 140, 30] };
+  const names = { GREEN, BLUE, GREY, CUT: ORANGE };
   const near = Object.entries(names).map(([name, c]) => {
     const bright = Math.max(...p) / Math.max(...c);
     return { name, off: Math.max(...c.map((x, k) => Math.abs(x * bright - p[k]))) };
@@ -159,5 +161,75 @@ describe("a picture of a cut", () => {
     expect(shape(whole)).toBe(shape(a));
     expect(b.join()).not.toBe(a.join());
     expect(cutPictures(new ArrayBuffer(0), cuts, 80, 60)).toBeNull();
+  });
+});
+
+// Several boxes in one file.
+function boxes(...files: ArrayBuffer[]): ArrayBuffer {
+  const records = files.flatMap((f) => [...new Uint8Array(f, 84)]);
+  const out = new Uint8Array(84 + records.length);
+  out.set(records, 84);
+  new DataView(out.buffer).setUint32(80, records.length / 50, true);
+  return out.buffer;
+}
+
+describe("a picture of before and after", () => {
+  // How many pixels have each colour.
+  function compare(before: ArrayBuffer, after: ArrayBuffer) {
+    const seen = comparePicture(before, after, 160, 110);
+    if (!seen) throw new Error("no picture");
+    const count: Record<string, number> = {};
+    for (let at = 0; at < 160 * 110; at++) {
+      if (!seen.pixels[4 * at + 3]) continue;
+      const name = colourAt(seen.pixels, at);
+      count[name] = (count[name] ?? 0) + 1;
+    }
+    return { changed: seen.changed, count };
+  }
+
+  it("is grey when nothing changed, however it is made of triangles", () => {
+    expect(compare(bar, bar)).toMatchObject({ changed: false });
+    expect(Object.keys(compare(bar, bar).count)).toEqual(["GREY"]);
+    const halves = boxes(box([-30, 0, 0], [5, 20, 12]), box([5, 0, 0], [30, 20, 12]));
+    expect(Object.keys(compare(bar, halves).count)).toEqual(["GREY"]);
+  });
+
+  it("marks what is new and what is gone", () => {
+    const longer = box([-30, 0, 0], [40, 20, 12]);
+    const grown = compare(bar, longer);
+    expect(grown.changed).toBe(true);
+    expect(grown.count.BLUE).toBeGreaterThan(200);
+    expect(grown.count.CUT).toBeUndefined();
+    expect(grown.count.GREY).toBeGreaterThan(grown.count.BLUE);
+    // The other way round it is the same place, gone.
+    const shorter = compare(longer, bar);
+    expect(shorter.count.CUT).toBeGreaterThan(200);
+    expect(shorter.count.BLUE).toBeUndefined();
+  });
+
+  it("looks from where the change is", () => {
+    const foot = boxes(bar, box([-5, 5, -4], [5, 15, 0]));
+    const below = compare(bar, foot);
+    expect(below.changed).toBe(true);
+    expect(below.count.BLUE).toBeGreaterThan(100);
+    const back = boxes(bar, box([-3, 20, 3], [3, 23, 6]));
+    expect(compare(bar, back).count.BLUE).toBeGreaterThan(50);
+  });
+
+  it("says when no change can be seen from outside", () => {
+    const hollow = boxes(bar, box([-5, 5, 3], [5, 15, 8]));
+    expect(compare(bar, hollow)).toMatchObject({ changed: false });
+  });
+
+  it("shows a part that moved in both places", () => {
+    const moved = compare(bar, box([60, 0, 0], [120, 20, 12]));
+    expect(moved.count.BLUE).toBeGreaterThan(200);
+    expect(moved.count.CUT).toBeGreaterThan(200);
+    expect(moved.count.GREY).toBeUndefined();
+  });
+
+  it("is none without both meshes", () => {
+    expect(comparePicture(bar, new ArrayBuffer(0), 80, 60)).toBeNull();
+    expect(comparePicture(new ArrayBuffer(0), bar, 80, 60)).toBeNull();
   });
 });

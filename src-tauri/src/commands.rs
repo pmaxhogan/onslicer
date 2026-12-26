@@ -635,6 +635,14 @@ pub async fn get_project_thumb(app: AppHandle, path: PathBuf) -> Result<Response
     Ok(Response::new(bytes.unwrap_or_default()))
 }
 
+/// A link of a project of the library.
+async fn link_of(app: &AppHandle, path: &Path, id: &str) -> Result<(PathBuf, link::Link), String> {
+    let path = library::known_project(app, path).await?;
+    let links = library::links(app, Some(&path)).await?;
+    let found = links.into_iter().find(|(_, l)| l.id == id);
+    Ok((path, found.ok_or("no such part in the project")?.1))
+}
+
 /// The mesh that a project keeps for one of its links, to draw it. Nothing when
 /// there is none.
 #[tauri::command]
@@ -643,11 +651,30 @@ pub async fn get_kept_mesh(
     path: PathBuf,
     link: String,
 ) -> Result<Response, String> {
-    let path = library::known_project(&app, &path).await?;
-    let bytes = tauri::async_runtime::spawn_blocking(move || link::read_kept_mesh(&path, &link))
+    let (path, link) = link_of(&app, &path, &link).await?;
+    let read = move || link::read_kept_mesh(&path, &link.id, link.sig.as_deref());
+    let bytes = tauri::async_runtime::spawn_blocking(read)
         .await
         .map_err(|e| e.to_string())??;
     Ok(Response::new(bytes.unwrap_or_default()))
+}
+
+/// The mesh that an update of a link would put in, to draw it. Nothing when it is
+/// not on this computer: a picture is no reason to ask Onshape.
+#[tauri::command]
+pub async fn get_new_mesh(app: AppHandle, path: PathBuf, link: String) -> Result<Response, String> {
+    let (_, link) = link_of(&app, &path, &link).await?;
+    let Some(file) = updates::new_mesh(&pinned::cache_dir(&app)?, &link).await else {
+        return Ok(Response::new(vec![]));
+    };
+    let size = tokio::fs::metadata(&file)
+        .await
+        .map_err(|e| e.to_string())?;
+    if size.len() > link::MAX_PICTURED {
+        return Ok(Response::new(vec![]));
+    }
+    let bytes = tokio::fs::read(&file).await.map_err(|e| e.to_string())?;
+    Ok(Response::new(bytes))
 }
 
 #[tauri::command]

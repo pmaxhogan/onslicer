@@ -227,9 +227,17 @@ export const getProjectThumb = (path: string, modifiedMs: number) =>
     invoke<ArrayBuffer>("get_project_thumb", { path }),
   );
 
+// The one that the page draws for a project without.
+export const getDrawnThumb = (path: string, modifiedMs: number, draw: () => Promise<ArrayBuffer>) =>
+  thumbs.get(`drawn:${path}`, String(modifiedMs), draw);
+
 // The mesh that a project keeps for one of its links; empty when it has none.
 export const getKeptMesh = (path: string, link: string) =>
   invoke<ArrayBuffer>("get_kept_mesh", { path, link });
+
+// The one that an update would put in; empty when it is not here yet.
+export const getNewMesh = (path: string, link: string) =>
+  invoke<ArrayBuffer>("get_new_mesh", { path, link });
 
 // A tab's thumbnail (part null) or one part's.
 export const getItemThumb = (doc: Doc, el: Element, part: Part | null) =>

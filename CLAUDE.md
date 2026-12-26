@@ -62,7 +62,8 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   updates, `updates.rs` finding changed parts, `tool.rs` the program `onslicer-cli`, which alone writes `.3mf` files
 - For v2, in `src/`: `api.ts` is the only place that knows whether Tauri or HTTP is behind it, `engine.ts` HTTP,
   `host.ts` messages to the program around the page, `config.ts` the configuration form, `send.ts` / `projects.ts` /
-  `updates.ts` / `pick.ts` the pure halves of sending, the list, updating and picks
+  `updates.ts` / `pick.ts` the pure halves of sending, the list, updating and picks, `picture.ts` pictures of parts,
+  `memo.ts` pictures that were loaded, `press.ts` what waits while a mouse button is held
 - `.github/workflows/` - `ci.yml` (js, rust on Windows and macOS, coverage jobs on PRs and main), `build.yml`
   (release after green ci on main, Windows first, then macOS into the same release), Dependabot auto-merge
 
@@ -169,6 +170,11 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
 - After an update that was refused or declined, the old mesh is put back beside the project: never advise "Reload from
   disk" there.
 - What the host can do is what it lists in `methods`; never call `host.reloadLinked` or `host.addParts` without that.
+- A picture stands beside a sentence, never instead of it: without a mesh, the page is the same without the picture. The
+  engine only hands over meshes it has (`get_kept_mesh`, `get_new_mesh`), never asking Onshape for one, and a question opens
+  before its pictures are drawn. They show the part in Onshape, not what an update will write, and the page says so.
+- What the page changes by itself (a list, an error line) goes through `press.whenReleased`: a button that is made again or
+  moved while it is pressed gets no click.
 - The menu item's address can be opened by any web page: it only fills in the send screen, one at a time (the page ends
   it with `pick_closed`), and with API keys nothing is read from Onshape before a click. Never log its user or company
   id.

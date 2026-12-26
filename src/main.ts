@@ -5,7 +5,7 @@ import { configFormHtml, picksFrom } from "./config";
 import { Host, type ApplyResult } from "./host";
 import { ifFree, isLink, pickTarget, readsAtOnce } from "./pick";
 import { problem, sendRows, sendTargets, sentText, type SendRow } from "./send";
-import { cutPictures } from "./picture";
+import { comparePicture, type Comparison, cutPictures } from "./picture";
 import { Press } from "./press";
 import { emptyText, filterProjects, projectHtml, updatable, usesDocument } from "./projects";
 import {
@@ -18,7 +18,7 @@ import {
   refusals,
   writeNotes,
   closedText,
-  NO_PREVIEW,
+  compareLegend,
   nextAnswers,
   notKept,
   toSend,
@@ -840,7 +840,7 @@ async function updateProject(p: ProjectView): Promise<void> {
     done.warnings.forEach((w) => warnings.add(w));
     let { updated } = done;
     for (let asked; (asked = question(done.outcome));) {
-      const answer = await askQuestion(p.name, asked, (link) => api.getKeptMesh(p.path, link));
+      const answer = await askQuestion(p.name, asked, meshesOf(p.path));
       if (!answer) {
         const text = closedText(updated, p.name, answers);
         if (text) toast(text, false, 8000);
@@ -877,54 +877,80 @@ async function updateOpen(p: ProjectView): Promise<void> {
 }
 
 // In view as long as any picture is there, also when the list is scrolled.
-function showNoPreview(): void {
+function showAbout(asked: Question): void {
   const line = $("#question-pictures");
-  line.textContent = NO_PREVIEW;
-  line.hidden = !document.querySelector("#question-parts canvas");
+  line.textContent = asked.pictures ?? "";
+  line.hidden = !asked.pictures || !document.querySelector("#question-parts canvas");
 }
 
 const PICTURE = { width: 400, height: 240 };
 
+const canvasHtml = ({ width, height }: { width: number; height: number }) =>
+  `<canvas width="${width}" height="${height}" aria-hidden="true"></canvas>`;
+
+function putPicture(canvas: HTMLCanvasElement, pixels: Uint8ClampedArray<ArrayBuffer>): void {
+  const pen = canvas.getContext("2d");
+  if (!pen) throw new Error("nothing to draw with");
+  pen.putImageData(new ImageData(pixels, canvas.width, canvas.height), 0, 0);
+}
+
+// The meshes of the links of one project: as it has them, and as they would be.
+interface Meshes {
+  kept: (link: string) => Promise<ArrayBuffer>;
+  next: (link: string) => Promise<ArrayBuffer>;
+}
+
+const meshesOf = (path: string): Meshes => ({
+  kept: (link) => api.getKeptMesh(path, link),
+  next: (link) => api.getNewMesh(path, link),
+});
+
 // Puts the pictures of a question into the places that are kept for them. Without
-// the mesh the places go away, and the question is the same.
-async function drawChoices(
+// the meshes the places go away, and the question is the same.
+async function drawPart(
   box: HTMLElement,
   part: Question["parts"][number],
-  mesh: Promise<ArrayBuffer>,
+  meshes: Meshes,
 ): Promise<void> {
   const canvases = [...box.querySelectorAll("canvas")];
-  const cuts = (part.options ?? []).flatMap((o) => (o.cut ? [o.cut] : []));
   const { width, height } = PICTURE;
+  const link = part.link ?? "";
   try {
-    const pictures = cutPictures(await mesh, cuts, width, height);
-    const pens = canvases.map((c) => c.getContext("2d"));
-    if (!pictures || pens.includes(null)) throw new Error("nothing to draw");
-    pictures.forEach((p, i) => pens[i]?.putImageData(new ImageData(p, width, height), 0, 0));
+    if (part.compare) {
+      const [kept, next] = await Promise.all([meshes.kept(link), meshes.next(link)]);
+      const seen = comparePicture(kept, next, width, height);
+      if (!seen) throw new Error("nothing to draw");
+      putPicture(canvases[0], seen.pixels);
+      const legend = box.querySelector(".legend");
+      if (legend) legend.textContent = compareLegend(seen.changed);
+      return;
+    }
+    const cuts = (part.options ?? []).flatMap((o) => (o.cut ? [o.cut] : []));
+    const pictures = cutPictures(await meshes.kept(link), cuts, width, height);
+    if (!pictures) throw new Error("nothing to draw");
+    pictures.forEach((p, i) => putPicture(canvases[i], p));
   } catch {
     box.classList.remove("pictured");
     box.querySelectorAll("canvas, .legend").forEach((e) => e.remove());
   }
-  showNoPreview();
 }
 
-// Null when the user closes it without an answer. `mesh`: of a link, for pictures.
-async function askQuestion(
-  name: string,
-  asked: Question,
-  mesh?: (link: string) => Promise<ArrayBuffer>,
-): Promise<Picked | null> {
+// Null when the user closes it without an answer. `meshes`: for pictures.
+async function askQuestion(name: string, asked: Question, meshes?: Meshes): Promise<Picked | null> {
   const dlg = $<HTMLDialogElement>("#question");
   $("#question-title").textContent = `Update ${name}`;
   $("#question-text").textContent = asked.text;
-  const drawn = (part: Question["parts"][number]) => Boolean(mesh && part.legend);
+  const drawn = (part: Question["parts"][number]) =>
+    Boolean(meshes && (part.legend || part.compare));
   // The label says the same as the picture.
-  const canvas = `<canvas width="${PICTURE.width}" height="${PICTURE.height}" aria-hidden="true"></canvas>`;
+  const canvas = canvasHtml(PICTURE);
   $("#question-parts").innerHTML = asked.parts
     .map(
       (part, i) =>
         `<dl${drawn(part) ? ' class="pictured"' : ""}><dt>${esc(part.name)}</dt>` +
         part.lines.map((l) => `<dd>${esc(l)}</dd>`).join("") +
-        (drawn(part) ? `<dd class="legend">${esc(part.legend)}</dd>` : "") +
+        (drawn(part) ? `<dd class="legend">${esc(part.legend ?? "")}</dd>` : "") +
+        (drawn(part) && part.compare ? `<dd class="choice">${canvas}</dd>` : "") +
         (part.options ?? [])
           .map(
             (o, j) =>
@@ -934,7 +960,7 @@ async function askQuestion(
         "</dl>",
     )
     .join("");
-  showNoPreview();
+  showAbout(asked);
   let answer: Picked | null = null;
   const problem = $("#question-problem");
   problem.hidden = true;
@@ -962,10 +988,62 @@ async function askQuestion(
   // Only now: the question does not wait for them.
   const boxes = [...dlg.querySelectorAll<HTMLElement>("#question-parts dl")];
   asked.parts.forEach((part, i) => {
-    if (mesh && drawn(part)) void drawChoices(boxes[i], part, mesh(part.link ?? ""));
+    if (meshes && drawn(part))
+      void drawPart(boxes[i], part, meshes).then(() => boxes[i].isConnected && showAbout(asked));
   });
   await closed(dlg);
   return answer;
+}
+
+// A project that the slicer has not saved yet has no picture of its own: its first
+// part then. Empty when there is none that can be drawn.
+async function drawFirst(p: ProjectView): Promise<ArrayBuffer> {
+  const { width, height } = PICTURE;
+  for (const link of p.links.slice(0, 3)) {
+    const mesh = await api.getKeptMesh(p.path, link.id).catch(() => new ArrayBuffer(0));
+    const pictures = cutPictures(mesh, [{ planes: [], sides: false }], width, height);
+    if (!pictures) continue;
+    const canvas = document.createElement("canvas");
+    Object.assign(canvas, { width, height });
+    putPicture(canvas, pictures[0]);
+    const png = await new Promise<Blob | null>((done) => canvas.toBlob(done));
+    if (png) return png.arrayBuffer();
+  }
+  return new ArrayBuffer(0);
+}
+
+const CHANGE = { width: 320, height: 192 };
+// What was drawn already, as the list is made again often; the newest last.
+const changesDrawn = new Map<string, Comparison | null>();
+let changesQueue: Promise<unknown> = Promise.resolve();
+
+// What an update of a part would change, below its line in the list.
+function showChange(box: HTMLElement, p: ProjectView): void {
+  const link = p.links.find((l) => l.id === box.dataset.change);
+  if (!link) return;
+  const key = [p.path, p.modifiedMs, link.id, link.newest].join("\n");
+  const show = (seen: Comparison | null) => {
+    if (!seen) return press.whenReleased(`change ${key}`, () => box.remove());
+    box.innerHTML = `${canvasHtml(CHANGE)}<span>${esc(compareLegend(seen.changed))}</span>`;
+    const canvas = box.querySelector("canvas");
+    if (canvas) putPicture(canvas, seen.pixels);
+  };
+  const drawn = changesDrawn.get(key);
+  if (drawn !== undefined) return show(drawn);
+  // One after the other, and none for a list that is gone by then.
+  changesQueue = changesQueue.then(async () => {
+    if (!box.isConnected) return;
+    const meanwhile = changesDrawn.get(key);
+    if (meanwhile !== undefined) return show(meanwhile);
+    const { kept, next } = meshesOf(p.path);
+    const seen = await Promise.all([kept(link.id), next(link.id)])
+      .then(([was, is]) => comparePicture(was, is, CHANGE.width, CHANGE.height))
+      .catch(() => null);
+    changesDrawn.set(key, seen);
+    for (const old of changesDrawn.keys()) if (changesDrawn.size > 60) changesDrawn.delete(old);
+    show(seen);
+    await new Promise((r) => setTimeout(r));
+  });
 }
 
 function renderProjects(): void {
@@ -983,7 +1061,15 @@ function renderProjects(): void {
     const row = document.createElement("div");
     row.className = "project";
     row.innerHTML = projectHtml(p, REVEAL, updating.has(p.path));
-    fillThumb(row, () => api.getProjectThumb(p.path, p.modifiedMs));
+    fillThumb(row, async () => {
+      const saved = await api.getProjectThumb(p.path, p.modifiedMs);
+      if (saved) return saved;
+      const url = await api.getDrawnThumb(p.path, p.modifiedMs, () => drawFirst(p));
+      if (url)
+        row.title = "The slicer saved no picture of this project yet: this is one of its parts";
+      return url;
+    });
+    row.querySelectorAll<HTMLElement>("[data-change]").forEach((e) => showChange(e, p));
     const act = (selector: string, run: () => Promise<void>) => {
       const btn = row.querySelector<HTMLButtonElement>(selector);
       if (btn) btn.onclick = () => void run().catch((e) => toast(errMsg(e), true, 6000));

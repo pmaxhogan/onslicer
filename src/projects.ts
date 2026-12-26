@@ -92,7 +92,9 @@ function linkHtml(l: LinkView): string {
   const doc = s.assembly?.document_id ?? s.document_id;
   return `<li><span class="part">${esc(count + s.part_name + label)}</span>${pieces}
     <button class="link" data-doc="${esc(doc)}">${esc(from.filter(Boolean).join(" / ") || "Onshape")}</button>
-    ${chip(l.state)}${l.left.map((part) => `<div class="left">${esc(leftText(part.name))}</div>`).join("")}</li>`;
+    ${chip(l.state)}${l.left.map((part) => `<div class="left">${esc(leftText(part.name))}</div>`).join("")}${
+      l.state === "updateAvailable" ? `<div class="change" data-change="${esc(l.id)}"></div>` : ""
+    }</li>`;
 }
 
 // What the project needs, worst first; nothing when all is well.

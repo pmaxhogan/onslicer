@@ -3012,7 +3012,7 @@ pub mod tests {
                 let first = parts[0].readings.iter().find(|r| r.likely).map(|r| r.n);
                 assert_eq!(first, likely);
                 // For the pictures: each cut goes through the mesh that the project keeps.
-                let kept = crate::link::read_kept_mesh(&project, "l_0")
+                let kept = crate::link::read_kept_mesh(&project, "l_0", Some("e:1"))
                     .unwrap()
                     .unwrap();
                 assert!(kept == old);

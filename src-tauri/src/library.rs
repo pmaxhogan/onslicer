@@ -258,6 +258,8 @@ pub struct Known {
     pub gone: bool,
     /// The mesh hash of the cached export of that revision.
     pub fp_cad: Option<String>,
+    /// That export.
+    pub mesh: Option<PathBuf>,
 }
 
 pub fn link_state(link: &Link, known: &Known) -> LinkState {
@@ -859,6 +861,7 @@ mod tests {
             modified_at: Some("2026-11-01T00:00:00.000Z".into()),
             read_at: Some("2026-12-01T09:00:00.000Z".into()),
             fp_cad: Some("other".into()),
+            mesh: None,
         };
         assert_eq!(
             link_state(&link, &old),
@@ -901,6 +904,7 @@ mod tests {
             read_at: Some(read_at.into()),
             gone: false,
             fp_cad: Some("other".into()),
+            mesh: None,
         };
         // Links from before `doc_modified_at` have no time. An edit within the
         // minute before a send gives the new revision the time of the old one.

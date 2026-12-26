@@ -164,6 +164,16 @@ describe("an old cut that can be read in several ways", () => {
     }
   });
 
+  it("compares a part that changed a lot, unless the slicer asks or it was not found", () => {
+    const changed = { ...bar, unclear: false, readings: [], sizeBefore: [1], sizeAfter: [2] };
+    const asked = ask(changed);
+    expect(asked?.parts.map((p) => [p.link, p.compare])).toEqual([["l_bar", true]]);
+    expect(asked?.pictures).toContain("not your project");
+    expect(ask({ ...changed, sizeAfter: [] })?.parts[0].compare).toBe(false);
+    expect(ask({ ...changed, code: "cut-body-added" })?.parts[0].compare).toBeUndefined();
+    expect(ask(bar)?.pictures).toBe(NO_PREVIEW);
+  });
+
   it("cannot be answered when nobody can tell", () => {
     const [part] = ask({ ...bar, readings: [], stuck: "too old" })?.parts ?? [];
     expect(part.options).toHaveLength(1);
@@ -385,6 +395,11 @@ describe("question", () => {
       ["lid", ["5 mm along Z"]],
       ["pin", ["-1.25 mm along X"]],
     ]);
+    expect(asked.parts.map((p) => [p.link, p.compare])).toEqual([
+      ["lid", true],
+      ["pin", true],
+    ]);
+    expect(asked.pictures).toContain("before and after");
     expect(asked.parts[1].options?.map((o) => [o.label, o.first])).toEqual([
       ["Keep: cut stays. part stays.", true],
       ["Move: cut moves. part moves.", false],
@@ -402,6 +417,8 @@ describe("question", () => {
     // It holds on when there is another question.
     expect(nextAnswers(picked, { whenUnsure: "apply" }).moves).toEqual(picked.moves);
     expect(question({ kind: "moved", parts: [parts[0]] })?.parts[0].options).toBeUndefined();
+    const one = question({ kind: "moved", parts: [parts[1], parts[2]] });
+    expect(one?.parts.map((p) => p.compare)).toEqual([true, false]);
   });
 
   it("shows how much a cut part changed", () => {

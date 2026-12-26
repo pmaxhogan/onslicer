@@ -103,7 +103,8 @@ pub async fn known(
         read_at: snapshots
             .get(&source.document_id)
             .map(|s| s.read_at.clone()),
-        fp_cad: hit.map(|p| p.export.fp.cad),
+        fp_cad: hit.as_ref().map(|p| p.export.fp.cad.clone()),
+        mesh: hit.map(|p| p.file),
     }
 }
 

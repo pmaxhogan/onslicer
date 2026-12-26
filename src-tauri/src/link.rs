@@ -20,7 +20,7 @@ const PARTS_ENTRY: &str = "Metadata/model_settings.config";
 const MAX_LINK_DATA: u64 = 32 << 20;
 const MAX_THUMB: u64 = 8 << 20;
 /// 500,000 triangles. A larger part gets no picture.
-const MAX_PICTURED: u64 = 25 << 20;
+pub const MAX_PICTURED: u64 = 25 << 20;
 const MAX_PARTS: u64 = 64 << 20;
 
 /// What the library needs to know about a project.
@@ -310,12 +310,17 @@ fn unescape(text: &str) -> String {
 }
 
 /// The mesh that a project keeps for a link: the part as the project has it, where
-/// it is in Onshape. None without one, or when it is too large for a picture.
-pub fn read_kept_mesh(file: &Path, link: &str) -> Result<Option<Vec<u8>>, String> {
+/// it is in Onshape. None without one, when it is too large for a picture, or when
+/// the file has another revision than `sig`: the open project can be ahead of it.
+pub fn read_kept_mesh(
+    file: &Path,
+    link: &str,
+    sig: Option<&str>,
+) -> Result<Option<Vec<u8>>, String> {
     let data = read_data(file)?.unwrap_or_default();
     let links = data["links"].as_array().into_iter().flatten();
     let mut kept = links
-        .filter(|l| l["id"] == link)
+        .filter(|l| l["id"] == link && l["applied"]["sig"].as_str() == sig)
         .filter_map(|l| l["applied"]["src_entry"].as_str());
     // The name is out of a file that can be from anywhere.
     let Some(name) = kept.next().filter(|name| name.ends_with(".stl")) else {
@@ -505,7 +510,7 @@ pub mod tests {
     fn the_mesh_that_a_project_keeps_is_the_one_of_the_link() {
         let dir = TempDir::new();
         let file = dir.0.join("p.3mf");
-        let entry = |id: &str, kept: Value| json!({ "id": id, "applied": { "src_entry": kept } });
+        let entry = |id: &str, kept: Value| json!({ "id": id, "applied": { "src_entry": kept, "sig": "e:1" } });
         let links = json!({ "schema": SCHEMA, "links": [
             entry("l_1", json!("Auxiliaries/Onshape/src/l_1.stl")),
             entry("l_2", json!("Auxiliaries/Onshape/src/l_2.stl")),
@@ -523,15 +528,16 @@ pub mod tests {
                 ("Metadata/plate_1.png", b"png"),
             ],
         );
-        let kept = |link: &str| read_kept_mesh(&file, link).unwrap();
+        let kept = |link: &str| read_kept_mesh(&file, link, Some("e:1")).unwrap();
+        assert_eq!(read_kept_mesh(&file, "l_1", Some("e:2")).unwrap(), None);
         assert_eq!(kept("l_1").unwrap(), b"one");
         assert_eq!(kept("l_2").unwrap(), b"two");
         for none in ["l_3", "l_4", "l_5", "l_6"] {
             assert_eq!(kept(none), None, "{none}");
         }
         write_zip(&file, &[("x", b"")]);
-        assert_eq!(read_kept_mesh(&file, "l_1").unwrap(), None);
-        assert!(read_kept_mesh(&dir.0.join("none.3mf"), "l_1").is_err());
+        assert_eq!(read_kept_mesh(&file, "l_1", None).unwrap(), None);
+        assert!(read_kept_mesh(&dir.0.join("none.3mf"), "l_1", None).is_err());
     }
 
     #[test]
