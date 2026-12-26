@@ -99,6 +99,8 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
 - Onshape's AWS WAF challenges the export endpoints (`/stl`, `/translations`) for any
   non-browser client without API keys. `waf.rs` passes the check in a hidden webview window
   (shown after 3 s or for a CAPTCHA) and sends its `aws-waf-token` cookie, memory only.
+- macOS: the engine must show no icon in the Dock and take no focus. Both are decided before the event loop starts (`at_start`
+  in `lib.rs`): in tauri's `setup` it is too late, the icon is there and the program in front has lost the focus.
 - macOS: start a slicer with `open -a <bundle>`, never the binary inside (a second copy each
   time). keyring needs its `apple-native` feature, or it silently keeps secrets in memory only.
   wry's `cookies_for_url` matches the exact host only. Bundles are ad-hoc signed, not notarized:

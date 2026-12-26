@@ -29,7 +29,21 @@ mod updates;
 mod waf;
 
 use embedded::{Start, USAGE};
+#[cfg(target_os = "macos")]
+use tauri::ActivationPolicy;
 use tauri::WebviewWindowBuilder;
+
+/// Whether macOS shows an icon in the Dock, and whether the program takes the focus from the
+/// one in front when it starts.
+#[cfg(target_os = "macos")]
+fn at_start(is_engine: bool) -> (ActivationPolicy, bool) {
+    if is_engine {
+        // Still able to show a window (waf.rs).
+        (ActivationPolicy::Accessory, false)
+    } else {
+        (ActivationPolicy::Regular, true)
+    }
+}
 
 /// The token comes first, before anything that takes time. None: a window.
 fn embedded_mode() -> Result<Option<embedded::Embedded>, String> {
@@ -61,11 +75,18 @@ pub fn run() {
         }
     };
     let client = onshape::http_client();
+    #[cfg(target_os = "macos")]
+    let (policy, takes_focus) = at_start(embedded.is_some());
     let mut builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.activate_ignoring_other_apps(takes_focus);
+    }
     if let Some(state) = embedded {
         builder = builder.manage(state);
     }
-    builder
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut app = builder
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -138,9 +159,6 @@ pub fn run() {
                 // its own window (see waf.rs).
                 tauri::async_runtime::spawn(selftest::run_and_exit(app.handle().clone()));
             } else if embedded::active(app.handle()) {
-                // No Dock icon, but still able to show a window (waf.rs).
-                #[cfg(target_os = "macos")]
-                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
                 embedded::start(app.handle())?;
             } else {
                 // The window is declared in tauri.conf.json with create=false
@@ -160,17 +178,50 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building tauri application")
-        .run(|app, event| {
-            // Headless, the WAF check window is the only window; closing it
-            // must not end the process, which exits on its own.
-            if let tauri::RunEvent::ExitRequested {
-                api, code: None, ..
-            } = event
-            {
-                if selftest::requested() || embedded::active(app) {
-                    api.prevent_exit();
-                }
+        .expect("error while building tauri application");
+    // Not in `setup`: that runs when the icon is there already.
+    #[cfg(target_os = "macos")]
+    app.set_activation_policy(policy);
+    app.run(|app, event| {
+        // Headless, the WAF check window is the only window; closing it
+        // must not end the process, which exits on its own.
+        if let tauri::RunEvent::ExitRequested {
+            api, code: None, ..
+        } = event
+        {
+            if selftest::requested() || embedded::active(app) {
+                api.prevent_exit();
             }
-        });
+        }
+    });
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::{at_start, ActivationPolicy};
+
+    /// The engine is a part of another program: no icon in the Dock and no keyboard focus,
+    /// also not for a moment. The old desktop window is a program like any other.
+    #[test]
+    fn the_engine_starts_without_an_icon_or_the_focus() {
+        assert!(matches!(
+            at_start(true),
+            (ActivationPolicy::Accessory, false)
+        ));
+        assert!(matches!(at_start(false), (ActivationPolicy::Regular, true)));
+    }
+
+    /// What is set in `setup` comes too late: tao has shown the icon and taken the focus by
+    /// then. Only a look at the screen could tell, so this reads the order of the calls.
+    #[test]
+    fn the_icon_is_decided_before_the_event_loop() {
+        let code = include_str!("lib.rs").split("mod tests").next().unwrap();
+        let at = |call: &str| {
+            assert_eq!(code.matches(call).count(), 1, "{call}");
+            code.find(call).unwrap()
+        };
+        assert!(at(".activate_ignoring_other_apps(") < at(".build(tauri::generate_context!())"));
+        assert!(at(".build(tauri::generate_context!())") < at(".set_activation_policy("));
+        assert!(at(".set_activation_policy(") < at(".run(|app, event|"));
+    }
 }
