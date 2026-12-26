@@ -583,12 +583,33 @@ describe("the old and the new part beside each other", () => {
     );
   };
 
-  it("have no colours when one of the two is open, as nothing says what is inside", () => {
+  // With each triangle that `turns` names the other way round.
+  const turned = (file: ArrayBuffer, turns: (t: number) => boolean) => {
+    const out = new Uint8Array(file.slice(0));
+    for (let t = 0; 84 + 50 * t < out.length; t++) {
+      const at = 84 + 50 * t + 24;
+      if (turns(t)) out.set([...out.slice(at + 12, at + 24), ...out.slice(at, at + 12)], at);
+    }
+    return out.buffer;
+  };
+
+  it("have no colours when nothing says what is inside", () => {
     const long = box([-30, 0, 0], [60, 20, 12]);
+    const peg = (y: number) => box([-5, y, 12], [5, y + 6, 40]);
+    const insideOut = (y: number) =>
+      boxes(
+        bar,
+        turned(peg(y), () => true),
+      );
     for (const [before, after] of [
       [tube(0), tube(8)],
       [without(bar, 2), long],
       [bar, without(long, 1)],
+      [bar, turned(long, (t) => t % 3 === 0)],
+      [turned(bar, (t) => t % 3 === 0), turned(bar, (t) => t % 3 === 1)],
+      // One of two bodies, each of them closed.
+      [boxes(bar, peg(2)), insideOut(2)],
+      [insideOut(2), insideOut(10)],
     ]) {
       const seen = besidePictures(before, after, width, height);
       expect(seen?.marked).toBe(false);
@@ -596,6 +617,21 @@ describe("the old and the new part beside each other", () => {
         expect(extent(pixels).count).toBeGreaterThan(300);
         expect(extent(pixels, "GREY").count).toBe(extent(pixels).count);
       }
+    }
+  });
+
+  it("have their colours with a hollow in the part, or all of it inside out", () => {
+    // The faces of a hollow look the other way than those outside.
+    const hollow = turned(box([-5, 5, 3], [5, 15, 8]), () => true);
+    const long = box([-30, 0, 0], [60, 20, 12]);
+    for (const [before, after] of [
+      [boxes(bar, hollow), boxes(long, hollow)],
+      [bar, turned(long, () => true)],
+    ]) {
+      const seen = besidePictures(before, after, width, height);
+      expect(seen).toMatchObject({ marked: true, changed: true });
+      expect(seen && extent(seen.pictures[0], "ORANGE").count).toBe(0);
+      expect(seen && extent(seen.pictures[1], "BLUE").count).toBeGreaterThan(200);
     }
   });
 

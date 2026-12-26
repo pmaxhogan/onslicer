@@ -223,6 +223,20 @@ export function isClosed(mesh: Float32Array): boolean {
   return one === 0 && two === 0;
 }
 
+// Whether a body in it is inside out: then its inner side is seen, and nothing else shows that,
+// as the faces of a hollow in a part look the other way, too. A few pixels are the edge of a part.
+function isInsideOut(mesh: Float32Array, { triangle }: Drawn, { to }: View): boolean {
+  const outside = outwards(mesh);
+  const normal: [number, number, number] = [0, 0, 0];
+  let inner = 0;
+  for (const t of triangle) {
+    if (t < 0) continue;
+    setNormal(normal, mesh, 9 * t);
+    if (outside * dot(normal, to) < 0) inner++;
+  }
+  return inner > 3;
+}
+
 // 1 when its triangles face outwards, as they should, -1 when all face inwards.
 function outwards(mesh: Float32Array): number {
   let volume = 0;
@@ -644,8 +658,8 @@ function paintPart(drawn: Drawn, colour: (at: number) => Colour): Uint8ClampedAr
 
 // The old part and the new one beside each other, from the same side and in the same scale and
 // place: orange is where the new one has nothing, blue is where the old one had nothing. Two more, from another side, when one side
-// does not show all that changed. Without colours when a part is open somewhere: then nothing
-// says where it has material. Null when one of the files is no mesh that can be drawn, or
+// does not show all that changed. Without colours when a part is open somewhere, or inside out:
+// then nothing says where it has material. Null when one of the files is no mesh that can be drawn, or
 // more than `most` of work.
 export function besidePictures(
   beforeFile: ArrayBuffer,
@@ -656,9 +670,14 @@ export function besidePictures(
 ): Comparison | null {
   return compare([beforeFile, afterFile], most, (before, after, work) => {
     let changed = false;
-    const marked = isClosed(before) && isClosed(after);
-    const pictures = changeViews(before, after, false, work).flatMap((view) => {
-      const pair = drawPair(before, after, view, width, height, work);
+    const pairs = changeViews(before, after, false, work).map((view) => ({
+      view,
+      pair: drawPair(before, after, view, width, height, work),
+    }));
+    const isSound = ({ view, pair }: (typeof pairs)[number]) =>
+      !isInsideOut(before, pair.before, view) && !isInsideOut(after, pair.after, view);
+    const marked = isClosed(before) && isClosed(after) && pairs.every(isSound);
+    const pictures = pairs.flatMap(({ view, pair }) => {
       if (!marked) return [pair.before, pair.after].map((drawn) => paintPart(drawn, () => GREY));
       const box = pairFrame(before, after, view);
       const again = drawPart(before, view, width, height, box, work, pair.after);
