@@ -947,6 +947,30 @@ describe("projects", () => {
       expect(one("#toast").className).toBe("");
     });
 
+  // The engine sends only the head of a mesh that is too large.
+  const head = mesh(10).slice(0, 84);
+  const TOO_LONG = "No pictures: drawing this part would take too long.";
+  for (const [name, meshes] of [
+    ["the old one is too large", { get_kept_mesh: () => head }],
+    ["the new one is too large", { get_new_mesh: () => head }],
+    ["both are", { get_kept_mesh: () => head, get_new_mesh: () => head }],
+  ] as const)
+    it(`say why a part has no pictures when ${name}`, async () => {
+      await start({ ...ofLinks(link(1)), ...meshes });
+      one("#view-projects").click();
+      await settle();
+      expect(all(".links canvas")).toHaveLength(0);
+      expect(one(".change").textContent).toBe(TOO_LONG);
+      expect(one(".project .update").textContent).toBe("Update");
+    });
+
+  it("say nothing of pictures when there would be none in any case", async () => {
+    await start({ ...ofLinks(link(1)), get_kept_mesh: () => NONE, get_new_mesh: () => head });
+    one("#view-projects").click();
+    await settle();
+    expect(all(".change")).toHaveLength(0);
+  });
+
   // Waits for contract 7 of the project tool, as in projects.test.ts.
   describe("with parts that stayed old", () => {
     const old = (n: number) => ({
@@ -1073,6 +1097,7 @@ describe("projects", () => {
     expect(before).toBeGreaterThan(0);
     await openAgain();
     expect(all(".change canvas")).toHaveLength(0);
+    expect(all(".change").map((e) => e.textContent)).toEqual([TOO_LONG, TOO_LONG]);
     expect(looks()).toBe(before);
   });
 

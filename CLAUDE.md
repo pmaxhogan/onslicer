@@ -179,8 +179,9 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   before its pictures are drawn. They show the part in Onshape, not what an update will write, and the page says so.
 - A part with an update has its old and its new version beside each other in the list of projects, before anything is
   updated (`besidePictures`): one side, scale and place for both, or they could not be compared. The colours say where
-  a part has material, so a mesh with a gap or a body inside out gets none, and a line says so (`marked`). A question lays them over
-  each other (`comparePicture`). Without both meshes, or when drawing is too much work, the row is as without pictures.
+  a part has material, so a mesh with a gap or a body inside out gets none, and a line says so (`marked`). A question
+  lays them over each other (`comparePicture`). Without both meshes the row is as without pictures; when drawing is too much
+  work, a line says so: of a mesh over the limit the engine sends only the head (`isTooLarge`).
 - The pictures on the create page: first what is on this computer (`get_item_thumb` without `mayAsk`, or drawn from an
   export of the same version, `get_part_mesh`), else one request per part, for rows in view only. With API keys only after a
   click on a button that says how many calls it can cost (`offer.ts`). `cache/thumbs/parts` keeps the last 3 versions of each.

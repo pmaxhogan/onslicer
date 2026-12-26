@@ -9,6 +9,7 @@ import {
   firstPictures,
   goodView,
   GREY,
+  isTooLarge,
   LINE,
   ORANGE,
   paint,
@@ -632,6 +633,19 @@ describe("the old and the new part beside each other", () => {
     expect(seen?.marked).toBe(false);
     for (const pixels of seen?.pictures ?? [])
       expect(extent(pixels, "GREY").count).toBe(extent(pixels).count);
+  });
+
+  it("are told from those of a file that is no mesh when they need too much work", () => {
+    expect(isTooLarge(bar)).toBe(false);
+    expect(besidePictures(bar, bar, width, height, 1000)).toBeNull();
+    // Of the engine, for one that is over its limit.
+    const head = bar.slice(0, 84);
+    expect(besidePictures(bar, head, width, height)).toBeNull();
+    expect(isTooLarge(head)).toBe(true);
+    for (const none of [0, 9, 83]) expect(isTooLarge(bar.slice(0, none))).toBe(false);
+    // As it says itself: no triangles.
+    const empty = new Uint8Array(84).buffer;
+    expect(isTooLarge(empty)).toBe(false);
   });
 
   it("have their colours with a hollow in the part, or all of it inside out", () => {

@@ -20,6 +20,9 @@ const PARTS_ENTRY: &str = "Metadata/model_settings.config";
 const MAX_LINK_DATA: u64 = 32 << 20;
 /// 500,000 triangles. A larger part gets no picture.
 pub const MAX_PICTURED: u64 = 25 << 20;
+/// Of a larger one the page gets only this much, the head of an STL file: that is no
+/// mesh, but tells it from none at all.
+pub const MESH_HEAD: usize = 84;
 /// The slicer's pictures are 512 x 512: 1 MB even without any compression.
 const MAX_THUMB: u64 = 2 << 20;
 /// In pixels, each way: a small file can hold a picture that takes gigabytes.
@@ -236,6 +239,16 @@ pub fn parse(data: &Value) -> Result<LinkedProject, String> {
 
 /// One entry of a zip file; None when there is none of that name.
 fn read_entry(file: &Path, name: &str, max: u64) -> Result<Option<Vec<u8>>, String> {
+    // The size in the file's directory is only a claim.
+    let bytes = read_start(file, name, max + 1)?;
+    if bytes.as_ref().is_some_and(|b| b.len() as u64 > max) {
+        return Err(format!("cannot read the project file: {name} is too large"));
+    }
+    Ok(bytes)
+}
+
+/// No more than `most` bytes of it.
+fn read_start(file: &Path, name: &str, most: u64) -> Result<Option<Vec<u8>>, String> {
     let bad = |e: &dyn std::fmt::Display| format!("cannot read the project file: {e}");
     let reader = BufReader::new(File::open(file).map_err(|e| bad(&e))?);
     let mut zip = zip::ZipArchive::new(reader).map_err(|e| bad(&e))?;
@@ -244,15 +257,11 @@ fn read_entry(file: &Path, name: &str, max: u64) -> Result<Option<Vec<u8>>, Stri
         Err(zip::result::ZipError::FileNotFound) => return Ok(None),
         Err(e) => return Err(bad(&e)),
     };
-    // The size in the file's directory is only a claim.
     let mut bytes = vec![];
     entry
-        .take(max + 1)
+        .take(most)
         .read_to_end(&mut bytes)
         .map_err(|e| bad(&e))?;
-    if bytes.len() as u64 > max {
-        return Err(bad(&format!("{name} is too large")));
-    }
     Ok(Some(bytes))
 }
 
@@ -343,8 +352,9 @@ fn unescape(text: &str) -> String {
 }
 
 /// The mesh that a project keeps for a link: the part as the project has it, where
-/// it is in Onshape. None without one, when it is too large for a picture, or when
-/// the file has another revision than `sig`: the open project can be ahead of it.
+/// it is in Onshape, or its head ([`MESH_HEAD`]) when it is too large for a picture.
+/// None without one, or when the file has another revision than `sig`: the open
+/// project can be ahead of it.
 pub fn read_kept_mesh(
     file: &Path,
     link: &str,
@@ -359,7 +369,11 @@ pub fn read_kept_mesh(
     let Some(name) = kept.next().filter(|name| name.ends_with(".stl")) else {
         return Ok(None);
     };
-    Ok(read_entry(file, name, MAX_PICTURED).ok().flatten())
+    let mut mesh = read_start(file, name, MAX_PICTURED + 1).ok().flatten();
+    if let Some(mesh) = mesh.as_mut().filter(|m| m.len() as u64 > MAX_PICTURED) {
+        mesh.truncate(MESH_HEAD);
+    }
+    Ok(mesh)
 }
 
 /// The numbers of the plates that a project has a picture of.
@@ -811,18 +825,18 @@ pub mod tests {
     }
 
     #[test]
-    fn a_very_large_mesh_that_a_project_keeps_is_not_sent() {
+    fn of_a_very_large_mesh_that_a_project_keeps_only_the_head_is_sent() {
         let dir = TempDir::new();
         let file = dir.0.join("p.3mf");
         let applied = json!({ "src_entry": "a.stl", "sig": "e:1" });
         let links = json!({ "schema": SCHEMA, "links": [{ "id": "l_1", "applied": applied }] });
         let links = links.to_string();
         let most = usize::try_from(MAX_PICTURED).unwrap();
-        for (len, sent) in [(most, Some(most)), (most + 1, None)] {
-            let mesh = vec![0; len];
+        for (len, sent) in [(most, most), (most + 1, MESH_HEAD)] {
+            let mesh = vec![7; len];
             write_zip(&file, &[(LINK_ENTRY, links.as_bytes()), ("a.stl", &mesh)]);
             let kept = read_kept_mesh(&file, "l_1", Some("e:1")).unwrap();
-            assert_eq!(kept.map(|m| m.len()), sent);
+            assert!(kept.unwrap() == vec![7; sent], "{len}");
         }
     }
 

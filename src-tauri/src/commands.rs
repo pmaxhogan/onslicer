@@ -8,6 +8,7 @@ use serde_json::Value;
 use tauri::ipc::Response;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
+use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::checks::{self, Checks};
@@ -667,19 +668,27 @@ pub async fn get_new_mesh(app: AppHandle, path: PathBuf, link: String) -> Result
     let (_, link) = link_of(&app, &path, &link).await?;
     let bytes = match updates::new_mesh(&pinned::cache_dir(&app)?, &link).await {
         Some(file) => mesh_up_to(&file, link::MAX_PICTURED).await?,
-        None => None,
+        None => vec![],
     };
-    Ok(Response::new(bytes.unwrap_or_default()))
+    Ok(Response::new(bytes))
 }
 
-/// None when it is larger than `most`: it would take too long to draw.
-async fn mesh_up_to(file: &Path, most: u64) -> Result<Option<Vec<u8>>, String> {
-    let size = tokio::fs::metadata(file).await.map_err(|e| e.to_string())?;
-    if size.len() > most {
-        return Ok(None);
-    }
-    let bytes = tokio::fs::read(file).await.map_err(|e| e.to_string())?;
-    Ok(Some(bytes))
+/// Only its head ([`link::MESH_HEAD`]) when it is larger than `most`: it would take
+/// too long to draw.
+async fn mesh_up_to(file: &Path, most: u64) -> Result<Vec<u8>, String> {
+    let read = async {
+        let file = tokio::fs::File::open(file).await?;
+        let is_large = file.metadata().await?.len() > most;
+        let read = if is_large {
+            link::MESH_HEAD as u64
+        } else {
+            most
+        };
+        let mut bytes = vec![];
+        file.take(read).read_to_end(&mut bytes).await?;
+        Ok(bytes)
+    };
+    read.await.map_err(|e: std::io::Error| e.to_string())
 }
 
 /// The mesh of a part as it was exported for a project before, to draw it.
@@ -710,8 +719,7 @@ pub async fn get_part_mesh(
     let Some(file) = pinned::kept(&pinned::cache_dir(&app)?, &doc, source).await else {
         return nothing();
     };
-    let bytes = mesh_up_to(&file, MAX_LISTED).await?;
-    Ok(Response::new(bytes.unwrap_or_default()))
+    Ok(Response::new(mesh_up_to(&file, MAX_LISTED).await?))
 }
 
 /// 100,000 triangles.
@@ -773,12 +781,12 @@ mod tests {
     use crate::files::tests::TempDir;
 
     #[tokio::test]
-    async fn a_mesh_over_the_limit_is_not_read() {
+    async fn of_a_mesh_over_the_limit_only_the_head_is_read() {
         let dir = TempDir::new();
         let file = dir.0.join("a.stl");
-        std::fs::write(&file, [0; 100]).unwrap();
-        assert_eq!(mesh_up_to(&file, 100).await.unwrap(), Some(vec![0; 100]));
-        assert_eq!(mesh_up_to(&file, 99).await.unwrap(), None);
+        std::fs::write(&file, [7; 100]).unwrap();
+        assert_eq!(mesh_up_to(&file, 100).await.unwrap(), [7; 100]);
+        assert_eq!(mesh_up_to(&file, 99).await.unwrap(), [7; link::MESH_HEAD]);
         assert!(mesh_up_to(&dir.0.join("none.stl"), 99).await.is_err());
     }
 }

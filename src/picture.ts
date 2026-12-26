@@ -19,6 +19,10 @@ const unit = (a: Vec): Vec => {
 const HEADER = 84;
 const RECORD = 50;
 
+// Whether it is only the head of a mesh: the engine sends no more of one that is too large.
+export const isTooLarge = (file: ArrayBuffer): boolean =>
+  file.byteLength === HEADER && new DataView(file).getUint32(80, true) > 0;
+
 // The corners of a binary STL file, 9 numbers for each triangle; null for anything
 // else.
 export function readStl(file: ArrayBuffer): Float32Array | null {

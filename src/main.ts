@@ -23,6 +23,8 @@ import {
   type Comparison,
   cutPictures,
   firstPictures,
+  isTooLarge,
+  readStl,
   TooSlow,
 } from "./picture";
 import { Press } from "./press";
@@ -1291,8 +1293,10 @@ async function drawFirst(p: ProjectView): Promise<ArrayBuffer> {
 }
 
 const CHANGE = { width: 320, height: 192 };
+// Null without both meshes. That is no reason to say anything: they were never here.
+type Seen = Comparison | "tooLong" | null;
 // What was drawn already, as the list is made again often; the newest last.
-const changesDrawn = new Map<string, Comparison | null>();
+const changesDrawn = new Map<string, Seen>();
 // One after the other, and none for a list that is gone by then.
 const changes = new Line(() => 1);
 // A large part takes a moment to draw, so the project list only draws what is in view.
@@ -1317,8 +1321,14 @@ function showChange(box: HTMLElement, p: ProjectView): void {
   const link = p.links.find((l) => l.id === box.dataset.change);
   if (!link) return;
   const key = [p.path, p.modifiedMs, link.id, link.sig, link.newest].join("\n");
-  const show = (seen: Comparison | null) => {
+  const show = (seen: Seen) => {
     if (!seen) return press.whenReleased(`change ${key}`, () => box.remove());
+    if (seen === "tooLong") {
+      return press.whenReleased(`change ${key}`, () => {
+        box.classList.add("unpictured");
+        box.textContent = "No pictures: drawing this part would take too long.";
+      });
+    }
     const legend = besideLegend(seen.changed, seen.pictures.length, seen.marked);
     const figure = (_: unknown, i: number) =>
       `<figure>${canvasHtml(CHANGE)}<figcaption>${i % 2 ? "New" : "Old"}</figcaption></figure>`;
@@ -1330,17 +1340,23 @@ function showChange(box: HTMLElement, p: ProjectView): void {
   const draw = async () => {
     const meanwhile = changesDrawn.get(key);
     if (meanwhile !== undefined) return show(meanwhile);
-    if (givenUp(key)) return show(null);
+    if (givenUp(key)) return show("tooLong");
     const { kept, next } = meshesOf(p.path);
     const meshes = await Promise.all([kept(link.id), next(link.id)]).catch(() => null);
     // Read again when the list is made the next time.
     if (!meshes) return show(null);
-    const seen = await timed(key, () =>
-      besidePictures(...meshes, CHANGE.width, CHANGE.height),
-    ).catch(() => undefined);
-    if (seen !== undefined) changesDrawn.set(key, seen);
+    const none = () => (meshes.every((m) => isTooLarge(m) || readStl(m)) ? "tooLong" : null);
+    const pictures = () => besidePictures(...meshes, CHANGE.width, CHANGE.height);
+    let seen: Seen;
+    try {
+      seen = (await timed(key, pictures)) ?? none();
+      changesDrawn.set(key, seen);
+    } catch (e) {
+      // Not remembered, as it can have been the moment.
+      seen = e instanceof TooSlow ? "tooLong" : null;
+    }
     for (const old of changesDrawn.keys()) if (changesDrawn.size > 60) changesDrawn.delete(old);
-    show(seen ?? null);
+    show(seen);
     await new Promise((r) => setTimeout(r));
   };
   const list: Place = { front: 0, isOpen: () => box.isConnected };
