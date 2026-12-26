@@ -228,15 +228,6 @@ pub fn read_document(id: &str) {
     solved(&format!("state:{id}"));
 }
 
-/// A send has exported a part. Its list of documents can be old, so it need not
-/// be the state that could not be exported before.
-pub fn exported(part: &pinned::Exported) {
-    let failed = failure(&part.request_key);
-    if failed.is_some_and(|(sig, _)| mesh_signature(&sig) == part.sig) {
-        solved(&part.request_key);
-    }
-}
-
 /// The documents whose changes matter to `link`; a frozen version has none.
 pub fn documents(link: &Link) -> impl Iterator<Item = &str> + Clone {
     let source = &link.source;
@@ -265,6 +256,8 @@ pub async fn snapshots(
             }
             let mut state = None;
             if let Some(doc) = docs.iter().find(|d| d.id == id) {
+                // One that is in the list is not asked for by itself any more.
+                solved(&format!("document:{id}"));
                 let key = format!("state:{id}");
                 let sig = doc.modified_at.as_deref().unwrap_or_default();
                 let read = match held_back(&key, sig).filter(|_| patient) {
@@ -298,12 +291,17 @@ pub async fn fetch(
 ) -> Vec<String> {
     let mut problems = vec![];
     let snapshots = snapshots(remote, dir, links, docs, patient, &mut problems).await;
+    let found = found_parts(dir).await;
     let mut due: BTreeMap<String, (Source, String)> = BTreeMap::new();
     for link in links.iter().filter(|l| l.followed()) {
         let Some(sig) = other_state(link, &snapshots) else {
             continue;
         };
         let key = request_key(&link.source, &Route::current());
+        if is_there(dir, link, &snapshots, &found).await {
+            solved(&key);
+            continue;
+        }
         match held_back(&key, &sig).filter(|_| patient) {
             Some(why) if problems.contains(&why) => {}
             Some(why) => problems.push(why),
@@ -334,19 +332,30 @@ fn other_state(link: &Link, snapshots: &Snapshots) -> Option<String> {
     (!is_gone(&sig) && link.sig.as_ref() != Some(&sig)).then_some(sig)
 }
 
+/// Whether the newest mesh of the part is on this computer, also when a send has
+/// fetched it, or under the id that the part has now.
+async fn is_there(dir: &Path, link: &Link, snapshots: &Snapshots, found: &FoundParts) -> bool {
+    let known = pinned::known(dir, &link.source, snapshots, found).await;
+    known.mesh.is_some() && !known.gone
+}
+
 /// What `fetch` could not do for `links` when they were last asked for. No call.
 pub async fn still_wrong(remote: &impl Remote, dir: &Path, links: &[Link]) -> Vec<String> {
     let snapshots = snapshots(remote, dir, links, &[], false, &mut vec![]).await;
+    let found = found_parts(dir).await;
     let mut problems = vec![];
     for link in links.iter().filter(|l| l.followed()) {
         // Nobody asks for the tabs of a document that cannot be read.
         let tabs = documents(link)
             .filter(|id| last_failure(&format!("document:{id}")).is_none())
             .filter_map(|id| last_failure(&format!("state:{id}")));
-        let part = other_state(link, &snapshots).and_then(|now| {
+        let mut part = other_state(link, &snapshots).and_then(|now| {
             let (sig, why) = failure(&request_key(&link.source, &Route::current()))?;
             (sig == now).then_some(why)
         });
+        if part.is_some() && is_there(dir, link, &snapshots, &found).await {
+            part = None;
+        }
         for why in tabs.chain(part) {
             if !problems.contains(&why) {
                 problems.push(why);
@@ -537,7 +546,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_an_export_of_the_same_state_solves_a_failed_one() {
+    async fn only_a_mesh_of_the_same_state_solves_a_failed_export() {
         let (fake, dir) = (Fake::new(), TempDir::new());
         *fake.parts.lock().unwrap() = vec![("JSD", "JSD")];
         let links = [sent(&fake, &dir.0, "JSD").await];
@@ -546,20 +555,27 @@ mod tests {
             broken: true,
             ..Fake::new()
         };
-        *broken.parts.lock().unwrap() = vec![("JSD", "JSD")];
+        // It has another id in the new state.
+        *broken.parts.lock().unwrap() = vec![("KSD", "JSD")];
         broken.change("mid2", &[("e1", "t2")], 6.0);
         let problems = fetch(&broken, &dir.0, &links, &[at("2")], true).await;
         assert_eq!(problems.len(), 1, "{problems:?}");
 
         let source = &links[0].source;
-        let export = pinned::export(&fake, &dir.0, source, &old).await.unwrap();
-        exported(&export.export);
+        pinned::export(&fake, &dir.0, source, &old).await.unwrap();
         assert_eq!(still_wrong(&fake, &dir.0, &links).await, problems);
         fake.change("mid2", &[("e1", "t2")], 6.0);
         let new = pinned::tests::state(&fake, &dir.0, "2").await;
-        let export = pinned::export(&fake, &dir.0, source, &new).await.unwrap();
-        exported(&export.export);
+        let source = sources("e1", &["KSD"]).remove(0);
+        pinned::export(&fake, &dir.0, &source, &new).await.unwrap();
         assert!(still_wrong(&fake, &dir.0, &links).await.is_empty());
+        let calls = fake.calls();
+        let again = fetch(&fake, &dir.0, &links, &[at("2")], true).await;
+        assert_eq!(
+            (again, fake.calls()),
+            (vec![], calls),
+            "too early for a new try"
+        );
     }
 
     #[test]

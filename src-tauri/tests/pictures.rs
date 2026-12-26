@@ -21,6 +21,10 @@ struct Made {
     refuse: Vec<(&'static str, u16)>,
     /// The Retry-After of a 429.
     wait: &'static str,
+    /// Whether the list has "shared", too, as the one that changed last.
+    listed: bool,
+    /// Whether all documents were changed since.
+    changed: bool,
 }
 
 struct Onshape {
@@ -60,6 +64,14 @@ impl Onshape {
         self.made.lock().unwrap().refuse.clear();
     }
 
+    fn list_shared(&self) {
+        self.made.lock().unwrap().listed = true;
+    }
+
+    fn change_all(&self) {
+        self.made.lock().unwrap().changed = true;
+    }
+
     fn pictures(&self) -> usize {
         self.made.lock().unwrap().pictures
     }
@@ -83,8 +95,12 @@ fn serve(mut stream: TcpStream, port: u16, made: &Mutex<Made>) {
         .find(|(what, _)| path.contains(what))
         .copied();
     let wait = made.wait;
+    let (listed, changed) = (made.listed, made.changed);
     drop(made);
-    let (status, body) = match (refused, mesh.or_else(|| answer(&path, port))) {
+    let (status, body) = match (
+        refused,
+        mesh.or_else(|| answer(&path, port, listed, changed)),
+    ) {
         (Some((_, status)), _) => (status, vec![]),
         (None, Some(body)) => (200, body),
         (None, None) => (404, vec![]),
@@ -113,7 +129,7 @@ fn stl() -> Vec<u8> {
 /// Documents "d1" to "d9", each with a part studio "plain", another one with
 /// configurations, "sizes", and an assembly "all" of a part of each. "shared" is
 /// one more, which the list does not have.
-fn answer(path: &str, port: u16) -> Option<Vec<u8>> {
+fn answer(path: &str, port: u16, listed: bool, changed: bool) -> Option<Vec<u8>> {
     if path.contains("/thumbnails/") {
         return Some(PNG.into());
     }
@@ -122,8 +138,9 @@ fn answer(path: &str, port: u16) -> Option<Vec<u8>> {
         json!({ "sizes": [{ "size": "300x170", "href": href }] })
     };
     let document = |id: &str| {
+        let day = if changed { 2 } else { 1 };
         json!({
-            "id": id, "name": id, "modifiedAt": "2026-12-01T00:00:00.000+00:00",
+            "id": id, "name": id, "modifiedAt": format!("2026-12-0{day}T00:00:00.000+00:00"),
             "defaultWorkspace": { "id": "w1" }, "thumbnail": thumbnail(id),
         })
     };
@@ -135,7 +152,9 @@ fn answer(path: &str, port: u16) -> Option<Vec<u8>> {
         }])
     };
     let body = if path == "/api/v6/documents" {
-        json!({ "items": ids.iter().map(|id| document(id)).collect::<Vec<_>>() })
+        let shared = listed.then(|| document(SHARED)).into_iter();
+        let items = shared.chain(ids.iter().map(|id| document(id)));
+        json!({ "items": items.collect::<Vec<_>>() })
     } else {
         let shared = SHARED.to_string();
         let mut all = ids.iter().chain([&shared]);
@@ -576,25 +595,65 @@ fn a_send_solves_what_it_fetches() {
     let lines = |s: &Value| s["error"].as_str().map_or(0, |e| e.lines().count());
     engine.wait_for(|s| lines(s) == 2);
     onshape.take_all();
-    let send = |doc: &str| {
-        let path = engine.data.join("library/box/box.3mf");
-        let tab = json!({ "id": "plain", "name": "plain", "elementType": "PARTSTUDIO" });
-        let part = json!({ "partId": "P", "name": "lid", "bodyType": "solid" });
-        let sent = engine.call(
-            "send_to_project",
-            json!({
-                "doc": { "id": doc, "name": doc, "workspaceId": "w1" }, "el": tab,
-                "configuration": { "value": "size=1" }, "picked": [part],
-                "to": { "kind": "open", "path": path },
-            }),
-        );
-        // What puts it into the project is not there. It was fetched by then.
-        assert!(sent.unwrap_err().contains("onslicer-cli"));
-    };
-    send("d1");
+    let doc = |id: &str| json!({ "id": id, "name": id, "workspaceId": "w1" });
+    send(&engine, &doc("d1"));
     assert_eq!(lines(&engine.two_checks_later()), 1, "the part of d2");
-    send("d2");
+    send(&engine, &doc("d2"));
     assert_eq!(lines(&engine.two_checks_later()), 0);
+}
+
+/// Fetches the part "lid" of a document for the project of `project_of`.
+fn send(engine: &Engine, doc: &Value) {
+    let tab = json!({ "id": "plain", "name": "plain", "elementType": "PARTSTUDIO" });
+    let part = json!({ "partId": "P", "name": "lid", "bodyType": "solid" });
+    let sent = engine.call(
+        "send_to_project",
+        json!({
+            "doc": doc, "el": tab, "configuration": { "value": "size=1" }, "picked": [part],
+            "to": { "kind": "open", "path": engine.data.join("library/box/box.3mf") },
+        }),
+    );
+    // What puts it into the project is not there. It was fetched by then.
+    assert!(sent.unwrap_err().contains("onslicer-cli"));
+}
+
+/// The page's list can be hours old. What was read for it is there, and is no news.
+#[test]
+fn a_send_from_an_old_list_solves_nothing() {
+    let onshape = Onshape::start();
+    let engine = Engine::start_with(&onshape, "old-list", "1");
+    project_of(&engine.data, &[("d1", "t1")]);
+    engine.sign_in(false);
+    engine.wait_for(|s| s["lastCheck"].is_string());
+    let docs = engine.json("get_docs", json!({ "refresh": "none" }))["items"].take();
+    let old = docs.as_array().unwrap().iter().find(|d| d["id"] == "d1");
+    onshape.change_all();
+    onshape.refuse("/documents/d/d1/", 500);
+    engine.call("check_projects", json!({})).unwrap();
+    let why = engine.status()["error"].take();
+    assert!(why.as_str().unwrap().contains("500"), "{why}");
+    send(&engine, old.unwrap());
+    assert_eq!(engine.two_checks_later()["error"], why);
+}
+
+/// It is not asked for by itself any more, so nothing else says that it is there.
+#[test]
+fn a_document_that_was_missing_can_have_other_problems() {
+    let onshape = Onshape::start();
+    let engine = Engine::start_with(&onshape, "listed", "1");
+    project_of(&engine.data, &[(SHARED, "t1")]);
+    onshape.refuse("/documents/shared", 404);
+    engine.sign_in(false);
+    let says = |s: &Value, what: &str| s["error"].as_str().is_some_and(|e| e.contains(what));
+    engine.wait_for(|s| says(s, "404"));
+    onshape.list_shared();
+    onshape.refuse("/d/shared/", 500);
+    // Now the list is read, which the engine has no other reason for.
+    engine.json("get_docs", json!({ "refresh": "full" }));
+    engine.call("check_projects", json!({})).unwrap();
+    let seen = engine.status();
+    assert!(says(&seen, "500") && !says(&seen, "404"), "{seen}");
+    assert_eq!(engine.two_checks_later()["error"], seen["error"]);
 }
 
 /// Nobody asks for the tabs of a document that is gone.
