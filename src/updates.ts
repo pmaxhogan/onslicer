@@ -85,12 +85,18 @@ export const NO_PREVIEW =
   "The pictures show where the cut would have been, not what the update will make.";
 const NOT_PROJECT =
   "The pictures show the part in Onshape before and after, not your project with its cuts.";
-// `changed`: see `Comparison`. `full`: as a question shows it (`comparePicture`).
-export function compareLegend(changed: boolean, pictures: number, full = false): string {
-  if (!changed) return "No difference can be seen from outside.";
-  const lines = full ? " A line in blue or orange is the edge of what is hidden." : "";
-  const sides = pictures > 1 ? " Two sides of the part." : "";
-  return `Blue is new, orange is gone, grey is as before.${lines}${sides}`;
+const NOTHING_SEEN = "No difference can be seen from outside.";
+const TWO_SIDES = "Two sides of the part.";
+// Below the pictures of a question (`comparePicture`). `changed`: see `Comparison`.
+export function compareLegend(changed: boolean): string {
+  if (!changed) return NOTHING_SEEN;
+  const lines = "A line in blue or orange is the edge of what is hidden.";
+  return `Blue is new, orange is gone, grey is as before. ${lines} ${TWO_SIDES}`;
+}
+// Beside those in the list of projects (`besidePictures`).
+export function besideLegend(changed: boolean, pictures: number): string {
+  if (!changed) return NOTHING_SEEN;
+  return `Orange goes, blue is new, grey stays.${pictures > 2 ? ` ${TWO_SIDES}` : ""}`;
 }
 
 // A part of a question. `canvas`: where pictures go, or empty without any. The one of a
@@ -106,7 +112,7 @@ export function partHtml(part: Question["parts"][number], i: number, canvas: str
     `<dl${canvas ? ' class="pictured"' : ""}><dt>${esc(part.name)}</dt>` +
     part.lines.map((l) => `<dd class="line">${esc(l)}</dd>`).join("") +
     (part.caution ? `<dd class="caution">${esc(part.caution)}</dd>` : "") +
-    (canvas ? `<dd class="legend">${esc(part.legend ?? compareLegend(true, 2, true))}</dd>` : "") +
+    (canvas ? `<dd class="legend">${esc(part.legend ?? compareLegend(true))}</dd>` : "") +
     (canvas && part.compare ? `<dd class="choice">${canvas}</dd>`.repeat(2) : "") +
     options.join("") +
     "</dl>"

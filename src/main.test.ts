@@ -711,8 +711,45 @@ describe("projects", () => {
     await settle();
     expect(first).toBe(false);
     expect(asked("get_new_mesh").map((c) => c.args.link)).toEqual(["l1", "l2"]);
-    expect(all(".change")[1].textContent).toContain("Blue is new");
+    expect(all(".change")[1].textContent).toContain("blue is new");
   });
+
+  const ofLinks = (...links: object[]) => {
+    const view = { ...library, projects: [{ ...library.projects[0], links }] };
+    return { ...own, list_projects: () => view };
+  };
+
+  it("show the old and the new part beside each other, before anything is updated", async () => {
+    await start(ofLinks(link(1)));
+    const drawn: number[] = [];
+    pen = () => ({ putImageData: () => drawn.push(1), clearRect() {}, fillText() {} });
+    one("#view-projects").click();
+    await settle();
+    expect(all(".change figure").map((f) => f.textContent)).toEqual(["Old", "New"]);
+    expect(all(".change figure > canvas")).toHaveLength(2);
+    expect(drawn).toHaveLength(2);
+    expect(asked("update_project")).toHaveLength(0);
+  });
+
+  it("show nothing for a part that is up to date, and read no mesh of it", async () => {
+    await start(ofLinks({ ...link(1), state: "current" }));
+    one("#view-projects").click();
+    await settle();
+    expect(all(".links li")).toHaveLength(1);
+    expect(all(".change, .links canvas")).toHaveLength(0);
+    expect([...asked("get_new_mesh"), ...asked("get_kept_mesh")]).toHaveLength(0);
+  });
+
+  for (const none of ["get_new_mesh", "get_kept_mesh"])
+    it(`show a part as ever without a picture when ${none} has none`, async () => {
+      await start({ ...ofLinks(link(1)), [none]: () => NONE });
+      one("#view-projects").click();
+      await settle();
+      expect(all(".change, .links canvas")).toHaveLength(0);
+      expect(one(".links li").textContent).toContain("update available");
+      expect(one(".project .update").textContent).toBe("Update");
+      expect(one("#toast").className).toBe("");
+    });
 
   // Enough work that the clock is looked at.
   const large = { get_kept_mesh: () => mesh(10, 400), get_new_mesh: () => mesh(20, 400) };
@@ -739,9 +776,9 @@ describe("projects", () => {
     one("#view-projects").click();
     await settle();
     // Of the two, only the first one was slow.
-    expect(all(".change canvas")).toHaveLength(1);
-    await openAgain();
     expect(all(".change canvas")).toHaveLength(2);
+    await openAgain();
+    expect(all(".change canvas")).toHaveLength(4);
   });
 
   it("do not try for ever, as the page stands still meanwhile", async () => {
@@ -781,7 +818,7 @@ describe("projects", () => {
     expect(asked("get_kept_mesh")).toHaveLength(before + 2);
     one("#refresh").click();
     await settle();
-    expect(all(".change canvas")).toHaveLength(1);
+    expect(all(".change canvas")).toHaveLength(2);
     expect(all(".project img")).toHaveLength(1);
   });
 

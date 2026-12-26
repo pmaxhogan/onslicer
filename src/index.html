@@ -387,13 +387,26 @@
         display: flex;
         align-items: center;
         gap: 10px;
-        height: 96px;
+        flex-basis: 100%;
+        height: 116px;
         margin: 4px 0 8px;
         color: var(--muted);
         font-size: 12.5px;
       }
+      /* In a narrow window all get smaller, so that old and new stay in one scale. */
+      .links .change figure {
+        flex: 0 1 160px;
+        min-width: 0;
+        margin: 0;
+        text-align: center;
+      }
+      .links .change span {
+        flex: 1 0 130px;
+      }
       .links .change canvas {
-        height: 96px;
+        display: block;
+        box-sizing: border-box;
+        width: 100%;
         background: var(--panel-2);
         border: 1px solid var(--border);
         border-radius: 7px;

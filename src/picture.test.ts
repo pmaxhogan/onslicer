@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
+  besidePictures,
   BLUE,
   comparePicture,
   cutPictures,
@@ -186,9 +187,11 @@ function boxes(...files: ArrayBuffer[]): ArrayBuffer {
 }
 
 describe("a picture of before and after", () => {
-  // How many pixels have each colour.
+  // How many pixels have each colour. `full`: as a question shows it.
   function compare(before: ArrayBuffer, after: ArrayBuffer, full = false) {
-    const seen = comparePicture(before, after, 160, 110, full);
+    const seen = full
+      ? comparePicture(before, after, 160, 110)
+      : besidePictures(before, after, 160, 110);
     if (!seen) throw new Error("no picture");
     const counts = seen.pictures.map((pixels) => {
       const count: Record<string, number> = {};
@@ -199,7 +202,15 @@ describe("a picture of before and after", () => {
       }
       return count;
     });
-    return { changed: seen.changed, count: counts[0], other: counts[1] };
+    if (full) return { changed: seen.changed, count: counts[0], other: counts[1] };
+    // Of the old and the new part together.
+    const sum = (i: number) => {
+      if (!counts[i]) return undefined;
+      const [a, b] = [counts[i], counts[i + 1]];
+      const names = new Set([...Object.keys(a), ...Object.keys(b)]);
+      return Object.fromEntries([...names].map((n) => [n, (a[n] ?? 0) + (b[n] ?? 0)]));
+    };
+    return { changed: seen.changed, count: sum(0) ?? {}, other: sum(2) };
   }
 
   it("is grey when nothing changed, however it is made of triangles", () => {
@@ -284,7 +295,7 @@ describe("a picture of before and after", () => {
 
   it("has no outline where nothing is hidden", () => {
     const same = compare(bar, bar, true);
-    expect([same.changed, Object.keys(same.count), Object.keys(same.other)]).toEqual([
+    expect([same.changed, Object.keys(same.count), Object.keys(same.other ?? {})]).toEqual([
       false,
       ["GREY"],
       ["GREY"],
@@ -296,7 +307,7 @@ describe("a picture of before and after", () => {
   });
 
   it("has two different sides in a question, whether or not one would do", () => {
-    const seen = comparePicture(bar, box([-30, 0, 0], [40, 20, 12]), 160, 110, true);
+    const seen = comparePicture(bar, box([-30, 0, 0], [40, 20, 12]), 160, 110);
     expect(seen?.pictures).toHaveLength(2);
     expect(seen?.pictures[0]).not.toEqual(seen?.pictures[1]);
   });
@@ -334,7 +345,7 @@ describe("a picture of before and after", () => {
   it("is the same byte for byte as before", () => {
     const drawn = (before: ArrayBuffer, after: ArrayBuffer) => {
       const hash = createHash("sha256");
-      comparePicture(before, after, 320, 192, true)?.pictures.forEach((p) => hash.update(p));
+      comparePicture(before, after, 320, 192)?.pictures.forEach((p) => hash.update(p));
       return hash.digest("hex").slice(0, 16);
     };
     expect([
@@ -385,7 +396,85 @@ describe("a picture of before and after", () => {
   });
 
   it("is none without both meshes", () => {
-    expect(comparePicture(bar, new ArrayBuffer(0), 80, 60)).toBeNull();
-    expect(comparePicture(new ArrayBuffer(0), bar, 80, 60)).toBeNull();
+    for (const pictures of [comparePicture, besidePictures]) {
+      expect(pictures(bar, new ArrayBuffer(0), 80, 60)).toBeNull();
+      expect(pictures(new ArrayBuffer(0), bar, 80, 60)).toBeNull();
+    }
+  });
+});
+
+describe("the old and the new part beside each other", () => {
+  const [width, height] = [160, 110];
+  function beside(before: ArrayBuffer, after: ArrayBuffer): Uint8ClampedArray[] {
+    const seen = besidePictures(before, after, width, height);
+    if (!seen) throw new Error("no picture");
+    expect(seen.changed).toBe(true);
+    return seen.pictures;
+  }
+  // Where the part is in a picture, of one colour or of any: columns, rows, pixels.
+  function extent(pixels: Uint8ClampedArray, colour?: string) {
+    const found = { left: width, right: -1, top: height, bottom: -1, count: 0 };
+    for (let at = 0; at < width * height; at++) {
+      if (!pixels[4 * at + 3] || (colour && colourAt(pixels, at) !== colour)) continue;
+      const [x, y] = [at % width, Math.floor(at / width)];
+      found.left = Math.min(found.left, x);
+      found.right = Math.max(found.right, x);
+      found.top = Math.min(found.top, y);
+      found.bottom = Math.max(found.bottom, y);
+      found.count++;
+    }
+    return found;
+  }
+
+  it("have one scale and one side, also when the part grew at one end", () => {
+    const [was, is] = beside(bar, box([-30, 0, 0], [60, 20, 12]));
+    const [old, all, added] = [extent(was), extent(is), extent(is, "BLUE")];
+    // What stayed is in the same place in both: one end, and all of its rows there.
+    const near = (a: number, b: number) => expect(Math.abs(a - b)).toBeLessThanOrEqual(1);
+    near(old.left, all.left);
+    expect(all.right).toBeGreaterThan(old.right + 20);
+    expect(extent(was, "ORANGE").count).toBe(0);
+    expect(added.count).toBeGreaterThan(200);
+    // Only the new end is marked.
+    expect(added.left).toBeGreaterThan(old.left + 40);
+    // The old part does not fill its picture, as it would alone.
+    expect(old.right - old.left).toBeLessThan(0.8 * (all.right - all.left));
+  });
+
+  it("show a part that only moved in two places, as large as it was", () => {
+    const [was, is] = beside(bar, box([10, 0, 0], [70, 20, 12]));
+    const [from, to] = [extent(was), extent(is)];
+    for (const [a, b] of [
+      [from.right - from.left, to.right - to.left],
+      [from.bottom - from.top, to.bottom - to.top],
+    ])
+      expect(Math.abs(a - b)).toBeLessThanOrEqual(1);
+    expect(Math.abs(from.left - to.left)).toBeGreaterThan(20);
+    expect(extent(was, "ORANGE").count).toBeGreaterThan(100);
+    expect(extent(is, "BLUE").count).toBeGreaterThan(100);
+  });
+
+  it("have what goes only in the old one, and what is new only in the new one", () => {
+    const [was, is] = beside(
+      boxes(bar, box([-25, 5, 12], [-15, 15, 20])),
+      boxes(bar, box([15, 5, 12], [25, 15, 20])),
+    );
+    expect(extent(was, "ORANGE").count).toBeGreaterThan(50);
+    expect(extent(was, "BLUE").count).toBe(0);
+    expect(extent(is, "BLUE").count).toBeGreaterThan(50);
+    expect(extent(is, "ORANGE").count).toBe(0);
+  });
+
+  it("come as two pairs when one side does not show all that changed", () => {
+    const [front, back] = [box([-3, -3, 3], [3, 0, 6]), box([-3, 20, 3], [3, 23, 6])];
+    expect(beside(boxes(bar, back), boxes(bar, front))).toHaveLength(4);
+    expect(beside(bar, boxes(bar, front))).toHaveLength(2);
+  });
+
+  it("are drawn within the work that is allowed, or not at all", () => {
+    const many = boxes(...Array.from({ length: 200 }, (_, i) => box([0, 0, i], [90, 90, i + 1])));
+    const draw = (most: number) => besidePictures(bar, many, width, height, most);
+    expect(draw(200_000_000)?.pictures).toHaveLength(2);
+    expect(draw(1_000_000)).toBeNull();
   });
 });

@@ -5,6 +5,7 @@ import {
   appliedText,
   closedText,
   linkWarnings,
+  besideLegend,
   compareLegend,
   NO_PREVIEW,
   nextAnswers,
@@ -823,14 +824,16 @@ describe("a part of a question on the page", () => {
     // The room for both sides and the longest legend is there before anything is drawn.
     const compared = partHtml({ name: "a", lines: [], compare: true }, 0, "<canvas></canvas>");
     expect(compared.match(/<canvas>/g)).toHaveLength(2);
-    expect(compared).toContain(compareLegend(true, 2, true));
+    expect(compared).toContain(compareLegend(true));
   });
 
-  it("says that a change is shown from two sides", () => {
-    expect(compareLegend(true, 1)).not.toContain("Two sides");
-    expect(compareLegend(true, 1)).not.toContain("hidden");
-    expect(compareLegend(true, 1, true)).toContain("the edge of what is hidden");
-    expect(compareLegend(true, 2)).toContain("Two sides of the part.");
-    expect(compareLegend(false, 1)).toBe("No difference can be seen from outside.");
+  it("says what the colours of a change are, and that it is shown from two sides", () => {
+    expect(compareLegend(true)).toContain("the edge of what is hidden");
+    expect(compareLegend(true)).toContain("Two sides of the part.");
+    expect(besideLegend(true, 2)).toContain("blue is new");
+    expect(besideLegend(true, 2)).not.toMatch(/hidden|two sides/i);
+    expect(besideLegend(true, 4)).toContain("Two sides of the part.");
+    for (const none of [compareLegend(false), besideLegend(false, 2)])
+      expect(none).toBe("No difference can be seen from outside.");
   });
 });

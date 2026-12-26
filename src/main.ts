@@ -17,7 +17,7 @@ import {
   unsaid,
   writeNotes,
 } from "./notes";
-import { comparePicture, type Comparison, cutPictures, TooSlow } from "./picture";
+import { besidePictures, comparePicture, type Comparison, cutPictures, TooSlow } from "./picture";
 import { Press } from "./press";
 import { emptyText, filterProjects, projectHtml, updatable, usesDocument } from "./projects";
 import {
@@ -25,6 +25,7 @@ import {
   appliedText,
   linkWarnings,
   closedText,
+  besideLegend,
   compareLegend,
   nextAnswers,
   notKept,
@@ -1000,13 +1001,13 @@ async function drawPart(
   try {
     if (part.compare) {
       const [kept, next] = await Promise.all([meshes.kept(link), meshes.next(link)]);
-      const seen = comparePicture(kept, next, width, height, true);
+      const seen = comparePicture(kept, next, width, height);
       if (!seen) throw new Error("nothing to draw");
       seen.pictures.forEach((p, i) => putPicture(canvases[i], p));
       const legend = box.querySelector<HTMLElement>(".legend");
       if (!legend) return;
       legend.style.minHeight = `${legend.getBoundingClientRect().height}px`;
-      legend.textContent = compareLegend(seen.changed, seen.pictures.length, true);
+      legend.textContent = compareLegend(seen.changed);
       return;
     }
     const cuts = (part.options ?? []).flatMap((o) => (o.cut ? [o.cut] : []));
@@ -1272,15 +1273,18 @@ const inView = (e: HTMLElement): Promise<void> =>
     projectsInView.observe(e);
   });
 
-// What an update of a part would change, below its line in the list.
+// What an update of a part would change, below its line in the list: the part as the project
+// has it, and the version that waits.
 function showChange(box: HTMLElement, p: ProjectView): void {
   const link = p.links.find((l) => l.id === box.dataset.change);
   if (!link) return;
   const key = [p.path, p.modifiedMs, link.id, link.newest].join("\n");
   const show = (seen: Comparison | null) => {
     if (!seen) return press.whenReleased(`change ${key}`, () => box.remove());
-    const legend = compareLegend(seen.changed, seen.pictures.length);
-    box.innerHTML = `${seen.pictures.map(() => canvasHtml(CHANGE)).join("")}<span>${esc(legend)}</span>`;
+    const legend = besideLegend(seen.changed, seen.pictures.length);
+    const figure = (_: unknown, i: number) =>
+      `<figure>${canvasHtml(CHANGE)}<figcaption>${i % 2 ? "New" : "Old"}</figcaption></figure>`;
+    box.innerHTML = `${seen.pictures.map(figure).join("")}<span>${esc(legend)}</span>`;
     box.querySelectorAll("canvas").forEach((c, i) => putPicture(c, seen.pictures[i]));
   };
   const drawn = changesDrawn.get(key);
@@ -1294,7 +1298,7 @@ function showChange(box: HTMLElement, p: ProjectView): void {
     // Read again when the list is made the next time.
     if (!meshes) return show(null);
     const seen = await timed(key, () =>
-      comparePicture(...meshes, CHANGE.width, CHANGE.height),
+      besidePictures(...meshes, CHANGE.width, CHANGE.height),
     ).catch(() => undefined);
     if (seen !== undefined) changesDrawn.set(key, seen);
     for (const old of changesDrawn.keys()) if (changesDrawn.size > 60) changesDrawn.delete(old);

@@ -538,59 +538,91 @@ function changeViews(before: Float32Array, after: Float32Array, both: boolean, w
 }
 
 export interface Comparison {
-  // One, or two from different sides when one does not show all that changed.
   pictures: Uint8ClampedArray<ArrayBuffer>[];
   // Whether any of the change can be seen.
   changed: boolean;
 }
 
-// The part before and after, laid over each other: blue is new, orange is gone. Null
-// when one of the files is no mesh that can be drawn, or too much of one. `full`: from two sides, and with the
-// edges of what is hidden.
+function compare(
+  files: [ArrayBuffer, ArrayBuffer],
+  most: number,
+  draw: (before: Float32Array, after: Float32Array, work: Work) => Comparison,
+): Comparison | null {
+  const [before, after] = files.map(readStl);
+  return before && after && within(most, (work) => draw(before, after, work));
+}
+
+// The pixels of one part, each in the colour that `colour` has for it.
+function paintPart(drawn: Drawn, colour: (at: number) => Colour): Uint8ClampedArray<ArrayBuffer> {
+  const pixels = new Uint8ClampedArray(4 * drawn.triangle.length);
+  for (let at = 0; at < drawn.triangle.length; at++) {
+    if (drawn.triangle[at] < 0) continue;
+    const [paint, bright] = [colour(at), brightness(drawn, at)];
+    for (let k = 0; k < 3; k++) pixels[4 * at + k] = paint[k] * bright;
+    pixels[4 * at + 3] = 255;
+  }
+  return pixels;
+}
+
+// The old part and the new one beside each other, from the same side and in the same scale and
+// place: orange is what goes, blue is what is new. Two more, from another side, when one side
+// does not show all that changed. Null when one of the files is no mesh that can be drawn, or
+// more than `most` of work.
+export function besidePictures(
+  beforeFile: ArrayBuffer,
+  afterFile: ArrayBuffer,
+  width: number,
+  height: number,
+  most = ENOUGH,
+): Comparison | null {
+  return compare([beforeFile, afterFile], most, (before, after, work) => {
+    let changed = false;
+    const pictures = changeViews(before, after, false, work).flatMap((view) => {
+      const pair = drawPair(before, after, view, width, height, work);
+      const what = Array.from({ length: width * height }, (_, at) => change(pair, at));
+      changed ||= what.some((w) => w !== 0);
+      return [
+        paintPart(pair.before, (at) => (what[at] < 0 ? ORANGE : GREY)),
+        paintPart(pair.after, (at) => (what[at] > 0 ? BLUE : GREY)),
+      ];
+    });
+    return { pictures, changed };
+  });
+}
+
+// The part before and after, laid over each other: blue is new, orange is gone. From two
+// sides, and with the edges of what is hidden. Null as above.
 export function comparePicture(
   beforeFile: ArrayBuffer,
   afterFile: ArrayBuffer,
   width: number,
   height: number,
-  full = false,
 ): Comparison | null {
-  const [before, after] = [readStl(beforeFile), readStl(afterFile)];
-  if (!before || !after) return null;
-  return within(ENOUGH, (work) => compareMeshes(before, after, width, height, full, work));
-}
-
-function compareMeshes(
-  before: Float32Array,
-  after: Float32Array,
-  width: number,
-  height: number,
-  full: boolean,
-  work: Work,
-): Comparison {
-  let changed = false;
-  const pictures = changeViews(before, after, full, work).map((view) => {
-    const pair = drawPair(before, after, view, width, height, work);
-    const pixels = new Uint8ClampedArray(4 * width * height);
-    for (let at = 0; at < width * height; at++) {
-      if (pair.before.triangle[at] < 0 && pair.after.triangle[at] < 0) continue;
-      const what = change(pair, at);
-      changed ||= what !== 0;
-      const colour = what > 0 ? BLUE : what < 0 ? ORANGE : GREY;
-      const bright = brightness(what < 0 ? pair.before : pair.after, at);
-      for (let k = 0; k < 3; k++) pixels[4 * at + k] = colour[k] * bright;
-      pixels[4 * at + 3] = 255;
-    }
-    if (!full) return pixels;
-    const [box, { before: was, after: is }] = [pairFrame(before, after, view), pair];
-    const again = drawPart(before, view, width, height, box, work, is);
-    for (const [colour, edges] of [
-      [ORANGE, hiddenEdges(was, is, is.shares)],
-      [BLUE, hiddenEdges(is, was, again.shares)],
-    ] as const) {
-      changed ||= edges.length > 0;
-      for (const at of edges) pixels.set(colour, 4 * at);
-    }
-    return pixels;
+  return compare([beforeFile, afterFile], ENOUGH, (before, after, work) => {
+    let changed = false;
+    const pictures = changeViews(before, after, true, work).map((view) => {
+      const pair = drawPair(before, after, view, width, height, work);
+      const pixels = new Uint8ClampedArray(4 * width * height);
+      for (let at = 0; at < width * height; at++) {
+        if (pair.before.triangle[at] < 0 && pair.after.triangle[at] < 0) continue;
+        const what = change(pair, at);
+        changed ||= what !== 0;
+        const colour = what > 0 ? BLUE : what < 0 ? ORANGE : GREY;
+        const bright = brightness(what < 0 ? pair.before : pair.after, at);
+        for (let k = 0; k < 3; k++) pixels[4 * at + k] = colour[k] * bright;
+        pixels[4 * at + 3] = 255;
+      }
+      const [box, { before: was, after: is }] = [pairFrame(before, after, view), pair];
+      const again = drawPart(before, view, width, height, box, work, is);
+      for (const [colour, edges] of [
+        [ORANGE, hiddenEdges(was, is, is.shares)],
+        [BLUE, hiddenEdges(is, was, again.shares)],
+      ] as const) {
+        changed ||= edges.length > 0;
+        for (const at of edges) pixels.set(colour, 4 * at);
+      }
+      return pixels;
+    });
+    return { pictures, changed };
   });
-  return { pictures, changed };
 }
