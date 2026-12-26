@@ -563,6 +563,79 @@ describe("the old and the new part beside each other", () => {
     expect(extent(is, "BLUE").count).toBeGreaterThan(1000);
   });
 
+  // Without its last `n` triangles.
+  const without = (file: ArrayBuffer, n: number) => {
+    const out = file.slice(0, file.byteLength - 50 * n);
+    new DataView(out).setUint32(80, (out.byteLength - 84) / 50, true);
+    return out;
+  };
+  // The walls alone, without the two ends.
+  const tube = (y: number) => {
+    const p = (k: number, z: number) => {
+      const a = (Math.PI * (k % 24)) / 12;
+      return [10 * Math.cos(a), y + 10 * Math.sin(a), z];
+    };
+    return stl(
+      Array.from({ length: 48 }, (_, i) => {
+        const k = i >> 1;
+        return i % 2 ? [p(k, 0), p(k + 1, 30), p(k, 30)] : [p(k, 0), p(k + 1, 0), p(k + 1, 30)];
+      }),
+    );
+  };
+
+  it("have no colours when one of the two is open, as nothing says what is inside", () => {
+    const long = box([-30, 0, 0], [60, 20, 12]);
+    for (const [before, after] of [
+      [tube(0), tube(8)],
+      [without(bar, 2), long],
+      [bar, without(long, 1)],
+    ]) {
+      const seen = besidePictures(before, after, width, height);
+      expect(seen?.marked).toBe(false);
+      for (const pixels of seen?.pictures ?? []) {
+        expect(extent(pixels).count).toBeGreaterThan(300);
+        expect(extent(pixels, "GREY").count).toBe(extent(pixels).count);
+      }
+    }
+  });
+
+  it("have their colours also when bodies touch in an edge, or a zero has a sign", () => {
+    // Four triangles have that edge.
+    const two = (high: number) =>
+      boxes(box([-20, -20, -0], [-0, 0, 10]), box([0, 0, 0], [20, 20, high]));
+    const seen = besidePictures(two(10), two(15), width, height);
+    expect(seen).toMatchObject({ marked: true, changed: true });
+    expect(seen && extent(seen.pictures[1], "BLUE").count).toBeGreaterThan(100);
+  });
+
+  // Written down before open parts were told from others.
+  it("are the same byte for byte for closed parts", () => {
+    const rib = (y: number) => boxes(plate, box([-20, y, 4], [20, y + 4, 20]));
+    const drawn = (before: ArrayBuffer, after: ArrayBuffer) => {
+      const hash = createHash("sha256");
+      besidePictures(before, after, 320, 192)?.pictures.forEach((p) => hash.update(p));
+      return hash.digest("hex").slice(0, 16);
+    };
+    expect([
+      drawn(bar, box([-30, 2, 0], [40, 20, 9])),
+      drawn(rib(-10), rib(-2)),
+      drawn(bar, box([-40, 17, -10], [20, 37, 2])),
+    ]).toEqual(["f7c9c6f1241b29c2", "1ad1cdb16328927b", "328c18e6d383be8b"]);
+  });
+
+  // That one compares only what is seen, so it does not matter what is inside.
+  it("need no closed part when they are laid over each other", () => {
+    const [same, moved] = [0, 40].map((y) => comparePicture(tube(0), tube(y), width, height));
+    expect(same?.changed).toBe(false);
+    for (const pixels of same?.pictures ?? [])
+      expect(extent(pixels, "GREY").count).toBe(extent(pixels).count);
+    for (const pixels of moved?.pictures ?? []) {
+      expect(extent(pixels, "GREY").count).toBe(0);
+      for (const colour of ["BLUE", "ORANGE"])
+        expect(extent(pixels, colour).count).toBeGreaterThan(300);
+    }
+  });
+
   it("come as two pairs when one side does not show all that changed", () => {
     const [front, back] = [box([-3, -3, 3], [3, 0, 6]), box([-3, 20, 3], [3, 23, 6])];
     expect(beside(boxes(bar, back), boxes(bar, front))).toHaveLength(4);

@@ -185,6 +185,44 @@ function setNormal(out: [number, number, number], mesh: Float32Array, p: number)
   for (let k = 0; k < 3; k++) out[k] /= length;
 }
 
+// Spreads the bits of a whole number of 32 bits.
+function mixed(n: number): number {
+  let h = Math.imul(n ^ (n >>> 16), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  return h ^ (h >>> 16);
+}
+
+// Whether the surface has no open edge: then triangles run along each edge as often one way
+// as the other. Not "two triangles at each edge", as bodies that touch can share one. No table
+// of the edges: each adds a number for its way, and takes off the one for the other way.
+export function isClosed(mesh: Float32Array): boolean {
+  const bits = new Uint32Array(mesh.buffer, mesh.byteOffset, mesh.length);
+  // Two sums: that both are 0 by chance does not happen.
+  let one = 0;
+  let two = 0;
+  // There are two zeros.
+  const add = (sum: number, bit: number) =>
+    mixed((Math.imul(sum, 31) + (bit === 0x80000000 ? 0 : bit)) | 0);
+  const corner = (i: number) => add(add(add(1, bits[i]), bits[i + 1]), bits[i + 2]);
+  const addEdge = (a: number, b: number) => {
+    const there = mixed((Math.imul(a, 3) + b) | 0);
+    const back = mixed((Math.imul(b, 3) + a) | 0);
+    one = (one + there - back) | 0;
+    two = (two + mixed(there ^ 0x5bd1e995) - mixed(back ^ 0x5bd1e995)) | 0;
+  };
+  // As in `drawPart`: a call for each triangle, and no small arrays.
+  const addTriangle = (p: number) => {
+    const a = corner(p);
+    const b = corner(p + 3);
+    const c = corner(p + 6);
+    addEdge(a, b);
+    addEdge(b, c);
+    addEdge(c, a);
+  };
+  for (let p = 0; p < bits.length; p += 9) addTriangle(p);
+  return one === 0 && two === 0;
+}
+
 // 1 when its triangles face outwards, as they should, -1 when all face inwards.
 function outwards(mesh: Float32Array): number {
   let volume = 0;
@@ -579,6 +617,8 @@ export interface Comparison {
   pictures: Uint8ClampedArray<ArrayBuffer>[];
   // Whether any of the change can be seen.
   changed: boolean;
+  // Whether it has colours. Without them `changed` says nothing.
+  marked: boolean;
 }
 
 function compare(
@@ -604,7 +644,8 @@ function paintPart(drawn: Drawn, colour: (at: number) => Colour): Uint8ClampedAr
 
 // The old part and the new one beside each other, from the same side and in the same scale and
 // place: orange is where the new one has nothing, blue is where the old one had nothing. Two more, from another side, when one side
-// does not show all that changed. Null when one of the files is no mesh that can be drawn, or
+// does not show all that changed. Without colours when a part is open somewhere: then nothing
+// says where it has material. Null when one of the files is no mesh that can be drawn, or
 // more than `most` of work.
 export function besidePictures(
   beforeFile: ArrayBuffer,
@@ -615,8 +656,10 @@ export function besidePictures(
 ): Comparison | null {
   return compare([beforeFile, afterFile], most, (before, after, work) => {
     let changed = false;
+    const marked = isClosed(before) && isClosed(after);
     const pictures = changeViews(before, after, false, work).flatMap((view) => {
       const pair = drawPair(before, after, view, width, height, work);
+      if (!marked) return [pair.before, pair.after].map((drawn) => paintPart(drawn, () => GREY));
       const box = pairFrame(before, after, view);
       const again = drawPart(before, view, width, height, box, work, pair.after);
       const mark = (other: Drawn, colour: Colour) => (at: number) => {
@@ -630,12 +673,13 @@ export function besidePictures(
         paintPart(pair.after, mark(again, BLUE)),
       ];
     });
-    return { pictures, changed };
+    return { pictures, changed, marked };
   });
 }
 
 // The part before and after, laid over each other: blue is new, orange is gone. From two
-// sides, and with the edges of what is hidden. Null as above.
+// sides, and with the edges of what is hidden. It compares only what is seen, so a part may be
+// open. Null as above.
 export function comparePicture(
   beforeFile: ArrayBuffer,
   afterFile: ArrayBuffer,
@@ -667,7 +711,7 @@ export function comparePicture(
       }
       return pixels;
     });
-    return { pictures, changed };
+    return { pictures, changed, marked: true };
   });
 }
 

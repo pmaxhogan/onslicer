@@ -869,6 +869,11 @@ describe("a part of a question on the page", () => {
     expect(compareLegend(true)).toContain("the edge of what is hidden");
     expect(compareLegend(true)).toContain("Two sides of the part.");
     expect(besideLegend(true, 2)).toContain("blue is new");
+    // For a part of which nobody can say what is inside.
+    const unmarked = besideLegend(false, 2, false);
+    expect(unmarked).toMatch(/not marked/);
+    expect(unmarked).not.toMatch(/orange|blue|grey|no difference/i);
+    expect(besideLegend(true, 4, false)).toContain("Two sides of the part.");
     expect(besideLegend(true, 2)).not.toMatch(/hidden|two sides/i);
     expect(besideLegend(true, 4)).toContain("Two sides of the part.");
     for (const none of [compareLegend(false), besideLegend(false, 2)])

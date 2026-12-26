@@ -178,7 +178,8 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   engine only hands over meshes it has (`get_kept_mesh`, `get_new_mesh`), never asking Onshape for one, and a question opens
   before its pictures are drawn. They show the part in Onshape, not what an update will write, and the page says so.
 - A part with an update has its old and its new version beside each other in the list of projects, before anything is
-  updated (`besidePictures`): one side, scale and place for both, or they could not be compared. A question lays them over
+  updated (`besidePictures`): one side, scale and place for both, or they could not be compared. The colours say where
+  a part has material, so a mesh with a gap gets none, and a line says so (`isClosed`). A question lays them over
   each other (`comparePicture`). Without both meshes, or when drawing is too much work, the row is as without pictures.
 - The pictures on the create page: first what is on this computer (`get_item_thumb` without `mayAsk`, or drawn from an
   export of the same version, `get_part_mesh`), else one request per part, for rows in view only. With API keys only after a

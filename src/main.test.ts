@@ -796,6 +796,17 @@ describe("projects", () => {
     expect(one("#notes").textContent).toContain(error);
   });
 
+  it("say that the changes of an open part are not marked", async () => {
+    const open = mesh(20).slice(0, -50);
+    new DataView(open).setUint32(80, 3, true);
+    await start({ ...ofLinks(link(1)), get_new_mesh: () => open });
+    one("#view-projects").click();
+    await settle();
+    expect(all(".change canvas").length).toBeGreaterThan(1);
+    expect(one(".change span").textContent).toMatch(/not marked/);
+    expect(one(".change span").textContent).not.toMatch(/blue|orange/i);
+  });
+
   it("show nothing for a part that is up to date, and read no mesh of it", async () => {
     await start(ofLinks({ ...link(1), state: "current" }));
     one("#view-projects").click();

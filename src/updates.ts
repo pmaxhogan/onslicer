@@ -94,9 +94,12 @@ export function compareLegend(changed: boolean): string {
   return `Blue is new, orange is gone, grey is as before. ${lines} ${TWO_SIDES}`;
 }
 // Beside those in the list of projects (`besidePictures`).
-export function besideLegend(changed: boolean, pictures: number): string {
-  if (!changed) return NOTHING_SEEN;
-  return `Orange goes, blue is new, grey stays.${pictures > 2 ? ` ${TWO_SIDES}` : ""}`;
+export function besideLegend(changed: boolean, pictures: number, marked = true): string {
+  if (marked && !changed) return NOTHING_SEEN;
+  const colours = marked
+    ? "Orange goes, blue is new, grey stays."
+    : "The changes are not marked: the surface of this part has a gap.";
+  return `${colours}${pictures > 2 ? ` ${TWO_SIDES}` : ""}`;
 }
 
 // A part of a question. `canvas`: where pictures go, or empty without any. The one of a

@@ -1319,7 +1319,7 @@ function showChange(box: HTMLElement, p: ProjectView): void {
   const key = [p.path, p.modifiedMs, link.id, link.newest].join("\n");
   const show = (seen: Comparison | null) => {
     if (!seen) return press.whenReleased(`change ${key}`, () => box.remove());
-    const legend = besideLegend(seen.changed, seen.pictures.length);
+    const legend = besideLegend(seen.changed, seen.pictures.length, seen.marked);
     const figure = (_: unknown, i: number) =>
       `<figure>${canvasHtml(CHANGE)}<figcaption>${i % 2 ? "New" : "Old"}</figcaption></figure>`;
     box.innerHTML = `${seen.pictures.map(figure).join("")}<span>${esc(legend)}</span>`;
