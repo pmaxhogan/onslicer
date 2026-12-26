@@ -1120,6 +1120,21 @@ const CHANGE = { width: 320, height: 192 };
 // What was drawn already, as the list is made again often; the newest last.
 const changesDrawn = new Map<string, Comparison | null>();
 let changesQueue: Promise<unknown> = Promise.resolve();
+// A large part takes a moment to draw, so the project list only draws what is in view.
+const comesIntoView = new WeakMap<globalThis.Element, () => void>();
+const projectsInView = new IntersectionObserver((seen, observer) => {
+  for (const { target, isIntersecting } of seen) {
+    if (!isIntersecting) continue;
+    observer.unobserve(target);
+    comesIntoView.get(target)?.();
+  }
+});
+
+const inView = (e: HTMLElement): Promise<void> =>
+  new Promise((come) => {
+    comesIntoView.set(e, come);
+    projectsInView.observe(e);
+  });
 
 // What an update of a part would change, below its line in the list.
 function showChange(box: HTMLElement, p: ProjectView): void {
@@ -1135,7 +1150,7 @@ function showChange(box: HTMLElement, p: ProjectView): void {
   const drawn = changesDrawn.get(key);
   if (drawn !== undefined) return show(drawn);
   // One after the other, and none for a list that is gone by then.
-  changesQueue = changesQueue.then(async () => {
+  const draw = async () => {
     if (!box.isConnected) return;
     const meanwhile = changesDrawn.get(key);
     if (meanwhile !== undefined) return show(meanwhile);
@@ -1147,12 +1162,14 @@ function showChange(box: HTMLElement, p: ProjectView): void {
     for (const old of changesDrawn.keys()) if (changesDrawn.size > 60) changesDrawn.delete(old);
     show(seen);
     await new Promise((r) => setTimeout(r));
-  });
+  };
+  void inView(box).then(() => (changesQueue = changesQueue.then(draw)));
 }
 
 function renderProjects(): void {
   const list = $("#project-list");
   list.innerHTML = "";
+  projectsInView.disconnect();
   $("#doc-filter").hidden = !projectsOf;
   $("#doc-filter span").textContent = projectsOf ? `Projects made from ${projectsOf.name}` : "";
   if (!library) return;
@@ -1168,6 +1185,7 @@ function renderProjects(): void {
     fillThumb(row, async () => {
       const saved = await api.getProjectThumb(p.path, p.modifiedMs);
       if (saved) return saved;
+      await inView(row);
       const url = await api.getDrawnThumb(p.path, p.modifiedMs, () => drawFirst(p));
       if (url)
         row.title = "The slicer saved no picture of this project yet: this is one of its parts";
