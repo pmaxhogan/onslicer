@@ -825,13 +825,15 @@ mod tests {
         let body = json!({ "part": "a_2", "size_before": [], "size_after": [] });
         let asked =
             json!({ "link": "l_1", "mesh_file": "a.stl", "replaced_id": "0f", "replaced": [body] });
-        let mut answer = json!({ "contract": 5, "decision": { "unsure": [asked] } });
+        let named = json!({ "link": "l_2", "mesh_file": "b.stl", "same_name": [{ "id": "7a" }],
+            "reasons": ["same-name-other-shape"] });
+        let mut answer = json!({ "contract": 5, "decision": { "unsure": [asked, named] } });
         for (policy, kept) in [(json!(null), None), (json!({ "keep_backups": 3 }), Some(3))] {
             answer["policy"] = policy;
             let Outcome::Unsure { parts } = outcome(4, &answer) else {
                 panic!("not a question");
             };
-            assert_eq!(parts[0].backups, kept);
+            assert_eq!([parts[0].backups, parts[1].backups], [kept, kept]);
         }
     }
 

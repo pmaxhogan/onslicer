@@ -280,6 +280,24 @@ describe("a part that only has the name of the linked one", () => {
     expect(options?.[0].label).toBe("Decide later: leave it as it is for now");
   });
 
+  it("says where the project from before is, once however much is asked", () => {
+    const kept = "kept beside it, in .onslicer/backups";
+    const count = (text = "") => text.split(kept).length - 1;
+    const text = ask({ ...lid, backups: 5 })?.text;
+    expect(text).toContain(`A yes cannot be undone here, but the project from before is ${kept}`);
+    expect(text).toContain(", for the next 5 updates.");
+    expect(ask(lid)?.text).toContain(`${kept}.`);
+    const body = { part: "pin.stl_2", sizeBefore: [1, 1, 1], sizeAfter: [2, 2, 2] };
+    const pin = { ...unsure("pin"), replaced: [body], replacedId: "0f", backups: 5 };
+    const both = ask(pin, { ...lid, backups: 5 })?.text;
+    expect(count(both)).toBe(1);
+    // After both questions that it is about.
+    expect(both?.indexOf(kept)).toBeGreaterThan(both?.indexOf("has the name of a linked") ?? 0);
+    // Where an old cut was is no yes.
+    const where = { ...unsure("rod"), unclear: true, backups: 5 };
+    expect(count(ask(where)?.text)).toBe(0);
+  });
+
   it("is asked about one by one, and says what else is left", () => {
     const two = ask({ ...lid, sameName: [part("7a"), part("7b")] });
     expect(two?.parts).toHaveLength(2);
