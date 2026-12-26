@@ -1331,6 +1331,8 @@ pub mod tests {
         pub undecided: Vec<String>,
         /// The slicer has the project open.
         pub open: bool,
+        /// What `inspect` says of the parts that stayed old, for each link.
+        pub left: Vec<Value>,
     }
 
     impl FakeTool {
@@ -1349,6 +1351,9 @@ pub mod tests {
             if args[0] == "inspect" {
                 let mut seen = seen(Path::new(&args[1]), &self.deleted);
                 seen["open"] = json!({ "open": self.open, "pids": [] });
+                for (i, left) in self.left.iter().enumerate() {
+                    seen["links"][i]["left"] = left.clone();
+                }
                 for link in seen["links"].as_array_mut().unwrap() {
                     let file = link["mesh_file"].as_str().unwrap().to_string();
                     if self.undecided.contains(&file) {
@@ -2367,6 +2372,153 @@ pub mod tests {
             let done = update(&tool, &project, &[first], &Answers::default()).await;
             let done = done.unwrap();
             assert_eq!((done.updated, done.skipped), counts, "{done:?}");
+        }
+    }
+
+    // The next four wait for contract 7 of the project tool: until then nothing says
+    // that a part stayed old only because it has nothing but the shape of a linked one.
+
+    /// Stands where the command will be: `guids` are parts that stayed old when the
+    /// rest of `link` was updated, and the user wants them updated, too.
+    async fn update_left(
+        _tool: &impl Tool,
+        _project: &Path,
+        _link: &str,
+        _guids: &[&str],
+        _answers: &Answers,
+    ) -> Result<Updated, String> {
+        Err("waits for contract 7 of the project tool".into())
+    }
+
+    /// A project that keeps a mesh for its first link.
+    async fn with_left(dir: &Path, tool: &FakeTool) -> (PathBuf, String) {
+        let (project, first) = with_update(dir, tool).await;
+        let mut data = read_data(&project).unwrap().unwrap();
+        data["links"][0]["applied"]["src_entry"] = json!("Auxiliaries/x.stl");
+        let mesh = std::fs::read(project.with_file_name("JHD.stl")).unwrap();
+        let data = data.to_string();
+        let entries = [(LINK_ENTRY, data.as_bytes()), ("Auxiliaries/x.stl", &mesh)];
+        write_zip(&project, &entries);
+        let kept = crate::link::read_kept_mesh(&project, &first.link, Some("e:t1"));
+        assert_eq!(kept.unwrap(), Some(mesh));
+        tool.calls.lock().unwrap().clear();
+        (project, first.link)
+    }
+
+    fn left_part(guid: &str, id: &str) -> Value {
+        json!({ "object_id": 7, "part": 0, "guid": guid, "id": id, "name": "JHD.stl",
+            "object_name": "box", "reason": "unanswered", "by": "shape" })
+    }
+
+    /// Each call writes a backup, and only the last few are kept. The ids hold only
+    /// for the project that `inspect` saw.
+    #[tokio::test]
+    async fn all_left_copies_are_updated_in_one_call_after_one_look() {
+        for guids in [&["a", "b", "c"][..], &["b"]] {
+            let dir = TempDir::new();
+            // One id for two halves of a part.
+            let left = json!([
+                left_part("a", "1"),
+                left_part("b", "2"),
+                left_part("c", "2"),
+                left_part("d", "4")
+            ]);
+            // Its shape can fit parts of two links: the id is of this link.
+            let of_another = json!([left_part("a", "8"), left_part("b", "9")]);
+            let tool = FakeTool {
+                left: vec![left, of_another],
+                ..FakeTool::default()
+            };
+            let (project, link) = with_left(&dir.0, &tool).await;
+            let done = update_left(&tool, &project, &link, guids, &Answers::default()).await;
+            let done = done.unwrap();
+            assert!(matches!(done.outcome, Outcome::Done { .. }), "{done:?}");
+            let calls = tool.calls.lock().unwrap();
+            let commands: Vec<_> = calls.iter().map(|c| c[0].as_str()).collect();
+            assert_eq!(commands, ["inspect", "update"]);
+            let yes = calls[1].windows(2).filter(|a| a[0] == "--same-name");
+            let yes: Vec<_> = yes.map(|a| a[1].clone()).collect();
+            let ids = if guids.len() > 1 {
+                &["1", "2"][..]
+            } else {
+                &["2"]
+            };
+            let wanted: Vec<_> = ids.iter().map(|id| format!("{link}=yes:{id}")).collect();
+            assert_eq!(yes, wanted);
+        }
+    }
+
+    /// Another part of that link can wait for an answer. Nothing is written until then.
+    #[tokio::test]
+    async fn left_copies_are_sent_again_with_the_answer_to_a_question() {
+        let dir = TempDir::new();
+        let tool = FakeTool {
+            left: vec![json!([left_part("a", "1"), left_part("b", "2")])],
+            ..FakeTool::default()
+        };
+        let (project, link) = with_left(&dir.0, &tool).await;
+        let moved = json!({ "link": link, "mesh_file": "JHD.stl" });
+        *tool.answers.lock().unwrap() = vec![(4, json!({ "decision": { "moved": [moved] } }))];
+        let guids = ["a", "b"];
+        let asked = update_left(&tool, &project, &link, &guids, &Answers::default()).await;
+        let asked = asked.unwrap();
+        assert!(matches!(asked.outcome, Outcome::Moved { .. }), "{asked:?}");
+        let answers = Answers {
+            when_moved: Some("stay".into()),
+            project_state: asked.project_state,
+            ..Answers::default()
+        };
+        let done = update_left(&tool, &project, &link, &guids, &answers).await;
+        let done = done.unwrap();
+        assert!(matches!(done.outcome, Outcome::Done { .. }), "{done:?}");
+        let calls = tool.calls.lock().unwrap();
+        let last = calls.last().unwrap();
+        for pair in [
+            ["--when-moved", "stay"],
+            ["--same-name", &format!("{link}=yes:1")],
+            ["--same-name", &format!("{link}=yes:2")],
+        ] {
+            assert!(last.windows(2).any(|a| a == pair), "{pair:?}: {last:?}");
+        }
+    }
+
+    /// All or nothing, before anything is sent.
+    #[tokio::test]
+    async fn a_left_copy_that_is_not_as_the_list_showed_it_stops_the_call() {
+        let without = |key: &str| {
+            let mut part = left_part("b", "2");
+            part.as_object_mut().unwrap().remove(key);
+            json!([left_part("a", "1"), part])
+        };
+        let twice = json!([
+            left_part("a", "1"),
+            left_part("b", "2"),
+            left_part("b", "3")
+        ]);
+        let mut other_reason = json!([left_part("a", "1"), left_part("b", "2")]);
+        other_reason[1]["reason"] = json!("not-clear");
+        let changed = "Changed";
+        for (case, left, wanted) in [
+            ("gone", json!([left_part("a", "1")]), changed),
+            ("not only the shape", without("by"), changed),
+            ("another reason", other_reason, changed),
+            ("without an id", without("id"), "Refused"),
+            ("two ids", twice, "Refused"),
+        ] {
+            let dir = TempDir::new();
+            let tool = FakeTool {
+                left: vec![left],
+                ..FakeTool::default()
+            };
+            let (project, link) = with_left(&dir.0, &tool).await;
+            let before = std::fs::read(&project).unwrap();
+            let done = update_left(&tool, &project, &link, &["a", "b"], &Answers::default()).await;
+            let done = done.unwrap_or_else(|e| panic!("{case}: {e}"));
+            let outcome = format!("{:?}", done.outcome);
+            assert!(outcome.starts_with(wanted), "{case}: {outcome}");
+            let calls = tool.calls.lock().unwrap();
+            assert!(calls.iter().all(|c| c[0] == "inspect"), "{case}: {calls:?}");
+            assert!(std::fs::read(&project).unwrap() == before, "{case}");
         }
     }
 

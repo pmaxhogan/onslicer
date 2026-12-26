@@ -575,6 +575,43 @@ pub mod tests {
         assert!(parse(&json!({ "schema": SCHEMA })).is_err());
     }
 
+    /// Waits for contract 7 of the project tool. The list never starts the tool, so
+    /// all that a button needs comes out of the file, the name of the object as it
+    /// is now.
+    #[test]
+    fn a_left_part_says_why_it_is_there_and_in_which_object() {
+        let dir = TempDir::new();
+        let file = dir.0.join("a.3mf");
+        let mut link = link_json("l_1", &source(), "e:t2", "abc");
+        link["bind"]["left"] = json!([
+            { "guid": "g1", "name": "a.stl", "reason": "unanswered", "by": "shape" },
+            { "guid": "g2", "name": "a.stl" }]);
+        let data = json!({ "schema": SCHEMA, "project_id": "p_1", "links": [link] }).to_string();
+        let object = |id: u32, name: &str, guid: &str| {
+            format!(
+                "<object id=\"{id}\"><metadata key=\"name\" value=\"{name}\"/>\
+                 <part id=\"1\" uuid=\"{guid}\"><metadata key=\"name\" value=\"a.stl\"/></part></object>"
+            )
+        };
+        let parts = object(1, "box", "g0") + &object(2, "box &amp; lid", "g1");
+        let parts = parts + &object(3, "pin", "g2");
+        write_zip(
+            &file,
+            &[
+                (LINK_ENTRY, data.as_bytes()),
+                (PARTS_ENTRY, parts.as_bytes()),
+            ],
+        );
+        let left = serde_json::to_value(&read(&file).unwrap().unwrap().links[0].left).unwrap();
+        assert_eq!(left.as_array().unwrap().len(), 2);
+        let of = |i: usize| ["reason", "by", "object"].map(|key| left[i][key].clone());
+        assert_eq!(
+            of(0),
+            [json!("unanswered"), json!("shape"), json!("box & lid")]
+        );
+        assert_eq!(of(1), [Value::Null, Value::Null, json!("pin")]);
+    }
+
     #[test]
     fn a_picture_from_before_an_update() {
         let dir = TempDir::new();

@@ -773,6 +773,94 @@ describe("projects", () => {
       expect(one("#toast").className).toBe("");
     });
 
+  // Waits for contract 7 of the project tool, as in projects.test.ts.
+  describe("with parts that stayed old", () => {
+    const old = (n: number) => ({
+      guid: `g${n}`,
+      name: "lid.stl",
+      object: `box ${n}`,
+      reason: "unanswered",
+      by: "shape",
+    });
+    const answer = (outcome: object, more: object = {}) => ({
+      updated: 0,
+      copies: 0,
+      pieces: 0,
+      skipped: 0,
+      warnings: [],
+      refused: [],
+      problems: [],
+      outcome,
+      projectState: null,
+      ...more,
+    });
+    const button = (text: string) => {
+      const found = all(".project button").find((b) => b.textContent === text);
+      if (!found) throw new Error(`no button "${text}"`);
+      return found;
+    };
+    const open = async (update_left: Answer) => {
+      const view = ofLinks({ ...link(1), state: "current", left: [1, 2, 3].map(old) });
+      await start({ ...view, update_left });
+      one("#view-projects").click();
+      await settle();
+    };
+
+    it("sends all of them in one call", async () => {
+      await open(() => answer({ kind: "done", warnings: [] }, { pieces: 3 }));
+      button("Update these 3, too").click();
+      await settle();
+      expect(asked("update_left").map((c) => c.args)).toMatchObject([
+        { path: "/lib/box/box.3mf", link: "l1", guids: ["g1", "g2", "g3"] },
+      ]);
+      expect(asked("update_project")).toHaveLength(0);
+      // Pieces that cannot be put together to parts are not copies.
+      expect(one("#toast").textContent).toContain("3 pieces");
+      expect(one("#toast").textContent).not.toContain("cop");
+    });
+
+    it("sends them again with the answer to a question about another part", async () => {
+      const parts = [{ link: "l1", meshFile: "lid 1.stl", cut: false, stay: "s", follow: "f" }];
+      let first = true;
+      await open(() => {
+        const outcome = first ? { kind: "moved", parts } : { kind: "done", warnings: [] };
+        first = false;
+        return answer(outcome, { projectState: "s1" });
+      });
+      button("Update these 3, too").click();
+      await settle();
+      expect(one("#question").matches("[open]")).toBe(true);
+      one("#question-0").click();
+      await settle();
+      const guids = ["g1", "g2", "g3"];
+      expect(asked("update_left").map((c) => c.args)).toMatchObject([
+        { guids },
+        { guids, answers: { whenMoved: "stay", projectState: "s1" } },
+      ]);
+    });
+
+    it("says that the list is old, and reads it again", async () => {
+      await open(() => answer({ kind: "changed" }));
+      const lists = asked("list_projects").length;
+      button("Update these 3, too").click();
+      await settle();
+      expect(one("#toast").textContent).toBe("The project has changed. Look at the list again.");
+      expect(asked("list_projects").length).toBeGreaterThan(lists);
+      expect(asked("update_left")).toHaveLength(1);
+    });
+
+    it("names the one that was refused, and lets the others be taken one by one", async () => {
+      const no = "lid in box 2: its cut cannot be made in the new version";
+      await open(() => answer({ kind: "refused", reasons: [no] }));
+      button("Update these 3, too").click();
+      await settle();
+      expect(one("#notes").textContent).toContain(no);
+      button("Update this one, too").click();
+      await settle();
+      expect(asked("update_left").map((c) => c.args.guids)).toEqual([["g1", "g2", "g3"], ["g1"]]);
+    });
+  });
+
   // Enough work that the clock is looked at.
   const large = { get_kept_mesh: () => mesh(10, 400), get_new_mesh: () => mesh(20, 400) };
   // A clock that jumps as often as told: each time a drawing takes too long.

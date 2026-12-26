@@ -76,6 +76,55 @@ describe("filterProjects", () => {
   });
 });
 
+// Waits for contract 7 of the project tool: until then nothing says that a part stayed old
+// only because it has nothing but the shape of the linked one (`by`).
+describe("parts that stayed old and can be updated, too", () => {
+  const left = (n: number, more: object = {}) => ({
+    guid: `g${n}`,
+    name: "shell.stl",
+    object: `box <${n}>`,
+    reason: "unanswered",
+    by: "shape",
+    ...more,
+  });
+  const shown = (...parts: object[]) =>
+    projectHtml(project("x", [{ ...link({}), left: parts as LinkView["left"] }]), "x");
+  const count = (html: string, text: string) => html.split(text).length - 1;
+  const ONE = "Update this one, too";
+  const ALL = /Update these (\d+), too/g;
+
+  it("have one button for all that only have the shape, and keep their own", () => {
+    const html = shown(
+      ...[1, 2, 3].map((n) => left(n)),
+      // Another part can have this name, and a yes is for this one alone.
+      left(4, { by: undefined }),
+      left(5, { by: "something new" }),
+      // A yes cannot work for these.
+      left(6, { reason: "not-clear" }),
+      left(7, { reason: undefined, by: undefined }),
+    );
+    expect([...html.matchAll(ALL)].map((m) => m[1])).toEqual(["3"]);
+    expect(count(html, ONE)).toBe(5);
+  });
+
+  it("have their names before the button, as another part can have that shape", () => {
+    const html = shown(left(1), left(2), left(3));
+    const button = html.search(ALL);
+    expect(button).toBeGreaterThan(-1);
+    for (const n of [1, 2, 3]) {
+      const at = html.indexOf(`shell in box &lt;${n}&gt;`);
+      expect(at).toBeGreaterThan(-1);
+      expect(at).toBeLessThan(button);
+    }
+  });
+
+  it("have no button for all when there is one", () => {
+    const html = shown(left(1), left(2, { by: undefined }));
+    expect(html).not.toMatch(ALL);
+    expect(count(html, ONE)).toBe(2);
+  });
+});
+
 it("says when the picture is from before an update", () => {
   expect(projectHtml(box, "x")).not.toContain("picture");
   expect(projectHtml({ ...box, pictureOld: true }, "x")).toContain(
