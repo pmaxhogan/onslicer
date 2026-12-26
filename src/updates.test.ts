@@ -85,12 +85,26 @@ describe("an old cut that can be read in several ways", () => {
     expect(apart?.lines).toHaveLength(1);
     expect(apart?.lines[0]).toContain("none of these places is right: leave the part as it is, or");
     expect(apart?.lines[0]).toContain("delete the pieces in the slicer, save, and update again.");
+    expect(apart?.lines[0]).toContain("send the part again instead.");
     // What is offered stays the same.
     expect(apart?.options).toHaveLength(5);
     expect(apart?.options?.map((o) => o.first)).toEqual([false, false, false, false, true]);
     // One place for both, or only one half that fits in more than one.
     expect(about(["bar_A", "bar_B"], ["bar_A"], ["bar_B"])?.lines).toEqual([]);
     expect(about(["bar_B"], ["bar_B"])?.lines).toEqual([]);
+    // With two cuts, every piece has places of its own.
+    expect(about(["bar_A"], ["bar_B"], ["bar_C"])?.lines).toEqual([]);
+  });
+
+  it("proposes no likely place when none fits both halves", () => {
+    const readings = [reading(1, true, ["bar_A"]), reading(2, true, ["bar_B"]), reading(3)];
+    const first = (n: number) => {
+      const part = ask({ ...bar, readings: readings.slice(0, n) })?.parts[0];
+      return part?.options?.map((o) => o.first);
+    };
+    expect(first(2)).toEqual([false, false, true]);
+    // The third one fits both.
+    expect(first(3)).toEqual([true, false, false, false]);
   });
 
   it("cannot be answered when nobody can tell", () => {

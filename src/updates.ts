@@ -60,7 +60,8 @@ function readingOptions(part: UnsurePart): Option[] {
   const { link, readings } = part;
   const likely = readings.find((r) => r.likely);
   // With more questions about the same file all of it waits until the user picks.
-  const waits = !likely || Boolean(part.sameName?.length || part.replaced?.length);
+  const waits =
+    !likely || fitsNoneTogether(part) || Boolean(part.sameName?.length || part.replaced?.length);
   const pieces = new Set(readings.map((r) => r.pieces.join(", ")));
   return [
     ...readings.map((r) => ({
@@ -75,12 +76,12 @@ function readingOptions(part: UnsurePart): Option[] {
   ];
 }
 
-// Whether each place fits only one of the pieces, although there are more. A cut
-// has the same place for both sides, so the mesh that the project keeps may not be
-// the one that was cut. A hint and no proof.
+// Whether each place fits only one of the two pieces. A cut has the same place for
+// both sides, so the mesh that the project keeps may not be the one that was cut. A
+// hint and no proof. Not for more pieces: after two cuts each has places of its own.
 function fitsNoneTogether({ readings }: UnsurePart): boolean {
   const all = new Set(readings.flatMap((r) => r.pieces));
-  return all.size > 1 && readings.every((r) => new Set(r.pieces).size < 2);
+  return all.size === 2 && readings.every((r) => new Set(r.pieces).size < 2);
 }
 
 // Never proposes that it is the same: only the user can know.
@@ -321,7 +322,8 @@ export function question(outcome: Outcome, oneAnswer = false): Question | null {
                   "No place fits more than one piece, so the part in the project may be newer " +
                     "than the pieces. Then none of these places is right: leave the part as it " +
                     "is, or delete the pieces in the slicer, save, and update again. The update " +
-                    "does not bring them back.",
+                    "does not bring them back. If nothing from that file is left in the project " +
+                    "then, send the part again instead.",
                 ]
               : []),
           ],
