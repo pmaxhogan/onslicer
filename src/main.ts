@@ -419,6 +419,7 @@ async function openSend(entry: Entry, part: Part | null): Promise<boolean> {
   sendView?.disconnect();
   $("#send-pictures").hidden = true;
   if (pictured) showSendPictures(sending);
+  updateMeta().catch(() => {});
   fillSendTargets(doc);
   sendError(projectTool.missing);
   updateSendForm();
@@ -1024,7 +1025,8 @@ async function askQuestion(name: string, asked: Question, meshes?: Meshes): Prom
 
 // The pictures of the parts that can be sent, for the rows in view: what is on this
 // computer, else from Onshape. Where its calls are limited, only after a click.
-function showSendPictures({ doc, el, configuration, rows }: Sending): void {
+function showSendPictures(opened: Sending): void {
+  const { doc, el, configuration, rows } = opened;
   const list = $("#send-parts");
   const button = $<HTMLButtonElement>("#send-pictures");
   const parts = new Map(
@@ -1045,6 +1047,8 @@ function showSendPictures({ doc, el, configuration, rows }: Sending): void {
   // Label and click are changed together: a click costs what the button says.
   const showOffer = () =>
     press.whenReleased("send pictures", () => {
+      // A slow look for a picture can end after the page was opened for something else.
+      if (sending !== opened) return;
       const now = offer.now();
       button.hidden = !now;
       if (!now) return;

@@ -400,10 +400,20 @@
         grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
         gap: 4px 12px;
       }
-      /* Answers without pictures of their own stand below the one of the part. */
-      #question-parts .pictured:not(:has(label canvas)) > .choice:has(label),
       #question-parts .pictured > :not(.choice) {
         grid-column: 1 / -1;
+      }
+      /* Answers without pictures of their own stand beside the one of the part. */
+      #question-parts .pictured:has(label):not(:has(label canvas)) {
+        grid-template-columns: 240px 1fr;
+        grid-auto-flow: dense;
+      }
+      #question-parts .pictured:has(label):not(:has(label canvas)) > .choice {
+        grid-column: 2;
+      }
+      #question-parts .pictured:has(label):not(:has(label canvas)) > .choice:has(> canvas) {
+        grid-column: 1;
+        grid-row: span 3;
       }
       /* To be seen without scrolling, the places come before what is said of them, but not
          before a caution. */
@@ -782,9 +792,10 @@
       #send .dlg-body {
         max-height: 84vh;
       }
+      /* Shrinks in a low window, so that the buttons stay in view. */
       #send-parts {
-        flex: none;
-        max-height: 30vh;
+        min-height: 52px;
+        max-height: 34vh;
         overflow-y: auto;
         border: 1px solid var(--border);
         border-radius: 8px;
