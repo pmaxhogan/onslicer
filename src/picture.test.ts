@@ -620,6 +620,20 @@ describe("the old and the new part beside each other", () => {
     }
   });
 
+  it("have no colours when a body inside out is hidden, but in what is compared", () => {
+    const base = box([-30, -20, 0], [30, 20, 12]);
+    const small = box([3, 4, 8], [10, 14, 17]);
+    const before = boxes(base, box([0, -15, 12], [5, 15, 27]), small);
+    // The new rib is in front of it.
+    const rib = box([7, -15, 12], [12, 15, 22]);
+    expect(besidePictures(before, boxes(base, rib, small), width, height)?.marked).toBe(true);
+    const insideOut = turned(small, () => true);
+    const seen = besidePictures(before, boxes(base, rib, insideOut), width, height);
+    expect(seen?.marked).toBe(false);
+    for (const pixels of seen?.pictures ?? [])
+      expect(extent(pixels, "GREY").count).toBe(extent(pixels).count);
+  });
+
   it("have their colours with a hollow in the part, or all of it inside out", () => {
     // The faces of a hollow look the other way than those outside.
     const hollow = turned(box([-5, 5, 3], [5, 15, 8]), () => true);

@@ -223,9 +223,10 @@ export function isClosed(mesh: Float32Array): boolean {
   return one === 0 && two === 0;
 }
 
-// Whether a body in it is inside out: then its inner side is seen, and nothing else shows that,
-// as the faces of a hollow in a part look the other way, too. A few pixels are the edge of a part.
-function isInsideOut(mesh: Float32Array, { triangle }: Drawn, { to }: View): boolean {
+// Whether a body in it is inside out: then its inner side is seen, or where it is hidden, more
+// bodies end than begin. That its faces look the other way says nothing: those of a hollow do, too.
+// A few pixels are the edge of a part.
+function isInsideOut(mesh: Float32Array, { triangle, bodies }: Drawn, { to }: View): boolean {
   const outside = outwards(mesh);
   const normal: [number, number, number] = [0, 0, 0];
   let inner = 0;
@@ -234,7 +235,9 @@ function isInsideOut(mesh: Float32Array, { triangle }: Drawn, { to }: View): boo
     setNormal(normal, mesh, 9 * t);
     if (outside * dot(normal, to) < 0) inner++;
   }
-  return inner > 3;
+  let ended = 0;
+  for (const count of bodies) if (count < 0) ended++;
+  return Math.max(inner, ended) > 3;
 }
 
 // 1 when its triangles face outwards, as they should, -1 when all face inwards.
@@ -657,10 +660,10 @@ function paintPart(drawn: Drawn, colour: (at: number) => Colour): Uint8ClampedAr
 }
 
 // The old part and the new one beside each other, from the same side and in the same scale and
-// place: orange is where the new one has nothing, blue is where the old one had nothing. Two more, from another side, when one side
-// does not show all that changed. Without colours when a part is open somewhere, or inside out:
-// then nothing says where it has material. Null when one of the files is no mesh that can be drawn, or
-// more than `most` of work.
+// place: orange is where the new one has nothing, blue is where the old one had nothing. Two more,
+// from another side, when one side does not show all that changed. Without colours when a part is
+// open somewhere, or inside out: then nothing says where it has material. Null when one of the
+// files is no mesh that can be drawn, or more than `most` of work.
 export function besidePictures(
   beforeFile: ArrayBuffer,
   afterFile: ArrayBuffer,
@@ -670,17 +673,18 @@ export function besidePictures(
 ): Comparison | null {
   return compare([beforeFile, afterFile], most, (before, after, work) => {
     let changed = false;
-    const pairs = changeViews(before, after, false, work).map((view) => ({
-      view,
-      pair: drawPair(before, after, view, width, height, work),
-    }));
-    const isSound = ({ view, pair }: (typeof pairs)[number]) =>
-      !isInsideOut(before, pair.before, view) && !isInsideOut(after, pair.after, view);
-    const marked = isClosed(before) && isClosed(after) && pairs.every(isSound);
-    const pictures = pairs.flatMap(({ view, pair }) => {
-      if (!marked) return [pair.before, pair.after].map((drawn) => paintPart(drawn, () => GREY));
+    const closed = isClosed(before) && isClosed(after);
+    const pairs = changeViews(before, after, false, work).map((view) => {
+      const pair = drawPair(before, after, view, width, height, work);
+      if (!closed) return { pair, again: pair.before, sound: false };
       const box = pairFrame(before, after, view);
       const again = drawPart(before, view, width, height, box, work, pair.after);
+      const sound = !isInsideOut(before, again, view) && !isInsideOut(after, pair.after, view);
+      return { pair, again, sound };
+    });
+    const marked = pairs.every(({ sound }) => sound);
+    const pictures = pairs.flatMap(({ pair, again }) => {
+      if (!marked) return [pair.before, pair.after].map((drawn) => paintPart(drawn, () => GREY));
       const mark = (other: Drawn, colour: Colour) => (at: number) => {
         if (isThereToo(other, at)) return GREY;
         changed = true;
