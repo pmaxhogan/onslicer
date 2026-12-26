@@ -669,7 +669,7 @@ async fn find_changes(
     let mut now = data::tracked_docs(app).await?;
     let mut followed = now.clone();
     let checks = app.state::<Checks>();
-    let mut near = vec![];
+    let (mut near, mut far) = (vec![], vec![]);
     for (path, link) in links {
         let docs = updates::documents(&link).map(String::from);
         if all || checks.is_open(&path) {
@@ -678,6 +678,7 @@ async fn find_changes(
             near.push(link);
         } else {
             followed.extend(docs);
+            far.push(link);
         }
     }
     let data::Newest {
@@ -687,7 +688,13 @@ async fn find_changes(
     } = data::newest_docs(app, &followed, &now, background).await?;
     let exports = data::check_exports(app, &docs, background).await?;
     let dir = pinned::cache_dir(app)?;
-    problems.extend(updates::fetch(&pinned::Live(app), &dir, &near, &docs, background).await);
+    let onshape = pinned::Live(app);
+    problems.extend(updates::fetch(&onshape, &dir, &near, &docs, background).await);
+    for why in updates::still_wrong(&onshape, &dir, &far).await {
+        if !problems.contains(&why) {
+            problems.push(why);
+        }
+    }
     Ok(FoundChanges {
         asked,
         problems,

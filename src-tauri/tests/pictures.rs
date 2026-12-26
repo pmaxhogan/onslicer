@@ -165,19 +165,11 @@ fn answer(path: &str, port: u16) -> Option<Vec<u8>> {
 
 const SHARED: &str = "shared";
 
-/// A project in the library, made here, with a part of the shared document.
-fn project_of_shared(data: &Path) {
-    let source = json!({
-        "kind": "part", "document_id": SHARED, "document_name": "n", "wvm": "w", "wvm_id": "w1",
-        "element_id": "plain", "element_name": "plain", "element_type": "PARTSTUDIO",
-        "part_id": "P", "part_name": "lid", "body_type": "solid",
-    });
-    let link = json!({
-        "id": "l_1", "source": source, "request_key": "rk_1", "mesh_file": "lid.stl",
-        "applied": { "sig": "e:t1", "fp": { "cad": "c" } },
-        "bind": { "guids": ["g1"], "object_names": [], "pieces": [] },
-    });
-    let links = json!({ "schema": "onslicer.link/1", "project_id": "p_1", "links": [link] });
+/// A project in the library, made here, with a part "lid" of each document, and
+/// the state of its tab that the part is from. It is "t1" by now.
+fn project_of(data: &Path, links: &[(&str, &str)]) {
+    let links: Vec<_> = links.iter().map(|(doc, tab)| link(doc, tab)).collect();
+    let links = json!({ "schema": "onslicer.link/1", "project_id": "p_1", "links": links });
     let folder = data.join("library").join("box");
     std::fs::create_dir_all(&folder).unwrap();
     let project = folder.join("box.3mf");
@@ -194,6 +186,20 @@ fn project_of_shared(data: &Path) {
     zip.finish().unwrap();
     let known = json!([project]).to_string();
     std::fs::write(data.join("known-projects.json"), known).unwrap();
+}
+
+fn link(doc: &str, tab: &str) -> Value {
+    let source = json!({
+        "kind": "part", "document_id": doc, "document_name": "n", "wvm": "w", "wvm_id": "w1",
+        "element_id": "plain", "element_name": "plain", "element_type": "PARTSTUDIO",
+        "part_id": "P", "part_name": "lid", "body_type": "solid",
+    });
+    json!({
+        "id": format!("l_{doc}"), "source": source, "request_key": format!("rk_{doc}"),
+        "mesh_file": format!("{doc}.stl"),
+        "applied": { "sig": format!("e:{tab}"), "fp": { "cad": "c" } },
+        "bind": { "guids": ["g1"], "object_names": [], "pieces": [] },
+    })
 }
 
 struct Engine {
@@ -481,7 +487,7 @@ fn a_check_ends_a_pause_only_when_onshape_takes_requests_again() {
 fn a_check_that_asks_nothing_says_nothing_new() {
     let onshape = Onshape::start();
     let engine = Engine::start_with(&onshape, "asks-nothing", "1");
-    project_of_shared(&engine.data);
+    project_of(&engine.data, &[(SHARED, "t1")]);
     engine.sign_in(false);
     let seen = engine.wait_for(|s| s["lastCheck"].is_string());
     let later = engine.two_checks_later();
@@ -499,6 +505,43 @@ fn a_check_that_asks_nothing_says_nothing_new() {
     engine.call("check_projects", json!({})).unwrap();
     assert_eq!(engine.status()["error"], Value::Null);
     assert_eq!(engine.two_checks_later()["error"], Value::Null);
+}
+
+/// The checks in between ask for the list here, and for nothing else.
+#[test]
+fn what_is_wrong_is_said_until_it_is_asked_for_again() {
+    let onshape = Onshape::start();
+    let engine = Engine::start_with(&onshape, "still-wrong", "1");
+    project_of(&engine.data, &[("d1", "t1"), (SHARED, "t1")]);
+    onshape.refuse("/documents/shared", 404);
+    engine.sign_in(false);
+    let error = |status: &Value| status["error"].as_str().unwrap_or_default().to_string();
+    let seen = engine.wait_for(|s| error(s).contains("document 404"));
+    let later = engine.two_checks_later();
+    assert_eq!(later["error"], seen["error"]);
+    assert_ne!(later["lastCheck"], seen["lastCheck"]);
+    drop(engine);
+
+    // The tabs of one document cannot be read, and there is no STL of the other's part.
+    let engine = Engine::start_with(&onshape, "still-wrong", "1");
+    project_of(&engine.data, &[("d1", "t1"), ("d2", "t0")]);
+    onshape.refuse("/d/d1/", 500);
+    engine.sign_in(false);
+    let seen = engine.wait_for(|s| error(s).contains("500"));
+    let [tabs, part] = ["d1: ", "lid: "].map(|what| {
+        let line = error(&seen)
+            .lines()
+            .find(|l| l.starts_with(what))
+            .map(String::from);
+        line.unwrap_or_else(|| panic!("{what}{seen}"))
+    });
+    assert_eq!(error(&seen).lines().count(), 2, "{seen}");
+    let later = error(&engine.two_checks_later());
+    assert!(later.contains(&tabs) && later.contains(&part), "{later}");
+    onshape.take_all();
+    engine.call("check_projects", json!({})).unwrap();
+    assert_eq!(error(&engine.status()), part);
+    assert_eq!(error(&engine.two_checks_later()), part);
 }
 
 #[test]

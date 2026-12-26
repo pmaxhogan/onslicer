@@ -178,20 +178,25 @@ fn failures() -> MutexGuard<'static, SaveFailures> {
     FAILURES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Why the last try of a key failed.
-static REASONS: LazyLock<Mutex<BTreeMap<String, String>>> = LazyLock::new(Mutex::default);
+/// By key: the state at which its last try failed, and why.
+static REASONS: LazyLock<Mutex<BTreeMap<String, (String, String)>>> = LazyLock::new(Mutex::default);
 
 /// Why `key` failed at the state `sig`, while it is too early to try again.
 pub fn held_back(key: &str, sig: &str) -> Option<String> {
     let due = failures().due(key, Some(sig), Instant::now());
     let reasons = REASONS.lock().unwrap_or_else(|e| e.into_inner());
-    (!due).then(|| reasons.get(key).cloned().unwrap_or_default())
+    (!due).then(|| reasons.get(key).cloned().unwrap_or_default().1)
+}
+
+/// The state at which the last try of `key` failed, and why, if it did.
+fn failure(key: &str) -> Option<(String, String)> {
+    let reasons = REASONS.lock().unwrap_or_else(|e| e.into_inner());
+    reasons.get(key).cloned()
 }
 
 /// Why the last try of `key` failed, if it did.
 pub fn last_failure(key: &str) -> Option<String> {
-    let reasons = REASONS.lock().unwrap_or_else(|e| e.into_inner());
-    reasons.get(key).cloned()
+    failure(key).map(|(_, why)| why)
 }
 
 /// Remembers how a try went, and gives back the reason of a failure.
@@ -204,7 +209,7 @@ pub fn tried<T>(key: &str, sig: &str, what: &str, result: Result<T, String>) -> 
         })
         .map_err(|e| {
             let text = format!("{what}: {e}");
-            reasons.insert(key.into(), text.clone());
+            reasons.insert(key.into(), (sig.into(), text.clone()));
             failures().failed(key, Some(sig.into()), false, Instant::now());
             text
         })
@@ -273,12 +278,9 @@ pub async fn fetch(
     let snapshots = snapshots(remote, dir, links, docs, patient, &mut problems).await;
     let mut due: BTreeMap<String, (Source, String)> = BTreeMap::new();
     for link in links.iter().filter(|l| l.followed()) {
-        let Some(sig) = pinned::current_signature(&link.source, &snapshots) else {
+        let Some(sig) = other_state(link, &snapshots) else {
             continue;
         };
-        if is_gone(&sig) || link.sig.as_ref() == Some(&sig) {
-            continue;
-        }
         let key = request_key(&link.source, &Route::current());
         match held_back(&key, &sig).filter(|_| patient) {
             Some(why) if problems.contains(&why) => {}
@@ -300,6 +302,31 @@ pub async fn fetch(
             None => Err("not exported".into()),
         });
         problems.extend(tried(&key, &sig, &source.part_name, done).err());
+    }
+    problems
+}
+
+/// The state of the part when the project has another one.
+fn other_state(link: &Link, snapshots: &Snapshots) -> Option<String> {
+    let sig = pinned::current_signature(&link.source, snapshots)?;
+    (!is_gone(&sig) && link.sig.as_ref() != Some(&sig)).then_some(sig)
+}
+
+/// What `fetch` could not do for `links` when they were last asked for. No call.
+pub async fn still_wrong(remote: &impl Remote, dir: &Path, links: &[Link]) -> Vec<String> {
+    let snapshots = snapshots(remote, dir, links, &[], false, &mut vec![]).await;
+    let mut problems = vec![];
+    for link in links.iter().filter(|l| l.followed()) {
+        let tabs = documents(link).filter_map(|id| last_failure(&format!("state:{id}")));
+        let part = other_state(link, &snapshots).and_then(|now| {
+            let (sig, why) = failure(&request_key(&link.source, &Route::current()))?;
+            (sig == now).then_some(why)
+        });
+        for why in tabs.chain(part) {
+            if !problems.contains(&why) {
+                problems.push(why);
+            }
+        }
     }
     problems
 }
@@ -472,7 +499,16 @@ mod tests {
         let calls = fake.calls();
         let again = fetch(&fake, &dir.0, &links, &[at("2")], true).await;
         assert_eq!(again, problems, "still said");
+        assert_eq!(still_wrong(&fake, &dir.0, &links).await, problems);
         assert_eq!(fake.calls(), calls);
+
+        // Put in some other way, or not looked at since the part changed again.
+        let mut there = l.clone();
+        there.sig = Some("e:t2".into());
+        assert!(still_wrong(&fake, &dir.0, &[there]).await.is_empty());
+        fake.change("mid3", &[("e1", "t3")], 7.0);
+        pinned::tests::state(&fake, &dir.0, "3").await;
+        assert!(still_wrong(&fake, &dir.0, &links).await.is_empty());
     }
 
     #[test]
