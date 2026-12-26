@@ -124,17 +124,18 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   A body of a split part may be another part now (`Unsure::replaced`): `--same-part` goes out only after the user said yes
   to that very question (`replaced_id`), never by itself.
 - A part can have the name of a linked one and another shape ("undecided" in `inspect`): the user says whether it is that part
-  (`Unsure::same_name`), and without a yes it stays as it is in this update. The next one asks again only until a slicer
-  has saved the project: that gives the part a guid, and then the tool leaves it and only a warning says so. Only closed
-  projects: the program around the page does not ask. A list `bind.not_this` in a link is passed on and read by nobody.
+  (`Unsure::same_name`), and without a yes it stays as it is in this update. When the linked part is gone, each update asks.
+  While it is there, the next one asks again only until a slicer has saved the project: that gives the part a guid, and then
+  the tool leaves it and only a warning says so. Only closed projects: the program around the page does not ask. A list
+  `bind.not_this` in a link is passed on and read by nobody.
 - `--when-unsure skip` leaves only cuts and split parts alone, and holds for the whole call. A yes about a name is
   kept with it, and no part of a link gets a new shape while its cut is left. A yes beside split parts that are left is not
   sent (`yesBesideSplit` in `updates.ts`): with that part, `project::target` no longer names the split ones, so nobody would
   be asked about them again. `leave` sends nothing of the link (`toSend`).
 - "Not now" for a part that only has the name (`Unsure::not_now`) is `--when-unsure skip` too, so it is offered only when the
   linked part is there and nothing else in the whole update is in doubt, whatever calls it takes (`tool::say_what_can_wait`).
-  One choice for all such parts of a file (`yesBesideNotNow`): they can share a mesh, and a yes for one may then change the
-  other. Where the linked part is gone, the tool never asks again about a part that was skipped beside a yes.
+  One choice for all such parts of a file (`yesBesideNotNow`): parts that share a mesh cannot get different answers. Where
+  the linked part is gone, the tool never asks again about a part with a guid that was skipped beside a yes.
 - `--when-moved` holds for the whole call of the tool, so an update with both answers takes two calls (`update_by_move`), each
   with a backup of its own. Without a user only the moved parts wait (`Answers::alone`). An open project takes one answer for
   all of them (`oneAnswer` in `updates.ts`).

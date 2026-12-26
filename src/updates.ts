@@ -158,8 +158,8 @@ function yesBesideSplit(all: Answers, more: Picked): string[] {
   return (more.leaveCut ?? []).filter((link) => yes.has(link) && split.has(link));
 }
 
-// Files with a yes about one part and "Not now" about another one. They can share a mesh,
-// and the yes may then change the other one, too.
+// Files with a yes about one part and "Not now" about another one. Parts that share a
+// mesh cannot get different answers, and nothing here says which ones do.
 function yesBesideNotNow(all: Picked): string[] {
   const yes = new Set(all.sameName?.map((s) => s.link));
   return [...new Set(all.notNow)].filter((link) => yes.has(link));

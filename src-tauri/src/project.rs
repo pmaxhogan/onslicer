@@ -2287,9 +2287,14 @@ pub mod tests {
             "reasons": ["cut-large-change"] });
         let mut other = name.clone();
         other["link"] = second.link.as_str().into();
-        for (beside, can_wait) in [(cut, false), (other, true)] {
+        // Wherever the doubt is in the list.
+        for (one, two, can_wait) in [
+            (&name, &cut, false),
+            (&cut, &name, false),
+            (&name, &other, true),
+        ] {
             let asks = |u: &Value| (4, json!({ "decision": { "unsure": [u] } }));
-            *tool.answers.lock().unwrap() = vec![(3, no.clone()), asks(&name), asks(&beside)];
+            *tool.answers.lock().unwrap() = vec![(3, no.clone()), asks(one), asks(two)];
             let both = [first.clone(), second.clone()];
             let done = update(&tool, &project, &both, &Answers::default()).await;
             let done = done.unwrap();
