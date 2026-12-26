@@ -421,6 +421,7 @@ async function openSend(entry: Entry, part: Part | null): Promise<boolean> {
   sendView?.disconnect();
   $("#send-pictures").hidden = true;
   $("#send-pictures-note").hidden = true;
+  $("#send .send-top").classList.toggle("pictured", pictured);
   if (pictured) showSendPictures(sending);
   updateMeta().catch(() => {});
   fillSendTargets(doc);
@@ -687,6 +688,9 @@ function metaSoon(): void {
   metaTimer = setTimeout(() => void updateMeta().catch(() => {}), 200);
 }
 
+// The line about a pause must not outlast it.
+let pauseTimer: ReturnType<typeof setTimeout> | undefined;
+
 async function updateMeta(): Promise<void> {
   const c = await api.getCallStats();
   const since = c.since ? ` since ${fmtDate(c.since)}` : "";
@@ -695,11 +699,16 @@ async function updateMeta(): Promise<void> {
   meta.title =
     `${c.total} API calls counted by onslicer${since}. ` +
     "Authoritative count: cad.onshape.com/user/developer";
-  // Once for all pictures of a page, for as long as Onshape refuses. It moves what is below.
-  press.whenReleased("used up", () => {
-    for (const line of document.querySelectorAll<HTMLElement>(".used-up")) {
-      line.hidden = !c.usedUp;
-      setText(line, c.usedUp ? noPictures(c.usedUp) : "");
+  clearTimeout(pauseTimer);
+  if (c.pausedSecs)
+    pauseTimer = setTimeout(() => void updateMeta().catch(() => {}), 1000 * c.pausedSecs + 100);
+  // Once for all pictures of a page, for as long as Onshape is asked for none. It covers
+  // what is at the lower edge.
+  press.whenReleased("no pictures", () => {
+    const refusal = noPictures(c);
+    for (const line of document.querySelectorAll<HTMLElement>(".no-pictures")) {
+      line.hidden = !refusal;
+      setText(line, refusal?.text ?? "");
     }
   });
 }
@@ -1068,7 +1077,7 @@ function showSendPictures(opened: Sending): void {
     [...list.querySelectorAll<HTMLElement>("label")].map((row, i) => [row, rows[i].parts[0]]),
   );
   const atOnce = readsAtOnce(authSettings);
-  const offer = new Offer<HTMLElement>(async () => (await api.getCallStats()).usedUp);
+  const offer = new Offer<HTMLElement>(async () => noPictures(await api.getCallStats()));
   const checked = offer.check();
   const looked = new Set<HTMLElement>();
   let asking = 0;
@@ -1106,7 +1115,8 @@ function showSendPictures(opened: Sending): void {
       const now = offer.now();
       button.hidden = !now;
       note.hidden = !offer.refusal;
-      setText(note, offer.refusal);
+      setText(note, offer.refusal?.short ?? "");
+      note.title = offer.refusal?.text ?? "";
       if (!now) return;
       setText(button, now.label);
       button.onclick = () => {

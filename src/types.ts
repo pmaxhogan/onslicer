@@ -154,6 +154,8 @@ export interface CallStats {
   requests: RequestLog;
   // Why Onshape refuses every request (402), as long as it does.
   usedUp: string | null;
+  // For how long it wants no more requests (429).
+  pausedSecs: number | null;
 }
 
 // Requests to Onshape by UTC hour ("2026-12-24T17"): all, and those that looked

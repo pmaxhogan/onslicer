@@ -1,5 +1,6 @@
 // Pictures of parts in a list: which are here, and which Onshape would be asked for.
 // No DOM, no Tauri.
+import type { CallStats } from "./types";
 import { plural } from "./ui";
 
 // The first picture that one of the `ways` has. One that fails has none.
@@ -13,9 +14,32 @@ export async function firstOf(ways: (() => Promise<string | null>)[]): Promise<s
 
 const PER_CLICK = 24;
 
-// `why`: what the engine says of Onshape's 402. Any other call that Onshape answers
-// ends it, and that is what Refresh makes.
-export const noPictures = (why: string): string => `No new pictures: ${why}. Refresh tries again.`;
+export interface Refusal {
+  text: string;
+  // For where there is only one line.
+  short: string;
+}
+
+// Why Onshape is asked for no pictures, null when it is. Any other call that it answers
+// ends a 402, and that is what Refresh makes; a 429 ends by itself.
+export function noPictures(
+  { usedUp, pausedSecs }: Pick<CallStats, "usedUp" | "pausedSecs">,
+  now = new Date(),
+): Refusal | null {
+  if (usedUp)
+    return {
+      text: `No new pictures: ${usedUp}. Refresh tries again.`,
+      short: "No new pictures: no API calls left (402)",
+    };
+  if (!pausedSecs) return null;
+  // The first full minute after it.
+  const end = new Date(Math.ceil((now.getTime() + 1000 * pausedSecs) / 60_000) * 60_000);
+  const time = end.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return {
+    text: `No new pictures until ${time}: Onshape is getting too many requests (429). After that, Refresh gets them.`,
+    short: `No new pictures until ${time}: too many requests (429)`,
+  };
+}
 
 // With API keys each picture can use a call of the plan's yearly limit. So none is asked
 // for until the user clicks on a button that says how many that can be.
@@ -24,17 +48,15 @@ export class Offer<Row> {
   private without = new Map<Row, string>();
   private inView = new Set<Row>();
   private last: Promise<unknown> = Promise.resolve();
-  // Why there are no more pictures, for the user: the account's calls are used up (402).
-  // Holds until the page is opened again.
-  refusal = "";
+  // Why there are no more pictures. Holds until the page is opened again.
+  refusal: Refusal | null = null;
 
-  // `usedUp`: why Onshape refuses every request, null when it does not.
-  constructor(private usedUp: () => Promise<string | null>) {}
+  // `refused`: why Onshape is asked for none now, null when it is.
+  constructor(private refused: () => Promise<Refusal | null>) {}
 
   // Whether there is anything to offer at all.
   async check(): Promise<void> {
-    const why = await this.usedUp().catch(() => null);
-    if (why) this.refusal = noPictures(why);
+    this.refusal ??= await this.refused().catch(() => null);
   }
 
   // Asks for a picture once those before it are there, so that nothing more goes to

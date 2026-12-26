@@ -17,8 +17,9 @@ describe("pictures that cost limited calls", () => {
   // What the engine says of Onshape.
   let usedUp: string | null = null;
   beforeEach(() => void (usedUp = null));
+  const refused = () => noPictures({ usedUp, pausedSecs: null });
   const offer = (missing: number[], inView: number[], picture = (row: number) => `p${row}`) => {
-    const o = new Offer<number>(async () => usedUp);
+    const o = new Offer<number>(async () => refused());
     missing.forEach((row) => o.missing(row, picture(row)));
     inView.forEach((row) => o.view(row, true));
     return o;
@@ -76,10 +77,10 @@ describe("pictures that cost limited calls", () => {
       "failed",
       null,
     ]);
-    expect(o.refusal).toBe(noPictures(USED_UP));
-    expect(o.refusal).toBe(
-      "No new pictures: the limit is used up (402). Sign in without keys. Refresh tries again.",
-    );
+    expect(o.refusal).toEqual({
+      text: "No new pictures: the limit is used up (402). Sign in without keys. Refresh tries again.",
+      short: "No new pictures: no API calls left (402)",
+    });
     // Nothing is offered nor asked for any more, also not by a click from before.
     expect(o.now()).toBeNull();
     expect(await ask(4)).toBeNull();
@@ -92,7 +93,7 @@ describe("pictures that cost limited calls", () => {
     const next = o.inTurn(async () => "picture");
     await expect(failed).rejects.toThrow("timed out");
     expect(await next).toBe("picture");
-    expect(o.refusal).toBe("");
+    expect(o.refusal).toBeNull();
     expect(o.now()?.rows).toEqual([1, 2]);
   });
 
@@ -113,13 +114,13 @@ describe("pictures that cost limited calls", () => {
     const o = offer([1, 2], [1, 2]);
     await o.check();
     expect(o.now()).toBeNull();
-    expect(o.refusal).toContain(USED_UP);
+    expect(o.refusal?.text).toContain(USED_UP);
     // The next time the page is opened Onshape may take requests again.
     usedUp = null;
     const later = offer([1, 2], [1, 2]);
     await later.check();
     expect(later.now()?.rows).toEqual([1, 2]);
-    expect(later.refusal).toBe("");
+    expect(later.refusal).toBeNull();
   });
 
   it("are offered when the engine cannot say whether Onshape refuses", async () => {
@@ -149,5 +150,30 @@ describe("pictures that cost limited calls", () => {
     o.view(3, true);
     expect(before?.rows).toEqual([1, 2]);
     expect(o.now()?.rows).toEqual([2, 3]);
+  });
+});
+
+describe("why there are no pictures", () => {
+  const at = new Date(2026, 11, 1, 15, 44, 30);
+
+  it("is nothing as long as Onshape takes requests", () => {
+    expect(noPictures({ usedUp: null, pausedSecs: null }, at)).toBeNull();
+  });
+
+  it("says when a pause is over, not before it is", () => {
+    const time = (minute: number) =>
+      new Date(2026, 11, 1, 15, minute).toLocaleTimeString([], {
+        hour: "numeric",
+        minute: "2-digit",
+      });
+    const paused = (secs: number) => noPictures({ usedUp: null, pausedSecs: secs }, at);
+    expect(paused(20)?.short).toBe(`No new pictures until ${time(45)}: too many requests (429)`);
+    expect(paused(40)?.text).toBe(
+      `No new pictures until ${time(46)}: Onshape is getting too many requests (429). After that, Refresh gets them.`,
+    );
+  });
+
+  it("is the 402 when there are both, as that does not end by itself", () => {
+    expect(noPictures({ usedUp: "none left (402)", pausedSecs: 40 }, at)?.text).toContain("402");
   });
 });
