@@ -268,7 +268,6 @@ fn plate_of(name: &str) -> Option<u32> {
 /// So a newer model is from the tool. None when the file does not say.
 fn has_old_picture(file: &Path) -> Option<bool> {
     let mut zip = zip::ZipArchive::new(BufReader::new(File::open(file).ok()?)).ok()?;
-    zip.file_names().find_map(|name| plate_of(&name.ok()?))?;
     let saved = zip.by_name("_rels/.rels").ok()?.last_modified()?;
     let mut newest = None;
     for i in 0..zip.len() {
@@ -296,7 +295,9 @@ pub fn read(file: &Path) -> Result<Option<LinkedProject>, String> {
         return Ok(None);
     };
     let mut project = parse(&data)?;
-    project.picture_old = has_old_picture(file).unwrap_or_default();
+    // Of the one that the page shows: without any it draws a part, as that is now.
+    project.picture_old = has_old_picture(file).unwrap_or_default()
+        && read_thumb(file).is_ok_and(|shown| shown.is_some());
     if project.links.iter().any(|l| !l.left.is_empty()) {
         // Without that list a part too many is the safe answer.
         let parts = read_entry(file, PARTS_ENTRY, MAX_PARTS).ok().flatten();
@@ -610,7 +611,8 @@ pub mod tests {
         assert_eq!(of(1), [Value::Null, Value::Null, json!("pin")]);
     }
 
-    /// A project of entries that were written at these minutes, without any links.
+    /// A project of entries that were written at these minutes, without any links. Plate
+    /// 3 has a picture that cannot be shown.
     pub fn write_with_times(file: &Path, entries: &[(&str, u8)]) {
         let links = json!({ "schema": SCHEMA, "project_id": "p_1", "links": [] }).to_string();
         let mut zip = zip::ZipWriter::new(File::create(file).unwrap());
@@ -618,7 +620,14 @@ pub mod tests {
             let at = zip::DateTime::from_date_and_time(2026, 12, 1, 9, *minute, 0).unwrap();
             let options = zip::write::SimpleFileOptions::default().last_modified_time(at);
             zip.start_file(*name, options).unwrap();
-            zip.write_all(links.as_bytes()).unwrap();
+            let picture = png(if name.contains("plate_3") { 0 } else { 512 }, 512, 100);
+            let is_picture = name.ends_with(".png");
+            let bytes = if is_picture {
+                &picture[..]
+            } else {
+                links.as_bytes()
+            };
+            zip.write_all(bytes).unwrap();
         }
         zip.finish().unwrap();
     }
@@ -644,6 +653,10 @@ pub mod tests {
         // The list shows the picture of any plate.
         let second = "Metadata/plate_2.png";
         assert!(is_old(&[(second, 1), (model, 5), (last, 1)]));
+        // Not shown, so nothing is to be said of it: a part is drawn in its place.
+        let broken = "Metadata/plate_3.png";
+        assert!(!is_old(&[(broken, 1), (model, 5), (last, 1)]));
+        assert!(is_old(&[(broken, 1), (second, 1), (model, 5), (last, 1)]));
     }
 
     #[test]
@@ -731,9 +744,13 @@ pub mod tests {
         let first = "Metadata/plate_1.png";
         let (its_small, second) = ("Metadata/plate_1_small.png", "Metadata/plate_2.png");
         assert_eq!(thumb(&[(first, &good)]).as_ref(), Some(&good));
+        let largest = png(MAX_THUMB_SIDE, MAX_THUMB_SIDE, 100);
+        assert_eq!(thumb(&[(first, &largest)]).as_ref(), Some(&largest));
         for bad in [
             png(512, 512, max + 1),
             png(100_000, 100_000, 100),
+            png(MAX_THUMB_SIDE + 1, 512, 100),
+            png(512, MAX_THUMB_SIDE + 1, 100),
             png(512, 0, 100),
             b"no picture".to_vec(),
             vec![],
@@ -787,6 +804,22 @@ pub mod tests {
         write_zip(&file, &[("x", b"")]);
         assert_eq!(read_kept_mesh(&file, "l_1", None).unwrap(), None);
         assert!(read_kept_mesh(&dir.0.join("none.3mf"), "l_1", None).is_err());
+    }
+
+    #[test]
+    fn a_very_large_mesh_that_a_project_keeps_is_not_sent() {
+        let dir = TempDir::new();
+        let file = dir.0.join("p.3mf");
+        let applied = json!({ "src_entry": "a.stl", "sig": "e:1" });
+        let links = json!({ "schema": SCHEMA, "links": [{ "id": "l_1", "applied": applied }] });
+        let links = links.to_string();
+        let most = usize::try_from(MAX_PICTURED).unwrap();
+        for (len, sent) in [(most, Some(most)), (most + 1, None)] {
+            let mesh = vec![0; len];
+            write_zip(&file, &[(LINK_ENTRY, links.as_bytes()), ("a.stl", &mesh)]);
+            let kept = read_kept_mesh(&file, "l_1", Some("e:1")).unwrap();
+            assert_eq!(kept.map(|m| m.len()), sent);
+        }
     }
 
     #[test]

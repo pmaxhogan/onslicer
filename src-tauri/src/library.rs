@@ -94,7 +94,7 @@ pub fn library_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
 /// Goes up whenever [`link::read`] finds more in a file, or something else: what
 /// another version of the program read is read again, though the file is the same.
-const READ_AS: u32 = 1;
+const READ_AS: u32 = 2;
 
 /// One `.3mf` file as it was when last read.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
