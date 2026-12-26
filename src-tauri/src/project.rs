@@ -1369,7 +1369,11 @@ pub mod tests {
                     let file = pair[1].rsplit_once('*').map_or(pair[1].as_str(), |p| p.0);
                     assert!(Path::new(file).is_file(), "{file}");
                 }
+                let data = with_old_entries(Path::new(&args[1]), data, &answer.1["old_entries"]);
                 write_zip(Path::new(&args[1]), &[(LINK_ENTRY, &data)]);
+            }
+            if answer.1["away"] == true {
+                std::fs::rename(&args[1], away(Path::new(&args[1]))).unwrap();
             }
             if answer.1["saved_by_others"] == true {
                 let data = std::fs::read(&args[1]).unwrap();
@@ -1383,6 +1387,23 @@ pub mod tests {
             }
             Ok(answer)
         }
+    }
+
+    /// `data` with the entries that `project` has now for the links in `ids`: the
+    /// tool puts them back when it wrote nothing of a link.
+    fn with_old_entries(project: &Path, data: Vec<u8>, ids: &Value) -> Vec<u8> {
+        let Some(ids) = ids.as_array() else {
+            return data;
+        };
+        let old = read_data(project).unwrap().unwrap();
+        let mut new: Value = serde_json::from_slice(&data).unwrap();
+        for entry in new["links"].as_array_mut().unwrap() {
+            if ids.contains(&entry["id"]) {
+                let mut links = old["links"].as_array().unwrap().iter();
+                *entry = links.find(|l| l["id"] == entry["id"]).unwrap().clone();
+            }
+        }
+        new.to_string().into_bytes()
     }
 
     /// `inspect` of a project with one part per link, "g-" and the link's id.
@@ -2303,6 +2324,175 @@ pub mod tests {
             };
             let not_now: Vec<_> = parts.iter().map(|p| p.not_now).collect();
             assert_eq!(not_now, [can_wait; 2]);
+        }
+    }
+
+    /// The tool says "done" and nothing about a link that it left as it was.
+    #[tokio::test]
+    async fn a_link_counts_as_updated_only_with_its_new_revision_in_the_file() {
+        let dir = TempDir::new();
+        let tool = FakeTool::default();
+        let (project, first) = with_update(&dir.0, &tool).await;
+        let second = change(&linked(&project).links[1].id, &first.part);
+        let old = std::fs::read(project.with_file_name("JHD.stl")).unwrap();
+        let said = json!({ "findings": [], "old_entries": [first.link] });
+        *tool.answers.lock().unwrap() = vec![(0, said)];
+        let done = update(&tool, &project, &[first, second], &Answers::default()).await;
+        let sigs: Vec<_> = linked(&project).links.into_iter().map(|l| l.sig).collect();
+        assert_eq!(sigs, [Some("e:t1".to_string()), Some("e:t2".to_string())]);
+        let now = |name| std::fs::read(project.with_file_name(name)).unwrap();
+        // The mesh beside the project is the one that it has.
+        let is_old = now("JHD.stl") == old;
+        assert_eq!((done.unwrap().updated, is_old), (1, true));
+        assert!(now("JFD.stl")[80..] != old[80..]);
+    }
+
+    /// Nobody can look at the revisions then: what the tool says counts.
+    #[tokio::test]
+    async fn an_update_counts_when_the_project_cannot_be_read_after_it() {
+        for (skipped, counts) in [(false, (1, 0)), (true, (0, 1))] {
+            let dir = TempDir::new();
+            let tool = FakeTool::default();
+            let (project, first) = with_update(&dir.0, &tool).await;
+            let mut said = json!({ "findings": [], "away": true });
+            if skipped {
+                said["skipped"] = json!([{ "link": first.link, "mesh_file": "JHD.stl" }]);
+            }
+            *tool.answers.lock().unwrap() = vec![(0, said)];
+            let done = update(&tool, &project, &[first], &Answers::default()).await;
+            let done = done.unwrap();
+            assert_eq!((done.updated, done.skipped), counts, "{done:?}");
+        }
+    }
+
+    /// Its cut was left, so the link keeps the old revision.
+    #[tokio::test]
+    async fn a_changed_part_of_a_skipped_link_counts_beside_the_old_revision() {
+        let dir = TempDir::new();
+        let tool = FakeTool::default();
+        let (project, first) = with_update(&dir.0, &tool).await;
+        let said = json!({ "skipped": [{ "link": first.link, "mesh_file": "JHD.stl" }],
+            "parts": [{ "mesh_file": "JHD.stl", "action": "replace" }],
+            "old_entries": [first.link] });
+        *tool.answers.lock().unwrap() = vec![(6, said)];
+        let done = update(&tool, &project, &[first], &Answers::default()).await;
+        let done = done.unwrap();
+        assert_eq!(linked(&project).links[0].sig.as_deref(), Some("e:t1"));
+        assert_eq!((done.updated, done.skipped), (1, 1), "{done:?}");
+    }
+
+    /// `updated` counts links. `copies`: the parts in the project that got the
+    /// new shape, the linked one and those that follow it.
+    #[tokio::test]
+    async fn an_update_says_how_many_copies_of_a_part_it_changed() {
+        let used = |objects: &[i32]| -> Vec<Value> {
+            let one = |id: &i32| json!({ "object_id": id, "part": 0, "name": "JHD.stl" });
+            objects.iter().map(one).collect()
+        };
+        for objects in [&[1, 2][..], &[1]] {
+            let dir = TempDir::new();
+            let tool = FakeTool::default();
+            let (project, first) = with_update(&dir.0, &tool).await;
+            let part = json!({ "mesh_file": "JHD.stl", "action": "replace",
+                "used_by": used(objects) });
+            let said = json!({ "findings": [], "parts": [part] });
+            *tool.answers.lock().unwrap() = vec![(0, said)];
+            let done = update(&tool, &project, &[first], &Answers::default()).await;
+            let done = serde_json::to_value(done.unwrap()).unwrap();
+            assert_eq!(done["updated"], 1);
+            assert_eq!(done["copies"], objects.len(), "{done}");
+        }
+    }
+
+    /// Nothing was written, and without the "Yes" the linked part gets its update:
+    /// nobody has to delete anything.
+    #[tokio::test]
+    async fn a_refusal_after_a_yes_does_not_advise_to_delete_the_part() {
+        let dir = TempDir::new();
+        let tool = FakeTool::default();
+        let (project, first) = with_update(&dir.0, &tool).await;
+        let second = change(&linked(&project).links[1].id, &first.part);
+        let no = |name: &str| {
+            let finding = json!({ "level": "refuse", "code": "center-unverified",
+                "name": name, "text": "no" });
+            (3, json!({ "findings": [finding] }))
+        };
+        let both = [first.clone(), second];
+        let answers = Answers {
+            same_name: vec![Told {
+                link: first.link.clone(),
+                id: "7a".into(),
+            }],
+            project_state: project_state(&project, &both).await,
+            ..Answers::default()
+        };
+        *tool.answers.lock().unwrap() = vec![no("JHD.stl"), no("JHD.stl"), no("JFD.stl")];
+        let done = update(&tool, &project, &both, &answers).await.unwrap();
+        let Outcome::Refused { reasons } = done.outcome else {
+            panic!("{done:?}");
+        };
+        let [yes, other] = &reasons[..] else {
+            panic!("{reasons:?}");
+        };
+        assert!(other.starts_with("JFD.stl: ") && other.contains("delete it in the slicer"));
+        assert!(yes.starts_with("JHD.stl: "), "{yes}");
+        assert!(!yes.contains("delete it"), "{yes}");
+        assert!(yes.contains("update again and choose \"Not now\""), "{yes}");
+    }
+
+    /// An error of the call is only a passing message on the page; what comes as
+    /// an outcome can stay there.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_update_in_a_locked_folder_has_an_outcome() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new();
+        let tool = FakeTool::default();
+        let (project, first) = with_update(&dir.0, &tool).await;
+        let folder = project.parent().unwrap();
+        let mode = |mode| {
+            let permissions = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(folder, permissions).unwrap();
+        };
+        mode(0o555);
+        let done = update(&tool, &project, &[first], &Answers::default()).await;
+        mode(0o755);
+        let calls = tool.calls.lock().unwrap();
+        assert_eq!(calls.last().unwrap()[0], "inspect", "nothing was written");
+        match done {
+            Ok(done) => {
+                assert!(matches!(done.outcome, Outcome::Failed { .. }), "{done:?}");
+                assert_eq!(done.updated, 0);
+            }
+            Err(e) => panic!(
+                "only an error: {}",
+                e.replace(&*folder.to_string_lossy(), "")
+            ),
+        }
+    }
+
+    /// Either way it is not added. But only what is there can be updated, and only
+    /// another part of that file name has to go before it can be added.
+    #[tokio::test]
+    async fn a_part_that_is_there_is_told_from_another_of_its_file_name() {
+        for (undecided, there, only_name) in [
+            (vec!["JHD.stl".to_string()], json!([]), json!(["JHD"])),
+            (vec![], json!(["JHD"]), json!([])),
+        ] {
+            let dir = TempDir::new();
+            let made_by = FakeTool::default();
+            let cache = dir.0.join("cache");
+            let one = parts(&cache, &sources("e1", &["JHD"])).await;
+            let made = create(&made_by, &dir.0.join("lib"), "box", &dir.0, &one, PER_PART).await;
+            let project = made.unwrap().path.unwrap();
+            let tool = FakeTool {
+                undecided,
+                ..FakeTool::default()
+            };
+            let sent = add(&tool, &project, &one, PER_PART).await.unwrap();
+            let sent = serde_json::to_value(sent).unwrap();
+            assert_eq!(sent["added"], 0);
+            assert_eq!((&sent["present"], &sent["onlyName"]), (&there, &only_name));
         }
     }
 
