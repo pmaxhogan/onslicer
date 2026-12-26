@@ -665,17 +665,21 @@ pub async fn get_kept_mesh(
 #[tauri::command]
 pub async fn get_new_mesh(app: AppHandle, path: PathBuf, link: String) -> Result<Response, String> {
     let (_, link) = link_of(&app, &path, &link).await?;
-    let Some(file) = updates::new_mesh(&pinned::cache_dir(&app)?, &link).await else {
-        return Ok(Response::new(vec![]));
+    let bytes = match updates::new_mesh(&pinned::cache_dir(&app)?, &link).await {
+        Some(file) => mesh_up_to(&file, link::MAX_PICTURED).await?,
+        None => None,
     };
-    let size = tokio::fs::metadata(&file)
-        .await
-        .map_err(|e| e.to_string())?;
-    if size.len() > link::MAX_PICTURED {
-        return Ok(Response::new(vec![]));
+    Ok(Response::new(bytes.unwrap_or_default()))
+}
+
+/// None when it is larger than `most`: it would take too long to draw.
+async fn mesh_up_to(file: &Path, most: u64) -> Result<Option<Vec<u8>>, String> {
+    let size = tokio::fs::metadata(file).await.map_err(|e| e.to_string())?;
+    if size.len() > most {
+        return Ok(None);
     }
-    let bytes = tokio::fs::read(&file).await.map_err(|e| e.to_string())?;
-    Ok(Response::new(bytes))
+    let bytes = tokio::fs::read(file).await.map_err(|e| e.to_string())?;
+    Ok(Some(bytes))
 }
 
 /// The mesh of a part as it was exported for a project before, to draw it.
@@ -706,12 +710,8 @@ pub async fn get_part_mesh(
     let Some(file) = pinned::kept(&pinned::cache_dir(&app)?, &doc, source).await else {
         return nothing();
     };
-    match tokio::fs::metadata(&file).await {
-        Ok(size) if size.len() <= MAX_LISTED => {}
-        _ => return nothing(),
-    }
-    let bytes = tokio::fs::read(&file).await.map_err(|e| e.to_string())?;
-    Ok(Response::new(bytes))
+    let bytes = mesh_up_to(&file, MAX_LISTED).await?;
+    Ok(Response::new(bytes.unwrap_or_default()))
 }
 
 /// 100,000 triangles.
@@ -765,4 +765,20 @@ pub fn set_call_limit(app: AppHandle, limit: u32) -> Result<(), String> {
     }
     settings::store(&app)?.set(settings::API_CALL_LIMIT, limit);
     settings::flush(&app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::tests::TempDir;
+
+    #[tokio::test]
+    async fn a_mesh_over_the_limit_is_not_read() {
+        let dir = TempDir::new();
+        let file = dir.0.join("a.stl");
+        std::fs::write(&file, [0; 100]).unwrap();
+        assert_eq!(mesh_up_to(&file, 100).await.unwrap(), Some(vec![0; 100]));
+        assert_eq!(mesh_up_to(&file, 99).await.unwrap(), None);
+        assert!(mesh_up_to(&dir.0.join("none.stl"), 99).await.is_err());
+    }
 }
