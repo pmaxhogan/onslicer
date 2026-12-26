@@ -130,6 +130,9 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   kept with it, and no part of a link gets a new shape while its cut is left. A yes beside split parts that are left is not
   sent (`yesBesideSplit` in `updates.ts`): with that part, `project::target` no longer names the split ones, so nobody would
   be asked about them again. `leave` sends nothing of the link (`toSend`).
+- "Not now" for a part that only has the name (`Unsure::not_now`) is `--when-unsure skip` too, so it is offered only when the
+  linked part is there and nothing else in the whole call is in doubt. One choice for all such parts of a file: with a yes for
+  one and "skip" for another, the tool never asks about the other one again (`yesBesideNotNow`).
 - `--when-moved` holds for the whole call of the tool, so an update with both answers takes two calls (`update_by_move`), each
   with a backup of its own. Without a user only the moved parts wait (`Answers::alone`). An open project takes one answer for
   all of them (`oneAnswer` in `updates.ts`).

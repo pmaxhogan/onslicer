@@ -215,6 +215,65 @@ describe("a part that only has the name of the linked one", () => {
     ]);
   });
 
+  describe("beside the linked part, with nothing else in doubt", () => {
+    const [here, gone] = [part("7a", true), part("9c")];
+    const asked = ask(
+      { ...lid, sameName: [here, { ...here, id: "7b", object: "plate" }], notNow: true },
+      { ...unsure("pin"), sameName: [gone], notNow: false },
+    )!;
+    const pick = (...chosen: RegExp[]) =>
+      chosen
+        .map((want, i) => asked.parts[i].options?.find((o) => want.test(o.label))?.answers ?? {})
+        .reduce(addAnswers, {});
+
+    it("can wait while the rest is updated, and does unless the user says yes", () => {
+      expect(asked.parts.map((p) => p.options?.map((o) => o.label))).toEqual([
+        ...[1, 2].map(() => [
+          "Not now: leave this one as it is and update the rest",
+          "Yes: update it and link it again",
+        ]),
+        ["Decide later: leave it as it is for now", "Yes: update it and link it again"],
+      ]);
+      expect(asked.parts.map((p) => p.options?.map((o) => o.first))).toEqual(
+        asked.parts.map(() => [true, false]),
+      );
+      const first = pick(/^Not now/, /^Not now/, /^Decide later/);
+      expect(notKept(asked, first)).toBeNull();
+      const sent = toSend(first);
+      expect(sent.whenUnsure).toBe("skip");
+      expect(sent.sameName).toEqual([]);
+      expect(sent.leave).toEqual(["l_pin"]);
+      expect(sent).not.toHaveProperty("notNow");
+      // It holds for the questions after it, too.
+      expect(nextAnswers(sent, { moves: { l_lid: "stay" } }).whenUnsure).toBe("skip");
+    });
+    it("is not left alone beside a yes about the same file", () => {
+      const both = pick(/^Yes/, /^Not now/, /^Yes/);
+      expect(notKept(asked, both)).toMatch(/^lid in box, lid in plate: .*the same for all of them/);
+      // Should it get there all the same, nothing of that file is sent.
+      const sent = toSend(both);
+      expect(sent.leave).toEqual(["l_lid"]);
+      expect(sent.sameName).toEqual([{ link: "l_pin", id: "9c" }]);
+      expect(sent).not.toHaveProperty("whenUnsure");
+      expect(notKept(asked, pick(/^Not now/, /^Not now/, /^Yes/))).toBeNull();
+      const yes = pick(/^Yes/, /^Yes/, /^Yes/);
+      expect(notKept(asked, yes)).toBeNull();
+      expect(toSend(yes)).not.toHaveProperty("whenUnsure");
+    });
+    it("updates the rest also when a yes was given to an earlier question", () => {
+      const before = {
+        sameName: [
+          { link: "l_lid", id: "5e" },
+          { link: "l_pin", id: "9c" },
+        ],
+      };
+      const next = nextAnswers(before, { notNow: ["l_lid"] });
+      expect(next.sameName).toEqual([{ link: "l_pin", id: "9c" }]);
+      expect(next.whenUnsure).toBe("skip");
+      expect(next.leave ?? []).toEqual([]);
+    });
+  });
+
   it("is answered anew when it is asked again", () => {
     const told = (id: string) => ({ link: "l_lid", id });
     const pin = { link: "l_pin", id: "1" };

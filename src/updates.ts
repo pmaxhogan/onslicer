@@ -30,6 +30,8 @@ export function updateKeys(projects: ProjectView[]): string[] {
 export interface Picked extends Answers {
   leaveCut?: string[];
   leaveSplit?: string[];
+  // Links whose `sameName` wait while the rest is updated.
+  notNow?: string[];
 }
 
 interface Option {
@@ -105,7 +107,9 @@ function sameOptions(part: UnsurePart): Option[] {
 }
 
 // One question for each part that only has the name of the linked one. Until
-// the user knows, everything from that file waits.
+// the user knows, everything from that file waits, or only these parts when nothing
+// else is in doubt (`notNow`). No label may say that such a part is left for good: it is
+// asked about again, and an update of the open project does not ask.
 function namedParts(part: UnsurePart): Question["parts"] {
   const { link, meshFile, sameName = [] } = part;
   const cut = part.unclear || Boolean(part.replaced?.length);
@@ -124,7 +128,17 @@ function namedParts(part: UnsurePart): Question["parts"] {
           : "No other part in the project is linked to this one in Onshape.",
       ],
       options: [
-        { label: `Decide later: leave ${all} for now`, answers: { leave: [link] }, first: true },
+        part.notNow
+          ? {
+              label: "Not now: leave this one as it is and update the rest",
+              answers: { notNow: [link] },
+              first: true,
+            }
+          : {
+              label: `Decide later: leave ${all} for now`,
+              answers: { leave: [link] },
+              first: true,
+            },
         {
           label: "Yes: update it and link it again",
           answers: { sameName: [{ link, id }] },
@@ -142,6 +156,13 @@ function yesBesideSplit(all: Answers, more: Picked): string[] {
   const yes = new Set(all.sameName?.map((s) => s.link));
   const split = new Set([...(more.leaveSplit ?? []), ...Object.keys(all.samePart ?? {})]);
   return (more.leaveCut ?? []).filter((link) => yes.has(link) && split.has(link));
+}
+
+// Files with a yes about one part and "Not now" about another one. The tool would take
+// the other one for decided and never ask about it again.
+function yesBesideNotNow(all: Picked): string[] {
+  const yes = new Set(all.sameName?.map((s) => s.link));
+  return [...new Set(all.notNow)].filter((link) => yes.has(link));
 }
 
 // Why the answers cannot be taken like that, if so.
@@ -163,6 +184,10 @@ export function notKept(asked: Question, picked: Picked): string | null {
       "Decide about all of them now, or leave all of them as they are."
     );
   }
+  const some = of(yesBesideNotNow(picked));
+  if (some.length) {
+    return `${names(some)}: these have the same name, so choose the same for all of them.`;
+  }
   const mixed = of(yesBesideSplit(picked, picked));
   if (!mixed.length) return null;
   const named = mixed.filter((p) => p.options?.some((o) => o.answers.sameName));
@@ -176,10 +201,13 @@ export function notKept(asked: Question, picked: Picked): string | null {
 // The answers in the tool's words. A yes is kept also when the tool skips
 // the cut of the same file. "skip" holds for the whole update: another cut that
 // changed a lot is then left as it is, too, and asked about at the next one.
-export function toSend({ leaveCut = [], leaveSplit, ...answers }: Picked): Answers {
-  const wait = yesBesideSplit(answers, { leaveCut, leaveSplit });
+export function toSend({ leaveCut = [], leaveSplit, notNow = [], ...answers }: Picked): Answers {
+  const wait = [
+    ...yesBesideSplit(answers, { leaveCut, leaveSplit }),
+    ...yesBesideNotNow({ ...answers, notNow }),
+  ];
   const leave = [...(answers.leave ?? []), ...wait];
-  const skips = leaveCut.some((link) => !leave.includes(link));
+  const skips = [...leaveCut, ...notNow].some((link) => !leave.includes(link));
   return {
     ...answers,
     ...(wait.length
@@ -201,6 +229,7 @@ export function skippedYes(all: Answers, more: Picked): string | null {
 export function addAnswers(all: Picked, more: Picked): Picked {
   const leaveCut = [...(all.leaveCut ?? []), ...(more.leaveCut ?? [])];
   const leaveSplit = [...(all.leaveSplit ?? []), ...(more.leaveSplit ?? [])];
+  const notNow = [...(all.notNow ?? []), ...(more.notNow ?? [])];
   return {
     ...all,
     ...more,
@@ -211,13 +240,14 @@ export function addAnswers(all: Picked, more: Picked): Picked {
     ...(all.moves || more.moves ? { moves: { ...all.moves, ...more.moves } } : {}),
     ...(leaveCut.length ? { leaveCut } : {}),
     ...(leaveSplit.length ? { leaveSplit } : {}),
+    ...(notNow.length ? { notNow } : {}),
   };
 }
 
 // The same with the answers to the next question: when it is about the same
 // names again, the ones from before were for something that has changed.
-export function nextAnswers(all: Answers, more: Answers): Answers {
-  const again = new Set(more.sameName?.map((s) => s.link));
+export function nextAnswers(all: Answers, more: Picked): Answers {
+  const again = new Set([...(more.sameName ?? []).map((s) => s.link), ...(more.notNow ?? [])]);
   const before = all.sameName?.filter((s) => !again.has(s.link));
   return toSend(addAnswers({ ...all, sameName: before }, more));
 }

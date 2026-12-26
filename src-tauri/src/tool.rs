@@ -285,6 +285,10 @@ pub struct Unsure {
     /// It has to be said of each whether it is the linked part, with
     /// `--same-name`.
     pub same_name: Vec<SameName>,
+    /// All of `same_name` can wait while the rest is updated, with
+    /// `--when-unsure skip`: the linked part is there as well, and nothing in the
+    /// whole call is in doubt but names.
+    pub not_now: bool,
     /// How many of the projects from before an update are kept.
     pub backups: Option<u64>,
     /// In mm, along x, y and z.
@@ -535,6 +539,15 @@ const REASONS: [&str; 4] = [
     "same-name-other-shape",
 ];
 
+/// Whether nothing but the names of parts is in doubt.
+fn only_names(json: &Value) -> bool {
+    let mut all = json["decision"]["unsure"].as_array().into_iter().flatten();
+    all.all(|u| {
+        let reasons = u["reasons"].as_array();
+        reasons.is_some_and(|r| !r.is_empty() && r.iter().all(|r| r == "same-name-other-shape"))
+    })
+}
+
 /// `json`: the whole result. The tool says its contract in it since it takes an
 /// answer to the question.
 fn unsure(u: &Value, json: &Value) -> Unsure {
@@ -588,6 +601,7 @@ fn unsure(u: &Value, json: &Value) -> Unsure {
         replaced,
         replaced_id: text(&u["replaced_id"]),
         same_name,
+        not_now: u["bound"] == true && only_names(json),
         backups: json["policy"]["keep_backups"].as_u64(),
         size_before: sizes(&u["size_before"]),
         size_after: sizes(&u["size_after"]),
@@ -742,6 +756,34 @@ mod tests {
         }
         u["same_name"][0]["id"] = json!(null);
         assert!(matches!(ask(&u), Outcome::Failed { .. }));
+    }
+
+    /// "skip" holds for the whole call, so not with any other doubt in it.
+    #[test]
+    fn a_name_can_wait_only_beside_the_linked_part_and_without_other_doubts() {
+        let entry = |link: &str, bound: bool, reasons: &[&str]| {
+            json!({ "link": link, "mesh_file": "lid.stl", "bound": bound, "reasons": reasons,
+                "same_name": [{ "id": "7a", "name": "lid.stl" }] })
+        };
+        let not_now = |all: &[Value]| {
+            let asked = outcome(4, &json!({ "contract": 6, "decision": { "unsure": all } }));
+            let Outcome::Unsure { parts } = asked else {
+                panic!("{asked:?}");
+            };
+            parts.iter().map(|p| p.not_now).collect::<Vec<_>>()
+        };
+        let name = "same-name-other-shape";
+        let (here, gone) = (entry("l_1", true, &[name]), entry("l_2", false, &[name]));
+        assert_eq!(not_now(&[here.clone(), gone]), [true, false]);
+        for other in REASONS.iter().filter(|r| **r != name) {
+            let same = entry("l_1", true, &[name, other]);
+            assert_eq!(not_now(&[same]), [false], "{other}");
+            let mut cut = entry("l_2", true, &[other]);
+            cut["same_name"] = json!([]);
+            assert_eq!(not_now(&[here.clone(), cut]), [false, false], "{other}");
+        }
+        // Nothing says that there is no other one.
+        assert_eq!(not_now(&[entry("l_1", true, &[])]), [false]);
     }
 
     #[test]

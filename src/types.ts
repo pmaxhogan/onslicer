@@ -330,6 +330,8 @@ export interface UnsurePart {
     sizeLinked: number[];
     bound: boolean;
   }[];
+  // All of `sameName` can wait while the rest is updated.
+  notNow?: boolean;
   // How many of the projects from before an update are kept.
   backups?: number | null;
   sizeBefore: number[];

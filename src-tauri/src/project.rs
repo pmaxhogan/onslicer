@@ -3457,6 +3457,65 @@ pub mod tests {
         }
     }
 
+    /// The linked part gets its new shape while the user has not decided about
+    /// another one with its name. Without the linked part there is no rest, and
+    /// the tool then changes nothing.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_updates_the_rest_while_a_name_waits() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap()).join("same-name");
+        for (name, before, after) in [
+            ("beside-the-linked-part", [40.0, 36.0], [52.0, 36.0]),
+            ("linked-part-gone-two", [36.0, 48.0], [36.0, 48.0]),
+        ] {
+            let dir = TempDir::new();
+            let project = dir.0.join("p.3mf");
+            linked_sample(&sample.join(format!("{name}.3mf")), &project);
+            let cache = dir.0.join("cache");
+            let new = [new_mesh(&cache, "l_a", &sample.join("longer/part.stl")).await];
+            let asked = update(&tool, &project, &new, &Answers::default()).await;
+            let asked = asked.unwrap();
+            let Outcome::Unsure { parts } = &asked.outcome else {
+                panic!("{name}: {asked:?}");
+            };
+            let bound = parts[0].same_name[0].bound;
+            assert_eq!(parts[0].not_now, bound, "{name}");
+            assert_eq!(widths(&tool, &project).await, before, "{name}");
+            let file = std::fs::read(&project).unwrap();
+
+            let skip = Answers {
+                when_unsure: Some("skip".into()),
+                project_state: asked.project_state.clone(),
+                ..Answers::default()
+            };
+            let done = update(&tool, &project, &new, &skip).await.unwrap();
+            assert!(
+                matches!(done.outcome, Outcome::Done { .. }),
+                "{name}: {done:?}"
+            );
+            let counts = (done.updated, done.skipped);
+            assert_eq!(counts, if bound { (1, 0) } else { (0, 1) }, "{name}");
+            assert!(!done.warnings.is_empty(), "{name}: {done:?}");
+            assert_eq!(widths(&tool, &project).await, after, "{name}");
+            let sig = linked(&project).links[0].sig.clone();
+            let is_new = sig.as_deref() == Some(new[0].part.pinned.export.sig.as_str());
+            assert_eq!(is_new, bound, "{name}");
+            let is_same = std::fs::read(&project).unwrap() == file;
+            assert_eq!(is_same, !bound, "{name}");
+
+            // The user is asked again with the next new version.
+            let next = [new_mesh(&cache, "l_a", &sample.join("../part.stl")).await];
+            let asked = update(&tool, &project, &next, &Answers::default()).await;
+            let asked = asked.unwrap();
+            let Outcome::Unsure { parts } = &asked.outcome else {
+                panic!("{name}: {asked:?}");
+            };
+            let waiting = parts[0].same_name.len();
+            assert_eq!(waiting, before.len() - usize::from(bound), "{name}");
+        }
+    }
+
     /// A copy of a sample with one more part, `mesh`, that only has the name of
     /// the linked one.
     async fn with_named(tool: &impl Tool, sample: &Path, mesh: &[u8], project: &Path) {
@@ -3560,6 +3619,7 @@ pub mod tests {
             };
             let named = &parts[0].same_name;
             assert_eq!(named.len(), 1, "{name}: {asked:?}");
+            assert!(!parts[0].not_now, "{name}: {asked:?}");
             let said = Told {
                 link: link.id.clone(),
                 id: named[0].id.clone(),
