@@ -6,6 +6,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { embeddedToken, httpEngine, watch } from "./engine";
+import { memo } from "./memo";
 import type {
   Answers,
   AuthInput,
@@ -212,32 +213,17 @@ export const selectSlicer = (path: string) => invoke<SlicerState>("select_slicer
 
 // Thumbnails arrive as raw PNG bytes and become object URLs, memoized per
 // item until its thumbnail href (and so the image) changes.
-const thumbUrls = new Map<string, { href: string; url: string | null }>();
-
-async function memoThumb(
-  key: string,
-  href: string | null | undefined,
-  load: () => Promise<ArrayBuffer>,
-): Promise<string | null> {
-  if (!href) return null;
-  const mem = thumbUrls.get(key);
-  if (mem?.href === href) return mem.url;
-  const bytes = await load();
-  const url = bytes.byteLength
-    ? URL.createObjectURL(new Blob([bytes], { type: "image/png" }))
-    : null;
-  const prev = thumbUrls.get(key);
-  if (prev?.url && prev.url !== url) URL.revokeObjectURL(prev.url);
-  thumbUrls.set(key, { href, url });
-  return url;
-}
+const thumbs = memo(
+  (bytes) => URL.createObjectURL(new Blob([bytes], { type: "image/png" })),
+  (url) => URL.revokeObjectURL(url),
+);
 
 export const getThumb = (doc: Doc) =>
-  memoThumb(`doc:${doc.id}`, doc.thumbHref, () => invoke<ArrayBuffer>("get_thumb", { doc }));
+  thumbs.get(`doc:${doc.id}`, doc.thumbHref, () => invoke<ArrayBuffer>("get_thumb", { doc }));
 
 // The picture the slicer saved in a project.
 export const getProjectThumb = (path: string, modifiedMs: number) =>
-  memoThumb(`project:${path}`, String(modifiedMs), () =>
+  thumbs.get(`project:${path}`, String(modifiedMs), () =>
     invoke<ArrayBuffer>("get_project_thumb", { path }),
   );
 
@@ -247,7 +233,7 @@ export const getKeptMesh = (path: string, link: string) =>
 
 // A tab's thumbnail (part null) or one part's.
 export const getItemThumb = (doc: Doc, el: Element, part: Part | null) =>
-  memoThumb(
+  thumbs.get(
     part ? `part:${doc.id}:${el.id}:${part.partId}` : `el:${doc.id}:${el.id}`,
     part ? part.thumbHref : el.thumbHref,
     () => invoke<ArrayBuffer>("get_item_thumb", { doc, el, part }),
