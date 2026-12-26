@@ -37,7 +37,6 @@ pub struct LinkedProject {
     /// Links that could not be read.
     pub unreadable: usize,
     /// See [`has_old_picture`].
-    #[serde(default)]
     pub picture_old: bool,
 }
 
@@ -65,7 +64,6 @@ pub struct Link {
     pub no_part: bool,
     /// Parts that stayed old when the rest of the link was updated, since
     /// nothing says which body of the new mesh they are.
-    #[serde(default)]
     pub left: Vec<Left>,
 }
 
@@ -612,22 +610,27 @@ pub mod tests {
         assert_eq!(of(1), [Value::Null, Value::Null, json!("pin")]);
     }
 
+    /// A project of entries that were written at these minutes, without any links.
+    pub fn write_with_times(file: &Path, entries: &[(&str, u8)]) {
+        let links = json!({ "schema": SCHEMA, "project_id": "p_1", "links": [] }).to_string();
+        let mut zip = zip::ZipWriter::new(File::create(file).unwrap());
+        for (name, minute) in entries.iter().chain(&[(LINK_ENTRY, 59)]) {
+            let at = zip::DateTime::from_date_and_time(2026, 12, 1, 9, *minute, 0).unwrap();
+            let options = zip::write::SimpleFileOptions::default().last_modified_time(at);
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(links.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
     #[test]
     fn a_picture_from_before_an_update() {
         let dir = TempDir::new();
         let file = dir.0.join("a.3mf");
         let picture = "Metadata/plate_1.png";
         let (model, last) = ("3D/Objects/object_1.model", "_rels/.rels");
-        let links = json!({ "schema": SCHEMA, "links": [] }).to_string();
         let is_old = |entries: &[(&str, u8)]| {
-            let mut zip = zip::ZipWriter::new(File::create(&file).unwrap());
-            for (name, minute) in entries.iter().chain(&[(LINK_ENTRY, 59)]) {
-                let at = zip::DateTime::from_date_and_time(2026, 12, 1, 9, *minute, 0).unwrap();
-                let options = zip::write::SimpleFileOptions::default().last_modified_time(at);
-                zip.start_file(*name, options).unwrap();
-                zip.write_all(links.as_bytes()).unwrap();
-            }
-            zip.finish().unwrap();
+            write_with_times(&file, entries);
             read(&file).unwrap().unwrap().picture_old
         };
         assert!(is_old(&[(picture, 1), (model, 5), (last, 1)]));

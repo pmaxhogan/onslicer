@@ -92,10 +92,16 @@ pub fn library_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
 // ---------- index ----------
 
+/// Goes up whenever [`link::read`] finds more in a file, or something else: what
+/// another version of the program read is read again, though the file is the same.
+const READ_AS: u32 = 1;
+
 /// One `.3mf` file as it was when last read.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct Row {
+    /// See [`READ_AS`].
+    read_as: u32,
     size: u64,
     modified_ms: u64,
     /// None: not one of ours.
@@ -144,6 +150,7 @@ fn read_row(path: &Path, size: u64, modified_ms: u64) -> Row {
         Err(e) => (None, Some(e)),
     };
     Row {
+        read_as: READ_AS,
         size,
         modified_ms,
         project,
@@ -171,7 +178,7 @@ fn scan(root: &Path, old: &Index) -> Result<Index, String> {
             .map_or(0, |d| d.as_millis() as u64);
         let known = old
             .get(&path)
-            .filter(|r| (r.size, r.modified_ms) == (meta.len(), modified_ms));
+            .filter(|r| (r.read_as, r.size, r.modified_ms) == (READ_AS, meta.len(), modified_ms));
         let row = match known {
             Some(row) => row.clone(),
             None => read_row(&path, meta.len(), modified_ms),
@@ -566,7 +573,7 @@ mod tests {
 
     use super::*;
     use crate::files::tests::TempDir;
-    use crate::link::tests::{link_json, write_project, write_zip};
+    use crate::link::tests::{link_json, write_project, write_with_times, write_zip};
     use crate::pinned::tests::{sources, state, Fake};
     use crate::source::Source;
 
@@ -608,6 +615,41 @@ mod tests {
         write_project(&file, &[]);
         let new = scan(&dir.0, &old).unwrap();
         assert_eq!(new[&file].project.as_ref().unwrap().project_id, "p_1");
+    }
+
+    /// It did not look for all that this one looks for, and the file has not changed.
+    #[tokio::test]
+    async fn what_another_version_of_the_program_read_is_read_again() {
+        let dir = TempDir::new();
+        let file = dir.0.join("box.3mf");
+        let old_picture = [
+            ("Metadata/plate_1.png", 1),
+            ("3D/Objects/object_1.model", 5),
+            ("_rels/.rels", 1),
+        ];
+        write_with_times(&file, &old_picture);
+        let is_old = |index: &Index| index[&file].project.as_ref().unwrap().picture_old;
+        let ours = rescan(&dir.0);
+        assert!(is_old(&ours));
+        let stored = dir.0.join("projects.json");
+        let row = |change: &dyn Fn(&mut Value)| {
+            let mut index = serde_json::to_value(&ours).unwrap();
+            change(&mut index[file.to_str().unwrap()]);
+            std::fs::write(&stored, index.to_string()).unwrap();
+        };
+        let without = |row: &mut Value| {
+            row.as_object_mut().unwrap().remove("readAs");
+            row["project"].as_object_mut().unwrap().remove("pictureOld");
+        };
+        let other = |row: &mut Value| {
+            row["readAs"] = 0.into();
+            row["project"]["pictureOld"] = false.into();
+        };
+        for change in [&without as &dyn Fn(&mut Value), &other] {
+            row(change);
+            let old: Index = data::read_json(&stored).await.unwrap_or_default();
+            assert!(is_old(&scan(&dir.0, &old).unwrap()));
+        }
     }
 
     #[test]
