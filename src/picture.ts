@@ -105,7 +105,7 @@ export interface Drawn {
   shares: Uint8Array;
 }
 
-// How much drawing is worth it, in pixels looked at; about a second. A usual part with
+// How much drawing is worth it, in pixels looked at: one to two seconds. A usual part with
 // half a million triangles needs a tenth of it.
 const ENOUGH = 500_000_000;
 

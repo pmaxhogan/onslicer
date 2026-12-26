@@ -426,6 +426,8 @@ async function openSend(entry: Entry, part: Part | null): Promise<boolean> {
   sendError(projectTool.missing);
   updateSendForm();
   $<HTMLDialogElement>("#send").showModal();
+  // It would stay where the list before it was left.
+  $("#send-parts").scrollTop = 0;
   return true;
 }
 
