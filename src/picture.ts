@@ -111,25 +111,43 @@ const ENOUGH = 500_000_000;
 
 class TooMuch extends Error {}
 
+// The page stands still meanwhile, and one browser needs many times as long as another for the
+// same work, or a busy computer. In ms.
+const LONGEST = 3000;
+// How often to look at the clock, in pixels.
+const LOOK = 5_000_000;
+
 export class Work {
-  constructor(private left: number) {}
+  private nextLook: number;
+  private end: number;
+
+  constructor(
+    private left: number,
+    private now: () => number = () => performance.now(),
+  ) {
+    this.nextLook = left - LOOK;
+    this.end = now() + LONGEST;
+  }
 
   take(pixels: number): void {
     this.left -= pixels;
     if (this.left < 0) throw new TooMuch();
+    if (this.left > this.nextLook) return;
+    this.nextLook = this.left - LOOK;
+    if (this.now() > this.end) throw new TooMuch();
   }
 }
 
 // What `draw` makes, or null when that is too much work.
-export function within<T>(pixels: number, draw: (work: Work) => T): T | null {
+export function within<T>(pixels: number, draw: (work: Work) => T, now?: () => number): T | null {
   try {
-    return draw(new Work(pixels));
+    return draw(new Work(pixels, now));
   } catch (e) {
     if (e instanceof TooMuch) return null;
     throw e;
   }
 }
-// What starting on a row costs, in pixels.
+// What starting on a row or a triangle costs, in pixels.
 const ROW = 8;
 
 const MARGIN = 0.06;
@@ -168,6 +186,7 @@ export function drawPart(
   ];
   const corner = (i: number): Vec => [mesh[i], mesh[i + 1], mesh[i + 2]];
   for (let t = 0; 9 * t < mesh.length; t++) {
+    work.take(ROW);
     const p = [corner(9 * t), corner(9 * t + 3), corner(9 * t + 6)];
     const x = p.map((q) => (dot(q, right) - left) / out.scale);
     const y = p.map((q) => (top - dot(q, up)) / out.scale);

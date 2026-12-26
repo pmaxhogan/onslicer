@@ -12,6 +12,7 @@ import {
   readStl,
   VIOLET,
   within,
+  type Work,
   YELLOW,
   type Cut,
   type Drawn,
@@ -322,6 +323,25 @@ describe("a picture of before and after", () => {
     expect(whole?.triangle.filter((t) => t >= 0).length).toBeGreaterThan(2000);
     expect(draw(100_000)).toBeNull();
     expect(compare(round(100, 5), round(100, 6), true).changed).toBe(true);
+  });
+
+  it("is given up when it takes too long, however little work it is", () => {
+    let ms = 0;
+    const draw = (each: number) => {
+      ms = 0;
+      const steps = (work: Work) => {
+        for (let i = 0; i < 50; i++) {
+          ms += each;
+          work.take(1_000_000);
+        }
+        return "drawn";
+      };
+      return within(1_000_000_000, steps, () => ms);
+    };
+    expect(draw(50)).toBe("drawn");
+    expect(draw(100)).toBeNull();
+    // Soon, not at the end.
+    expect(ms).toBeLessThan(4000);
   });
 
   it("does not take another error for too much work", () => {
