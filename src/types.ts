@@ -434,6 +434,8 @@ export interface ProjectUpdate {
   warnings: string[];
   // Why parts were not updated. After a question it is said again.
   refused: string[];
+  // Those parts, as the project has them.
+  refusedParts?: PartShown[];
   // Where the cuts are that `warnings` are about.
   cuts?: PartShown[];
   // Which parts are new and which are not, when it was stopped halfway.

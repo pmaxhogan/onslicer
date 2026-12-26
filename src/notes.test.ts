@@ -78,6 +78,21 @@ describe("notes", () => {
     expect(shown(addNote(more, other)).slice(0, 2)).toEqual(shown(more));
   });
 
+  it("show what was refused as long as they say so", () => {
+    const refusedPictures = [{ link: "l1", sig: "1", name: "lid", plane: null }];
+    const refused = (...reasons: string[]) => ({ ...about("a", [], reasons), refusedPictures });
+    const shown = (notes: Note[]) => notes.flatMap((n) => n.refusedPictures ?? []);
+    const first = addNote([about("a", ["pin: moved"])], refused(no));
+    expect(shown(first)).toEqual(refusedPictures);
+    expect(addNote(first, refused(no))).toBe(first);
+    expect(shown(addNote(first, { ...refused(no), lines: ["pin: new"] }))).toEqual(refusedPictures);
+    expect(shown(addNote(first, refused(no, "x")))).toEqual(refusedPictures);
+    expect(shown(addNote(first, about("a", ["pin: new"])))).toEqual(refusedPictures);
+    expect(shown(addNote(first, about("a", [], [])))).toEqual([]);
+    const links = [{ state: "current" }];
+    expect(shown(solved(first, [{ path: "a", links } as ProjectView]))).toEqual([]);
+  });
+
   it("lose a refusal when an update of that project ends without it", () => {
     const notes = [about("a", ["pin: moved"], [no]), about("a", [], ["x"]), about("b", [], [no])];
     const after = addNote(notes, about("a", [], []));

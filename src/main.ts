@@ -36,6 +36,7 @@ import {
   linkWarnings,
   closedText,
   CUT_LEGEND,
+  REFUSED_LEGEND,
   besideLegend,
   compareLegend,
   nextAnswers,
@@ -61,6 +62,7 @@ import type {
   DocsResult,
   Element,
   Part,
+  PartShown,
   Pending,
   Pick,
   Picks,
@@ -941,7 +943,9 @@ function drawNotes(): void {
       const text = document.createElement("span");
       text.textContent = [`${note.project}:`, ...note.lines, ...(note.refused ?? [])].join("\n");
       said.append(text);
-      if (note.pictures?.length) said.append(shownParts(note.path, note.pictures));
+      if (note.pictures?.length) said.append(shownParts(note.path, note.pictures, CUT_LEGEND));
+      const { refusedPictures: old } = note;
+      if (old?.length) said.append(shownParts(note.path, old, REFUSED_LEGEND));
       const close = document.createElement("button");
       close.textContent = "Dismiss";
       close.onclick = () => showNotes(notes.filter((n) => n !== note));
@@ -956,7 +960,7 @@ function drawNotes(): void {
 const partsDrawn = new Map<string, Promise<Uint8ClampedArray<ArrayBuffer> | null>>();
 
 function drawShown(path: string, { link, sig, plane }: Shown) {
-  const key = [path, link, sig].join("\n");
+  const key = [path, link, sig, JSON.stringify(plane)].join("\n");
   const draw = async () => {
     const mesh = await api.getKeptMesh(path, link, sig);
     const cut = { planes: plane ? [plane] : [], sides: true };
@@ -973,9 +977,9 @@ function drawShown(path: string, { link, sig, plane }: Shown) {
   return drawn;
 }
 
-// The parts of a note with their cuts. Their places are there at once and stay, also when
+// The parts of a note, above `text`. Their places are there at once and stay, also when
 // nothing can be drawn: the buttons of the list below must not move.
-function shownParts(path: string, parts: Shown[]): HTMLElement {
+function shownParts(path: string, parts: Shown[], text: string): HTMLElement {
   const box = document.createElement("div");
   box.className = "shown";
   for (const part of parts) {
@@ -988,7 +992,7 @@ function shownParts(path: string, parts: Shown[]): HTMLElement {
     );
   }
   const legend = document.createElement("span");
-  legend.textContent = CUT_LEGEND;
+  legend.textContent = text;
   box.append(legend);
   return box;
 }
@@ -1005,11 +1009,15 @@ async function updateProject(p: ProjectView): Promise<void> {
   // What is refused is said again after each answer.
   const warnings = new Set<string>();
   let refused: string[] | undefined;
+  let refusedPictures: Shown[] | undefined;
   const cuts = new Map<string, Shown>();
+  const named = (part: PartShown): Shown => {
+    const link = p.links.find((l) => l.id === part.link);
+    return { ...part, name: link?.source.part_name ?? "" };
+  };
   const look = ({ warnings: said, cuts: made = [] }: ProjectUpdate) => {
     said.forEach((w) => warnings.add(w));
-    const name = (id: string) => p.links.find((l) => l.id === id)?.source.part_name ?? "";
-    made.forEach((cut) => cuts.set(cut.link, { ...cut, name: name(cut.link) }));
+    made.forEach((cut) => cuts.set(cut.link, named(cut)));
   };
   try {
     if (openInHost(p.path)) return await updateOpen(p);
@@ -1033,6 +1041,7 @@ async function updateProject(p: ProjectView): Promise<void> {
       updated += done.updated;
     }
     refused = refusals(done);
+    refusedPictures = done.refusedParts?.map(named);
     refused?.forEach((w) => warnings.delete(w));
     const { text, bad } = updatedText({ ...done, updated }, p.name);
     const rest = unsaid(text, [...warnings, ...(refused ?? [])]);
@@ -1040,7 +1049,8 @@ async function updateProject(p: ProjectView): Promise<void> {
   } finally {
     const project = label(p, library?.projects ?? []);
     const pictures = cuts.size ? [...cuts.values()] : undefined;
-    keepWarnings({ path: p.path, project, lines: [...warnings], refused, pictures });
+    const lines = [...warnings];
+    keepWarnings({ path: p.path, project, lines, refused, pictures, refusedPictures });
     updating.delete(p.path);
     await loadProjects();
   }

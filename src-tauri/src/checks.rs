@@ -944,6 +944,7 @@ mod tests {
                 outcome: Updated::Done { warnings: vec![] },
                 refused: vec![],
                 cuts: vec![],
+                refused_parts: vec![],
                 project_state: None,
                 warnings: vec![],
                 last_step: None,

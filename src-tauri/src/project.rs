@@ -474,6 +474,21 @@ fn revisions(data: &Value) -> BTreeMap<String, String> {
     all
 }
 
+/// The parts of `changes` as the project has them now, those that it keeps a mesh for.
+fn as_kept(data: &Value, changes: &[Change]) -> Vec<Shown> {
+    let links = data["links"].as_array().into_iter().flatten();
+    let ours = links.filter(|l| changes.iter().any(|c| l["id"] == c.link.as_str()));
+    let kept = ours.filter(|l| l["applied"]["src_entry"].is_string());
+    kept.filter_map(|l| {
+        Some(Shown {
+            link: l["id"].as_str()?.into(),
+            sig: l["applied"]["sig"].as_str()?.into(),
+            plane: None,
+        })
+    })
+    .collect()
+}
+
 /// Swaps the mesh files of `changes` and changes their links in `data`. All or
 /// nothing; the ids that are not in the project any more are left out. `saved`:
 /// the revisions in the project file.
@@ -526,6 +541,8 @@ pub struct Updated {
     /// Why some of the parts were refused; a question about others leaves them
     /// out of `warnings`.
     pub refused: Vec<String>,
+    /// The parts that were refused, as the project has them, for a picture.
+    pub refused_parts: Vec<Shown>,
     /// Where the cuts are that `warnings` are about, for a picture.
     pub cuts: Vec<Shown>,
     /// Which parts are new and which are not, when it was stopped halfway. Only
@@ -553,6 +570,7 @@ impl Updated {
             project_state: None,
             warnings: vec![],
             refused: vec![],
+            refused_parts: vec![],
             cuts: vec![],
             last_step: None,
         }
@@ -694,6 +712,7 @@ struct Sum {
     skipped: usize,
     left: Vec<String>,
     refused: Vec<String>,
+    refused_parts: Vec<Shown>,
     said: Vec<String>,
     cuts: Vec<Shown>,
     moved: Vec<Moved>,
@@ -706,6 +725,7 @@ impl Sum {
         self.updated += done.updated;
         self.skipped += done.skipped;
         self.cuts.extend(done.cuts);
+        self.refused_parts.extend(done.refused_parts);
         // `end` puts the refusals to the others again, once.
         let other = |said: &String| !done.refused.contains(said);
         self.left.extend(done.left.into_iter().filter(other));
@@ -761,6 +781,7 @@ impl Sum {
             left: self.left,
             warnings: self.said,
             refused: self.refused,
+            refused_parts: self.refused_parts,
             cuts: self.cuts,
             ..Updated::none(outcome)
         }
@@ -899,6 +920,7 @@ async fn update_once(
     }
     let (mut data, _) = read_links(project).await?;
     let saved = revisions(&data);
+    let now = as_kept(&data, &here);
     let link_data = own_dir(folder)?.join(format!("{}.json", new_id("link-", 6)?));
     let swaps = swap_all(project, &here, &mut data, &saved).await?;
     if swaps.is_empty() {
@@ -1012,6 +1034,10 @@ async fn update_once(
         left,
         warnings: said,
         cuts: cuts.into_iter().filter_map(shown).collect(),
+        refused_parts: match outcome {
+            Outcome::Refused { .. } => now,
+            _ => vec![],
+        },
         ..Updated::none(outcome)
     })
 }
@@ -2282,6 +2308,52 @@ pub mod tests {
         assert!(mesh() != before);
     }
 
+    fn shown(link: &str, sig: &str) -> Shown {
+        Shown {
+            link: link.into(),
+            sig: sig.into(),
+            plane: None,
+        }
+    }
+
+    /// As the real tool leaves the link.
+    fn keep_mesh(project: &Path, link: &str) {
+        let mut data = read_data(project).unwrap().unwrap();
+        for entry in data["links"].as_array_mut().unwrap() {
+            if entry["id"] == link {
+                entry["applied"]["src_entry"] = json!("Auxiliaries/x.stl");
+            }
+        }
+        write_zip(project, &[(LINK_ENTRY, data.to_string().as_bytes())]);
+    }
+
+    /// The one that the project has, not the one that it did not get.
+    #[tokio::test]
+    async fn a_refused_part_is_shown_as_the_project_has_it() {
+        let no = json!({ "findings": [{ "level": "refuse", "text": "no" }] });
+        for (keeps, answers, expected) in [
+            (true, vec![(3, no.clone())], true),
+            // Nothing to draw.
+            (false, vec![(3, no)], false),
+            (true, vec![(0, json!({}))], false),
+        ] {
+            let dir = TempDir::new();
+            let tool = FakeTool::default();
+            let (project, one) = with_update(&dir.0, &tool).await;
+            if keeps {
+                keep_mesh(&project, &one.link);
+            }
+            *tool.answers.lock().unwrap() = answers;
+            let changes = std::slice::from_ref(&one);
+            let done = update(&tool, &project, changes, &Answers::default()).await;
+            let expected: &[Shown] = match expected {
+                true => &[shown(&one.link, "e:t1")],
+                false => &[],
+            };
+            assert_eq!(done.unwrap().refused_parts, expected);
+        }
+    }
+
     #[tokio::test]
     async fn a_part_that_is_refused_does_not_hold_up_the_others() {
         let dir = TempDir::new();
@@ -2291,9 +2363,12 @@ pub mod tests {
         let no = json!({ "findings": [{ "level": "refuse", "text": "no" }] });
         let ok = json!({ "findings": [] });
         *tool.answers.lock().unwrap() = vec![(3, no.clone()), (3, no), (0, ok)];
+        let id = first.link.clone();
+        keep_mesh(&project, &id);
         let done = update(&tool, &project, &[first, second], &Answers::default()).await;
         let done = done.unwrap();
         assert_eq!(done.updated, 1);
+        assert_eq!(done.refused_parts, [shown(&id, "e:t1")]);
         let warnings = vec!["no".to_string()];
         assert_eq!((&done.warnings, &done.refused), (&warnings, &warnings));
         assert_eq!(done.outcome, Outcome::Done { warnings });
@@ -4375,6 +4450,11 @@ pub mod tests {
         };
         let way_out = "delete it in the slicer, save, and update again.";
         assert!(reasons.iter().any(|r| r.contains(way_out)), "{reasons:?}");
+        let [shown] = &refused.refused_parts[..] else {
+            panic!("{refused:?}");
+        };
+        let kept = crate::link::read_kept_mesh(&project, &shown.link, Some(&shown.sig));
+        assert!(kept.unwrap().is_some());
         assert!(std::fs::read(&project).unwrap() == before);
 
         // Without that part, and with all that the link says about it.

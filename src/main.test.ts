@@ -997,6 +997,37 @@ describe("projects", () => {
       expect(drawn.every((d) => typeof d !== "string")).toBe(true);
     });
 
+    it("show the part that was not updated as the project has it", async () => {
+      const no = "lid: a piece of a cut";
+      const refused = {
+        updated: 0,
+        warnings: [],
+        outcome: { kind: "refused", reasons: [no] },
+        cuts: [],
+        refusedParts: [{ link: "l1", sig: "e:1", plane: null }],
+      };
+      await update({ update_project: () => done(refused) });
+      expect(one("#notes").textContent).toContain(no);
+      expect(all("#notes figure").map((f) => f.textContent)).toEqual(["lid 1"]);
+      expect(withSig().map((c) => c.args)).toMatchObject([{ link: "l1", sig: "e:1" }]);
+      const { width, height } = one("#notes canvas") as HTMLCanvasElement;
+      const whole = { planes: [], sides: false };
+      expect(drawn).toEqual(cutPictures(mesh(10), [whole], width, height));
+      expect(one("#notes").textContent).toContain("in the version that the project has");
+      expect(one("#notes").textContent).not.toContain("Yellow");
+    });
+
+    it("show neither when an update does not come to its end", async () => {
+      const parts = [{ link: "l2", meshFile: "lid 2.stl", cut: false, stay: "s", follow: "f" }];
+      const refusedParts = [{ link: "l1", sig: "e:1", plane: null }];
+      const more = { outcome: { kind: "moved", parts }, refused: ["no"], refusedParts, cuts: [] };
+      await update({ update_project: () => done(more) });
+      one("#question-close").click();
+      await settle();
+      expect(one("#notes").textContent).toContain(read);
+      expect(all("#notes canvas")).toHaveLength(0);
+    });
+
     it("have no picture without a cut that can be drawn", async () => {
       await update({ update_project: () => done({ cuts: [] }) });
       expect(one("#notes").textContent).toContain(read);

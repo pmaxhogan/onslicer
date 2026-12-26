@@ -13,8 +13,9 @@ export interface Note {
   lines: string[];
   // The parts of which `lines` say something about a cut.
   pictures?: Shown[];
-  // Why parts were not updated.
+  // Why parts were not updated, and those parts.
   refused?: string[];
+  refusedPictures?: Shown[];
 }
 
 // What an update refused, or undefined when it did not come to its end and says
@@ -24,9 +25,11 @@ export function refusals({ outcome, refused }: ProjectUpdate): string[] | undefi
   return outcome.kind === "done" ? refused : undefined;
 }
 
+const NO_REFUSAL = { refused: undefined, refusedPictures: undefined };
+
 function withoutRefusals(notes: Note[], path: string): Note[] {
   return notes
-    .map((n) => (n.path === path && n.refused ? { ...n, refused: undefined } : n))
+    .map((n) => (n.path === path && n.refused ? { ...n, ...NO_REFUSAL } : n))
     .filter((n) => n.lines.length || n.refused?.length);
 }
 
@@ -61,7 +64,7 @@ export function addNote(notes: Note[], said: Note): Note[] {
   const old = withPictures(notes, said, isNew);
   const own = { ...said, lines, pictures: isNew ? said.pictures : undefined };
   if (refused.join("\n") === before.join("\n"))
-    return isNew ? [...old, { ...own, refused: undefined }] : old;
+    return isNew ? [...old, { ...own, ...NO_REFUSAL }] : old;
   const rest = withoutRefusals(old, said.path);
   return isNew || refused.length ? [...rest, own] : rest;
 }
