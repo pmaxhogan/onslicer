@@ -760,6 +760,24 @@ describe("projects", () => {
     expect(all(".project img")).toHaveLength(1);
   });
 
+  it("try a part that cannot be drawn only once, also after one that was too slow", async () => {
+    const saved = vi.fn((done: BlobCallback) => done({ arrayBuffer: async () => PNG } as Blob));
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation(saved);
+    outOfView = ".change";
+    await start({
+      ...own,
+      get_kept_mesh: ({ link }) => (link === "l1" ? large.get_kept_mesh() : new ArrayBuffer(9)),
+      get_project_thumb: () => NONE,
+    });
+    slowFor(2);
+    for (let i = 0; i < 3; i++) await openAgain();
+    const before = asked("get_kept_mesh").map((c) => c.args.link);
+    expect(before).toEqual(["l1", "l2", "l1"]);
+    await openAgain();
+    expect(asked("get_kept_mesh")).toHaveLength(before.length);
+    expect(saved).not.toHaveBeenCalled();
+  });
+
   it("keep the room for pictures in a question when there is no mesh", async () => {
     const body = { part: "lid.stl_2", sizeBefore: [1, 1, 1], sizeAfter: [2, 2, 2] };
     const unsure = {

@@ -1220,22 +1220,28 @@ async function timed<T>(key: string, draw: () => T | Promise<T>): Promise<T> {
   }
 }
 
+// Parts that cannot be drawn at all, by the key of `drawFirst`. A new try would end the same.
+const undrawable = new Set<string>();
+
 // A project that the slicer has not saved yet has no picture of its own: its first
 // part then. Empty when there is none that can be drawn.
 async function drawFirst(p: ProjectView): Promise<ArrayBuffer> {
   let failed: unknown = null;
   for (const link of p.links.slice(0, 3)) {
     const key = ["first", p.path, p.modifiedMs, link.id].join("\n");
+    if (undrawable.has(key)) continue;
     if (givenUp(key)) {
       failed ??= new TooSlow();
       continue;
     }
-    const mesh = await api.getKeptMesh(p.path, link.id).catch(() => new ArrayBuffer(0));
+    const mesh = await api.getKeptMesh(p.path, link.id).catch(() => null);
+    if (!mesh) continue;
     const picture = await timed(key, () => drawMesh(mesh)).catch((e: unknown) => {
       failed = e;
       return null;
     });
     if (picture?.byteLength) return picture;
+    if (picture) undrawable.add(key);
   }
   if (failed) throw failed;
   return new ArrayBuffer(0);
