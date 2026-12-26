@@ -3718,7 +3718,7 @@ pub mod tests {
         let Outcome::Refused { reasons } = &refused.outcome else {
             panic!("{refused:?}");
         };
-        let way_out = "Delete it in the slicer, save, and update again.";
+        let way_out = "delete it in the slicer, save, and update again.";
         assert!(reasons.iter().any(|r| r.contains(way_out)), "{reasons:?}");
         assert!(std::fs::read(&project).unwrap() == before);
 

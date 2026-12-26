@@ -418,9 +418,10 @@ fn refusal(finding: &Value, said: String) -> String {
         // pieces of a cut from the same file are there.
         (Some("center-unverified"), _) => {
             return "Nothing says where this part was in the file that it was made from, so it \
-                    could end up in another place. Delete it in the slicer, save, and update \
-                    again. Pieces of a cut can stay. If nothing from that file is left in the \
-                    project, send the part again instead."
+                    could end up in another place. To update the rest, delete it in the slicer, \
+                    save, and update again. It is then gone, with its paint and settings: the \
+                    update does not bring it back. Pieces of a cut can stay. If nothing from that \
+                    file is left in the project, send the part again instead."
                 .into();
         }
         (Some("split-part"), Some("no-old-file")) => "The mesh that it was made from is missing",
@@ -817,7 +818,8 @@ mod tests {
         }
         let lost = why("center-unverified", None);
         assert!(lost.starts_with("a.stl: Nothing says where"), "{lost}");
-        assert!(lost.contains("Delete it in the slicer, save, and update again."));
+        assert!(lost.contains("delete it in the slicer, save, and update again."));
+        assert!(lost.contains("the update does not bring it back"));
         assert!(lost.contains("send the part again"));
         assert_eq!(why("cut-bodies-merged", None), "a.stl: no");
         // Later tools only warn of it: they have done it themselves.
