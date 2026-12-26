@@ -658,6 +658,16 @@ describe("the old and the new part beside each other", () => {
     expect(seen && extent(seen.pictures[1], "BLUE").count).toBeGreaterThan(100);
   });
 
+  // The lines beside the pictures say 0.1 mm.
+  it("show a change of 0.1 mm, and none that the triangles of a curve can make", () => {
+    const thicker = (by: number) =>
+      besidePictures(bar, box([-30, 0, 0], [30, 20, 12 + by]), width, height);
+    const blue = (by: number) =>
+      extent(thicker(by)?.pictures[1] ?? new Uint8ClampedArray(), "BLUE");
+    expect(blue(0.1).count).toBeGreaterThan(1000);
+    expect(blue(0.05).count).toBeLessThan(100);
+  });
+
   // Written down before open parts were told from others.
   it("are the same byte for byte for closed parts", () => {
     const rib = (y: number) => boxes(plate, box([-20, y, 4], [20, y + 4, 20]));

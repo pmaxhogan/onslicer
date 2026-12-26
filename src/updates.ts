@@ -85,19 +85,21 @@ export const NO_PREVIEW =
   "The pictures show where the cut would have been, not what the update will make.";
 const NOT_PROJECT =
   "The pictures show the part in Onshape before and after, not your project with its cuts.";
-const NOTHING_SEEN = "No difference can be seen from outside.";
+// A little more than what the pictures leave out (`SAME` there).
+const LESS = "differs by less than 0.1 mm";
+const NOTHING_SEEN = "No difference of 0.1 mm or more can be seen from outside.";
 const TWO_SIDES = "Two sides of the part.";
 // Below the pictures of a question (`comparePicture`). `changed`: see `Comparison`.
 export function compareLegend(changed: boolean): string {
   if (!changed) return NOTHING_SEEN;
   const lines = "A line in blue or orange is the edge of what is hidden.";
-  return `Blue is new, orange is gone, grey is as before. ${lines} ${TWO_SIDES}`;
+  return `Blue is new, orange is gone, grey is as before or ${LESS}. ${lines} ${TWO_SIDES}`;
 }
 // Beside those in the list of projects (`besidePictures`).
 export function besideLegend(changed: boolean, pictures: number, marked = true): string {
   if (marked && !changed) return NOTHING_SEEN;
   const colours = marked
-    ? "Orange goes, blue is new, grey stays."
+    ? `Orange goes, blue is new, grey stays or ${LESS}.`
     : "The changes are not marked: this part's mesh cannot be compared reliably.";
   return `${colours}${pictures > 2 ? ` ${TWO_SIDES}` : ""}`;
 }

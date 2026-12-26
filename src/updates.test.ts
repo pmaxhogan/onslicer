@@ -868,10 +868,12 @@ describe("a part of a question on the page", () => {
   it("says what the colours of a change are, and that it is shown from two sides", () => {
     // Word for word: a colour that says something else would be believed.
     expect(compareLegend(true)).toBe(
-      "Blue is new, orange is gone, grey is as before. A line in blue or orange is the edge " +
-        "of what is hidden. Two sides of the part.",
+      "Blue is new, orange is gone, grey is as before or differs by less than 0.1 mm. " +
+        "A line in blue or orange is the edge of what is hidden. Two sides of the part.",
     );
-    expect(besideLegend(true, 2)).toBe("Orange goes, blue is new, grey stays.");
+    expect(besideLegend(true, 2)).toBe(
+      "Orange goes, blue is new, grey stays or differs by less than 0.1 mm.",
+    );
     // For a part of which nobody can say what is inside.
     const unmarked = besideLegend(false, 2, false);
     expect(unmarked).toMatch(/not marked/);
@@ -880,6 +882,6 @@ describe("a part of a question on the page", () => {
     expect(besideLegend(true, 2)).not.toMatch(/hidden|two sides/i);
     expect(besideLegend(true, 4)).toContain("Two sides of the part.");
     for (const none of [compareLegend(false), besideLegend(false, 2)])
-      expect(none).toBe("No difference can be seen from outside.");
+      expect(none).toBe("No difference of 0.1 mm or more can be seen from outside.");
   });
 });
