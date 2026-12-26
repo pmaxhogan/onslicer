@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { LinkState, LinkView, ProjectView, UnsurePart } from "./types";
 import {
   addAnswers,
+  addNote,
   appliedText,
   closedText,
   linkWarnings,
@@ -9,6 +10,7 @@ import {
   notKept,
   question,
   readNotes,
+  refusals,
   skippedYes,
   toSend,
   updatedText,
@@ -627,5 +629,20 @@ describe("warnings about an open project", () => {
       throw new Error("full");
     };
     expect(() => writeNotes({ ...store, setItem: full }, notes)).not.toThrow();
+  });
+
+  it("keeps why a part was refused, and once however often it is tried", () => {
+    const refused = refusals({ kind: "refused", reasons: ["lid: a piece of a cut"] });
+    expect(refused).toEqual(["lid: a piece of a cut"]);
+    expect(refusals({ kind: "done", warnings: ["pin: moved"] })).toEqual([]);
+    expect(refusals({ kind: "changed" })).toEqual([]);
+
+    const other = { project: "box", lines: ["pin: moved"] };
+    const once = addNote([other], "two", refused);
+    expect(once).toEqual([other, { project: "two", lines: refused }]);
+    expect(addNote(once, "two", refused)).toEqual(once);
+    expect(addNote(once, "box", refused)).toHaveLength(3);
+    expect(addNote(once, "two", ["another"])).toHaveLength(3);
+    expect(addNote(once, "two", [])).toEqual(once);
   });
 });

@@ -461,11 +461,24 @@ export function appliedText(
   return { text: lines.join("\n") || "Nothing changed", bad };
 }
 
+// What was refused in an update of a closed project. Only that says what to do
+// then, so it is kept like a warning.
+export function refusals(outcome: Outcome): string[] {
+  return outcome.kind === "refused" ? outcome.reasons : [];
+}
+
 // Warnings about a project stay until the user dismisses them: most matter
 // before a print, and they are said only once.
 export interface Note {
   project: string;
   lines: string[];
+}
+
+// What is there already is not said twice.
+export function addNote(notes: Note[], project: string, lines: string[]): Note[] {
+  const said = lines.join("\n");
+  const there = notes.some((n) => n.project === project && n.lines.join("\n") === said);
+  return there || !lines.length ? notes : [...notes, { project, lines }];
 }
 
 const NOTES = "onslicer-notes";

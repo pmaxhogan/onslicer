@@ -8,10 +8,12 @@ import { problem, sendRows, sendTargets, sentText, type SendRow } from "./send";
 import { emptyText, filterProjects, projectHtml, updatable, usesDocument } from "./projects";
 import {
   addAnswers,
+  addNote,
   appliedText,
   linkWarnings,
   type Note,
   readNotes,
+  refusals,
   writeNotes,
   closedText,
   nextAnswers,
@@ -69,6 +71,7 @@ import {
   refreshSummary,
   secretPlaceholder,
   selectedSlicer,
+  noticeTime,
   setText,
   slicerName,
   slicerOptionLabel,
@@ -595,7 +598,7 @@ function toast(msg: string, isErr = false, ms = 3500): void {
   t.textContent = msg;
   t.className = "show" + (isErr ? " err" : "");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (t.className = ""), ms);
+  toastTimer = setTimeout(() => (t.className = ""), noticeTime(msg, ms));
 }
 
 function render(): void {
@@ -803,7 +806,7 @@ function showNotes(next: Note[]): void {
 }
 
 function keepWarnings(project: string, lines: string[]): void {
-  if (lines.length) showNotes([...notes, { project, lines }]);
+  if (lines.length) showNotes(addNote(notes, project, lines));
 }
 
 async function updateProject(p: ProjectView): Promise<void> {
@@ -833,6 +836,7 @@ async function updateProject(p: ProjectView): Promise<void> {
       done.warnings.forEach((w) => warnings.add(w));
       updated += done.updated;
     }
+    refusals(done.outcome).forEach((w) => warnings.add(w));
     const { text, bad } = updatedText({ ...done, updated }, p.name);
     toast(text, bad, text.includes("\n") ? 12000 : 5000);
   } finally {

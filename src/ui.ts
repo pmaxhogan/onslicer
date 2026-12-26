@@ -37,6 +37,12 @@ export function esc(s: string | null | undefined): string {
   return (s ?? "").replace(/[&<>"]/g, (c) => ESCAPES[c] ?? c);
 }
 
+// How long a notice stays, in ms: `least`, or longer when its text takes longer to
+// read. Not without an end: it cannot be closed.
+export function noticeTime(text: string, least: number): number {
+  return Math.max(least, Math.min(60 * text.length, 30000));
+}
+
 // Sets a text only when it is another one. When a field that was typed in is left
 // by pressing a button, a new text in that button would lose the click in WebKit.
 export function setText(el: { textContent: string | null }, text: string): void {
