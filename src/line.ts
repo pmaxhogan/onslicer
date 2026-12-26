@@ -12,13 +12,19 @@ export interface Place {
 export class Closed extends Error {}
 
 interface Waiting {
-  place: Place;
+  name: string;
+  // Of all who want it.
+  places: Place[];
   start: () => Promise<void>;
   giveUp: () => void;
 }
 
-// `load` can give what somebody else waits for already, and be given up with their window:
-// then it is asked for once more, as long as this one is open.
+const isOpen = (w: Waiting) => w.places.some((p) => p.isOpen());
+const frontOf = (w: Waiting) => Math.max(...w.places.filter((p) => p.isOpen()).map((p) => p.front));
+
+// `load` can give what somebody else waits for already, and be given up with their window
+// just before this one wants it (`Line.join`): then it is asked for once more, as long as
+// this one is open.
 export async function whileOpen<T>(place: Place, load: () => Promise<T>): Promise<T> {
   for (;;) {
     try {
@@ -35,11 +41,18 @@ export class Line {
 
   constructor(private most: number) {}
 
+  // `place` wants what somebody else may wait for under this name: it goes as early as the
+  // one in front, and is only given up with both.
+  join(name: string, place: Place): void {
+    this.waiting.find((w) => w.name === name)?.places.push(place);
+  }
+
   // Fails when `place` is closed before it is its turn.
-  ask<T>(place: Place, run: () => Promise<T>): Promise<T> {
+  ask<T>(place: Place, run: () => Promise<T>, name = ""): Promise<T> {
     return new Promise((done, failed) => {
       this.waiting.push({
-        place,
+        name,
+        places: [place],
         start: async () => {
           try {
             done(await run());
@@ -54,7 +67,7 @@ export class Line {
   }
 
   private next(): void {
-    const closed = this.waiting.filter((w) => !w.place.isOpen());
+    const closed = this.waiting.filter((w) => !isOpen(w));
     if (closed.length) {
       this.waiting = this.waiting.filter((w) => !closed.includes(w));
       for (const w of closed) w.giveUp();
@@ -63,8 +76,8 @@ export class Line {
       return;
     }
     while (this.out < this.most && this.waiting.length) {
-      const front = Math.max(...this.waiting.map((w) => w.place.front));
-      const at = this.waiting.findIndex((w) => w.place.front === front);
+      const front = Math.max(...this.waiting.map(frontOf));
+      const at = this.waiting.findIndex((w) => frontOf(w) === front);
       const [first] = this.waiting.splice(at, 1);
       this.out++;
       void first.start().then(() => {

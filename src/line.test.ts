@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Line, type Place, whileOpen } from "./line";
+import { memo } from "./memo";
 
 const settled = () => new Promise((done) => setTimeout(done));
 
@@ -73,6 +74,59 @@ describe("Line", () => {
     await expect(thrown).rejects.toThrow("at once");
     await expect(failed).rejects.toThrow("later");
     expect(await next).toBe("next");
+  });
+});
+
+// What two windows want is asked for once, but not in the place of the one behind.
+describe("a shared request", () => {
+  const load = async () => new ArrayBuffer(1);
+  // As in `api.ts`.
+  const pictures = () => {
+    const line = new Line(1);
+    const urls = memo(
+      () => "url",
+      () => {},
+    );
+    const names: string[] = [];
+    const get = (name: string, place: Place) => {
+      line.join(name, place);
+      return urls.get(name, "1", () =>
+        line.ask(
+          place,
+          () => {
+            names.push(name);
+            return load();
+          },
+          name,
+        ),
+      );
+    };
+    return { names, get };
+  };
+
+  it("goes as early as one of the window in front", async () => {
+    const { names, get } = pictures();
+    const behind = ["a", "b", "c", "d"].map((name) => get(name, back));
+    const before = [get("d", front), get("x", front)];
+    expect(await Promise.all([...behind, ...before])).toEqual(Array(6).fill("url"));
+    expect(names).toEqual(["a", "d", "x", "b", "c"]);
+  });
+
+  it("is given up only when both windows are closed", async () => {
+    const { names, get } = pictures();
+    const open = [true, true, true];
+    const window = (n: number): Place => ({ front: n, isOpen: () => open[n] });
+    void get("a", back);
+    const [kept, dropped] = [get("b", window(1)), get("c", window(1))];
+    const same = [get("b", window(2)), get("c", window(2))];
+    const given = Promise.all([dropped, same[1]].map((p) => expect(p).rejects.toThrow("closed")));
+    open[1] = false;
+    void get("b", back);
+    open[2] = false;
+    await given;
+    expect(await kept).toBe("url");
+    expect(await same[0]).toBe("url");
+    expect(names).toEqual(["a", "b"]);
   });
 });
 

@@ -231,7 +231,14 @@ const picture = (
   key: string,
   href: string | null,
   load: () => Promise<ArrayBuffer>,
-) => whileOpen(place, () => thumbs.get(key, href, () => fromOnshape.ask(place, load)));
+) => {
+  // Another window can wait for the same picture.
+  const name = `${key}\n${href}`;
+  return whileOpen(place, () => {
+    fromOnshape.join(name, place);
+    return thumbs.get(key, href, () => fromOnshape.ask(place, load, name));
+  });
+};
 
 export const getThumb = (doc: Doc, place: Place) =>
   picture(place, `doc:${doc.id}`, doc.thumbHref, () => invoke<ArrayBuffer>("get_thumb", { doc }));

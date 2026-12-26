@@ -310,6 +310,30 @@ describe("the page to send parts", () => {
     expect(asked("get_item_thumb").filter((c) => c.args.mayAsk)).toHaveLength(1);
   });
 
+  it("has its pictures before those of the window behind, also one that both want", async () => {
+    const pictures = byHand();
+    const parts = [1, 2, 3, 4, 5, 6].map(part);
+    await start({
+      get_docs: () => ({ ...list([doc(1)]), newCalls: 0 }),
+      get_elements: () => list([{ ...tab(1), printable: true }]),
+      get_parts: () => list(parts),
+      get_item_thumb: (args) => (args.mayAsk ? pictures.answer(args) : NONE),
+    });
+    all("#grid .card")[0].click();
+    await settle();
+    one("#dlg-body .expand").click();
+    await settle();
+    expect(pictures.waiting.map((w) => (w.args.part as Part).partId)).toEqual(["p1", "p2", "p3"]);
+    // Scrolled to the last row.
+    outOfView = "#send-parts label:not(:last-child)";
+    all("#dlg-body .pgrid .send").at(-1)!.click();
+    await settle();
+    expect(all("#send-parts label")).toHaveLength(6);
+    await pictures.next(PNG);
+    expect((pictures.waiting.at(-1)?.args.part as Part).partId).toBe("p6");
+    expect(asked("get_item_thumb").filter((c) => c.args.mayAsk)).toHaveLength(4);
+  });
+
   it("offers its pictures, also when the one before was slow and a button is held", async () => {
     const first = byHand();
     await start(
