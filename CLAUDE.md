@@ -1,6 +1,7 @@
 # onslicer
 
-Tauri 2 desktop app (Windows NSIS, macOS arm64 app/dmg): browse Onshape documents, export STL, open it in a slicer.
+Tauri 2 desktop app: browse Onshape documents, export STL, open it in a slicer. Releases are
+Windows only (NSIS); macOS arm64 is built and tested, not released.
 
 ## Commands
 
@@ -33,7 +34,7 @@ Tauri 2 desktop app (Windows NSIS, macOS arm64 app/dmg): browse Onshape document
   `data.rs` disk caches and exports, `slicers.rs` detection/selection/launch,
   `commands.rs` Tauri commands, `selftest.rs`, `settings.rs`
 - `.github/workflows/` - `ci.yml` (js, rust on Windows and macOS, coverage jobs on PRs and main), `build.yml`
-  (release after green ci on main, Windows first, then macOS into the same release), Dependabot auto-merge
+  (Windows release after green ci on main), Dependabot auto-merge
 
 ## Gotchas
 
