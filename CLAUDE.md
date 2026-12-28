@@ -190,6 +190,7 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   Picture and line belong to the words that they came with (`Shown::lines`): said again about a newer cut, those words go
   to the new note.
   Beside a refusal (`Updated::refused_parts`) stands the part as the project has it by now (`solved`), and goes with the refusal.
+  What has no picture is tried again with the next list (`tryNotesAgain`), but a slow part only twice, and once more after a Refresh.
 - The pictures on the create page: first what is on this computer (`get_item_thumb` without `mayAsk`, or drawn from an
   export of the same version, `get_part_mesh`), else one request per part, for rows in view only. With API keys only after a
   click on a button that says how many calls it can cost (`offer.ts`). `cache/thumbs/parts` keeps the last 3 versions of each.

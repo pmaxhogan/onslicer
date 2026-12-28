@@ -1055,6 +1055,47 @@ describe("projects", () => {
       expect(drawn).toEqual(["too long to draw"]);
     });
 
+    it("draw later what was slow once", async () => {
+      await update({
+        check_projects: () => library,
+        update_project: () => {
+          slowFor(1);
+          return done();
+        },
+        // The list draws nothing here, so that only the note is slow.
+        get_kept_mesh: ({ sig }) => (sig ? mesh(10, 400) : new ArrayBuffer(0)),
+      });
+      expect(drawn.at(0)).toBe("too long to draw");
+      one("#refresh").click();
+      await settle();
+      expect(typeof drawn.at(-1)).toBe("object");
+      const tries = withSig().length;
+      one("#refresh").click();
+      await settle();
+      expect(withSig()).toHaveLength(tries);
+    });
+
+    it("do not try for ever to draw a slow part", async () => {
+      await update({
+        check_projects: () => library,
+        update_project: () => {
+          slowFor(1000);
+          return done();
+        },
+        get_kept_mesh: ({ sig }) => (sig ? mesh(10, 400) : new ArrayBuffer(0)),
+      });
+      await openAgain();
+      await openAgain();
+      const tries = withSig().length;
+      expect(tries).toBe(2);
+      await openAgain();
+      expect(withSig()).toHaveLength(tries);
+      // One more after each Refresh.
+      one("#refresh").click();
+      await settle();
+      expect(withSig()).toHaveLength(tries + 1);
+    });
+
     it("say why a cut has no picture", async () => {
       const cuts = [
         { link: "l1", sig: "e:2", plane, lines: [read] },

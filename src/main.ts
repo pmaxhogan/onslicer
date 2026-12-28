@@ -900,6 +900,7 @@ function showLibrary(next: LibraryView): void {
   showInProjects();
   const left = solved(notes, library.projects);
   if (left !== notes) showNotes(left);
+  tryNotesAgain();
 }
 
 // In the window of a document: how many projects were made from it.
@@ -973,25 +974,36 @@ function drawShown(path: string, { link, sig, plane }: Shown) {
   const key = [path, link, sig, JSON.stringify(plane)].join("\n");
   const draw = async () => {
     const mesh = await api.getKeptMesh(path, link, sig);
+    // An open project can have it before its file does.
+    if (!mesh.byteLength) throw new Error("not the version in the file");
     const cut = { planes: plane ? [plane] : [], sides: true };
     if (isTooLarge(mesh)) return TOO_LONG;
-    const pictures = cutPictures(mesh, [cut], CHANGE.width, CHANGE.height);
+    const pictures = await timed(key, () => cutPictures(mesh, [cut], CHANGE.width, CHANGE.height));
     // The page moves before the next one.
     await new Promise((r) => setTimeout(r));
     return pictures?.[0] ?? (readStl(mesh) ? TOO_LONG : NO_PREVIEW);
   };
   const failed = (e: unknown) => {
-    if (e instanceof TooSlow) return TOO_LONG;
     // It may work the next time.
     partsDrawn.delete(key);
-    return NO_PREVIEW;
+    return e instanceof TooSlow ? TOO_LONG : NO_PREVIEW;
   };
+  if (givenUp(key)) return Promise.resolve(TOO_LONG);
   // Remembered when the note is gone, too.
   const place: Place = { front: 1, isOpen: () => true };
   const drawn = partsDrawn.get(key) ?? changes.ask(place, draw).catch(failed);
   partsDrawn.set(key, drawn);
   for (const old of partsDrawn.keys()) if (partsDrawn.size > 60) partsDrawn.delete(old);
   return drawn;
+}
+
+// Places in the notes without a picture, to be looked at again with the next list.
+const unpictured = new Set<() => void>();
+
+function tryNotesAgain(): void {
+  const again = [...unpictured];
+  unpictured.clear();
+  again.forEach((draw) => draw());
 }
 
 // The parts of a note, above `text`. Their places are there at once and stay, also when
@@ -1003,9 +1015,16 @@ function shownParts(path: string, parts: Shown[], text: string): HTMLElement {
     figure.innerHTML = `${canvasHtml(CHANGE)}<figcaption>${esc(part.name)}</figcaption>`;
     box.append(figure);
     const canvas = figure.querySelector("canvas") as HTMLCanvasElement;
-    void drawShown(path, part).then((picture) =>
-      typeof picture === "string" ? sayNoPreview(canvas, picture) : putPicture(canvas, picture),
-    );
+    const draw = async () => {
+      const picture = await drawShown(path, part);
+      if (typeof picture !== "string") {
+        putPicture(canvas, picture);
+      } else {
+        sayNoPreview(canvas, picture);
+        unpictured.add(() => canvas.isConnected && void draw());
+      }
+    };
+    void draw();
   }
   const legend = document.createElement("span");
   legend.textContent = text;
