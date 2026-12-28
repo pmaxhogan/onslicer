@@ -34,7 +34,9 @@ import { emptyText, filterProjects, projectHtml, updatable, usesDocument } from 
 import {
   addAnswers,
   appliedText,
+  leftInPart,
   linkWarnings,
+  mayBeThere,
   closedText,
   CUT_LEGEND,
   REFUSED_LEGEND,
@@ -508,8 +510,8 @@ async function chosenTemplate(): Promise<string> {
 }
 
 // The host answered for some links, or for none at all: files of the ones it
-// did not take go away again. Null: a question was left open, and nothing
-// changed.
+// did not take go away again, but not of those that may be in the project.
+// Null: a question was left open, and nothing changed.
 async function applyToOpen(
   type: "host.addParts" | "host.reloadLinked",
   payload: AddParts | ReloadLinked,
@@ -534,7 +536,8 @@ async function applyToOpen(
       }
       answers = { ...answers, ...toSend(answer) };
     }
-    const of = (ok: boolean) => results.filter((r) => r.ok === ok).map((r) => r.linkId);
+    const of = (there: boolean) =>
+      results.filter((r) => mayBeThere(r) === there).map((r) => r.linkId);
     await api.finishStaged(path, of(true), of(false));
     return results;
   } catch (e) {
@@ -552,7 +555,8 @@ async function addToOpen(sent: Sent, staged: AddParts): Promise<void> {
   );
   const to = fileName(staged.projectPath).replace(/\.3mf$/i, "");
   const results = (await applyToOpen("host.addParts", staged, [...names.keys()], to)) ?? [];
-  keepWarnings({ path: staged.projectPath, project: to, lines: linkWarnings(results, names) });
+  const lines = [...leftInPart(results), ...linkWarnings(results, names)];
+  keepWarnings({ path: staged.projectPath, project: to, lines });
   const { text, bad } = appliedText(results, names, "added");
   const rest = [
     ...sent.present.map((p) => `${p}: already there. ${SAVE_IF_DELETED}`),

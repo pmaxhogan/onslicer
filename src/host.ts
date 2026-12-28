@@ -6,7 +6,10 @@ import type { AddParts, ReloadLinked, Undecided } from "./types";
 export interface ApplyResult {
   linkId: string;
   ok: boolean;
-  status: "updated" | "unchanged" | "declined" | "refused" | "notFound" | "failed";
+  // "left-in-part", of host.addParts: not all parts went in, and the project could not be
+  // put back, so any of them can be there. All links of the message have it then. One that
+  // is not in this list means the same as "failed".
+  status: "updated" | "unchanged" | "declined" | "refused" | "notFound" | "failed" | "left-in-part";
   error?: string;
   // Of a refusal, for a program.
   code?: string;

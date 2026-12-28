@@ -606,6 +606,19 @@ function notTaken(r: ApplyResult): string {
   return r.error || (NOT_TAKEN[r.status] ?? r.status);
 }
 
+const LEFT_IN_PART = "The project may be changed in part. Check it before you save it.";
+
+const isLeftInPart = (r: ApplyResult): boolean => !r.ok && r.status === "left-in-part";
+
+// Whether the project has the part, or may have it: then its mesh file has to stay.
+export const mayBeThere = (r: ApplyResult): boolean => r.ok || isLeftInPart(r);
+
+// What the host says when it left the project halfway. That is about all parts together,
+// so it is said once, whichever part it stands at.
+export const leftInPart = (results: ApplyResult[]): string[] => [
+  ...new Set(results.filter(isLeftInPart).map((r) => r.error || LEFT_IN_PART)),
+];
+
 // What the host says about links it changed.
 export function linkWarnings(results: ApplyResult[], names: Map<string, string>): string[] {
   return results.flatMap((r) =>
@@ -620,9 +633,11 @@ export function appliedText(
   verb: "updated" | "added",
 ): { text: string; bad: boolean } {
   const ok = results.filter((r) => r.ok).length;
+  const halfway = leftInPart(results);
   const lines = ok ? [`${plural(ok, "part")} ${verb}. Save the project to keep it.`] : [];
-  let bad = false;
-  for (const r of results.filter((r) => !r.ok)) {
+  lines.push(...halfway);
+  let bad = halfway.length > 0;
+  for (const r of results.filter((r) => !mayBeThere(r))) {
     lines.push(`${names.get(r.linkId) ?? "A part"}: ${notTaken(r)}`);
     // The user's own answer is not an error.
     bad ||= r.status !== "declined";

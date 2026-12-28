@@ -621,6 +621,70 @@ describe("the page to send parts", () => {
     expect([button.hidden, note.hidden]).toEqual([true, true]);
     expect(all("#send-parts img")).toHaveLength(1);
   });
+
+  describe("to the project that is open around the page", () => {
+    afterEach(() => void Reflect.deleteProperty(window, "wx"));
+
+    const path = "/lib/box/box.3mf";
+    const project = { path, name: "box", folder: "box", modifiedMs: 1, links: [] };
+    const rest = { unreadable: 0, error: null, known: true, pictureOld: false };
+    // `results`: what the app says became of the two parts.
+    const add = async (results: object[]) => {
+      window.wx = {
+        postMessage: (text) => {
+          const { id, type } = JSON.parse(text) as { id: string; type: string };
+          const say = (message: object) => window.onslicerHost?.receive(message);
+          say({ type: "host.result", id, ok: true, methods: ["host.addParts"] });
+          if (type !== "host.addParts") return;
+          say({ type: "host.applyResult", payload: { projectPath: path, results } });
+        },
+      };
+      const parts = [1, 2].map((n) => {
+        return { file: `/lib/box/lid ${n}.stl`, copies: 1, link: { id: `l${n}` } };
+      });
+      await start({
+        list_projects: () => ({ library: "/lib", projects: [{ ...project, ...rest }] }),
+        send_to_project: () => ({
+          ...{ path, added: 2, present: [], failed: [] },
+          outcome: { kind: "done", warnings: [] },
+          staged: { projectPath: path, parts, oneObject: null },
+        }),
+      });
+      const now = { path, dirty: false };
+      window.onslicerHost?.receive({ type: "host.projectChanged", payload: now });
+      await settle();
+      await open(0);
+      const target = one("#send-target") as HTMLSelectElement;
+      target.value = path;
+      expect(target.value).toBe(path);
+      one("#send-only").click();
+      await settle();
+      return asked("finish_staged").map((c) => c.args);
+    };
+
+    it("keeps the mesh files when the app could not put the project back", async () => {
+      const error = "The app could not put your project back. Check it before you save it.";
+      const half = { ok: false, status: "left-in-part", error };
+      const told = await add([
+        { linkId: "l1", ...half },
+        { linkId: "l2", ...half },
+      ]);
+      expect(told).toEqual([{ path, taken: ["l1", "l2"], refused: [] }]);
+      expect(one("#toast").textContent).toBe(error);
+      // It is still to be read when the notice is gone.
+      expect(one("#notes span").textContent).toBe(`box:\n${error}`);
+    });
+
+    it("takes them back after a failure, also one of a kind that it does not know", async () => {
+      const told = await add([
+        { linkId: "l1", ok: false, status: "failed", error: "no" },
+        { linkId: "l2", ok: false, status: "of a later app", error: "nor this" },
+      ]);
+      expect(told).toEqual([{ path, taken: [], refused: ["l1", "l2"] }]);
+      expect(one("#toast").textContent).toBe("lid 1: no\nlid 2: nor this");
+      expect(one("#notes").hidden).toBe(true);
+    });
+  });
 });
 
 describe("projects", () => {

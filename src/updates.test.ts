@@ -4,7 +4,9 @@ import {
   addAnswers,
   appliedText,
   closedText,
+  leftInPart,
   linkWarnings,
+  mayBeThere,
   besideLegend,
   compareLegend,
   NO_PREVIEW,
@@ -806,6 +808,17 @@ describe("appliedText", () => {
     expect(failed("no cut")).toEqual({ text: "A part: no cut", bad: true });
     expect(failed().text).toBe("A part: failed");
     expect(appliedText([], names, "added").text).toBe("Nothing changed");
+  });
+  it("says once that the project was left halfway", () => {
+    const half = (linkId: string, error?: string) =>
+      ({ linkId, ok: false, status: "left-in-part", error }) as const;
+    const no = { linkId: "l_1", ok: false, status: "failed", error: "no" } as const;
+    const all = [half("l_0", "Check it."), half("x", "Check it."), no];
+    expect(appliedText(all, names, "added")).toEqual({ text: "Check it.\nlid: no", bad: true });
+    expect(leftInPart(all)).toEqual(["Check it."]);
+    expect(all.map(mayBeThere)).toEqual([true, true, false]);
+    expect(appliedText([half("x")], names, "added").text).toContain("may be changed in part");
+    expect(leftInPart([no, { linkId: "x", ok: true, status: "updated" }])).toEqual([]);
   });
 });
 
