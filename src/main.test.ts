@@ -629,7 +629,7 @@ describe("the page to send parts", () => {
     const project = { path, name: "box", folder: "box", modifiedMs: 1, links: [] };
     const rest = { unreadable: 0, error: null, known: true, pictureOld: false };
     // `results`: what the app says became of the two parts.
-    const add = async (results: object[]) => {
+    const add = async (results: object[], more: Record<string, Answer> = {}) => {
       window.wx = {
         postMessage: (text) => {
           const { id, type } = JSON.parse(text) as { id: string; type: string };
@@ -649,6 +649,7 @@ describe("the page to send parts", () => {
           outcome: { kind: "done", warnings: [] },
           staged: { projectPath: path, parts, oneObject: null },
         }),
+        ...more,
       });
       const now = { path, dirty: false };
       window.onslicerHost?.receive({ type: "host.projectChanged", payload: now });
@@ -673,6 +674,18 @@ describe("the page to send parts", () => {
       expect(one("#toast").textContent).toBe(error);
       // It is still to be read when the notice is gone.
       expect(one("#notes span").textContent).toBe(`box:\n${error}`);
+    });
+
+    // Whether the engine got the call is not known then.
+    it("keeps files and words also when the engine fails after the app has answered", async () => {
+      const fails = { finish_staged: () => Promise.reject("cannot read the library") };
+      const error = "Check your project before you save it.";
+      const half = { ok: false, status: "left-in-part", error };
+      const both = ["l1", "l2"].map((linkId) => ({ linkId, ...half }));
+      expect(await add(both, fails)).toEqual([{ path, taken: ["l1", "l2"], refused: [] }]);
+      expect(one("#notes span").textContent).toBe(`box:\n${error}`);
+      expect(one("#toast").textContent).toBe(`${error}\ncannot read the library`);
+      expect(one("#toast").className).toContain("err");
     });
 
     it("takes them back after a failure, also one of a kind that it does not know", async () => {

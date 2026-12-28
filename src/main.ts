@@ -509,9 +509,8 @@ async function chosenTemplate(): Promise<string> {
   return select.value;
 }
 
-// The host answered for some links, or for none at all: files of the ones it
-// did not take go away again, but not of those that may be in the project.
-// Null: a question was left open, and nothing changed.
+// What the host says became of each link. Null: a question was left open, and nothing
+// changed. Then, and when there is no answer, all files go away again.
 async function applyToOpen(
   type: "host.addParts" | "host.reloadLinked",
   payload: AddParts | ReloadLinked,
@@ -536,13 +535,23 @@ async function applyToOpen(
       }
       answers = { ...answers, ...toSend(answer) };
     }
-    const of = (there: boolean) =>
-      results.filter((r) => mayBeThere(r) === there).map((r) => r.linkId);
-    await api.finishStaged(path, of(true), of(false));
     return results;
   } catch (e) {
     await api.finishStaged(path, [], ids);
     throw e;
+  }
+}
+
+// The files of links that the host did not take go away again, but not of those that may
+// be in the project. What it said is shown in any case, so an error is only one more line.
+async function finishOpen(path: string, results: ApplyResult[]): Promise<string[]> {
+  const of = (there: boolean) =>
+    results.filter((r) => mayBeThere(r) === there).map((r) => r.linkId);
+  try {
+    await api.finishStaged(path, of(true), of(false));
+    return [];
+  } catch (e) {
+    return [errMsg(e)];
   }
 }
 
@@ -554,15 +563,19 @@ async function addToOpen(sent: Sent, staged: AddParts): Promise<void> {
     staged.parts.map((p) => [String(p.link.id), fileName(p.file).replace(/\.stl$/i, "")]),
   );
   const to = fileName(staged.projectPath).replace(/\.3mf$/i, "");
-  const results = (await applyToOpen("host.addParts", staged, [...names.keys()], to)) ?? [];
+  const answer = await applyToOpen("host.addParts", staged, [...names.keys()], to);
+  const results = answer ?? [];
   const lines = [...leftInPart(results), ...linkWarnings(results, names)];
+  // Before anything else that can fail.
   keepWarnings({ path: staged.projectPath, project: to, lines });
+  const problems = answer ? await finishOpen(staged.projectPath, answer) : [];
   const { text, bad } = appliedText(results, names, "added");
   const rest = [
     ...sent.present.map((p) => `${p}: already there. ${SAVE_IF_DELETED}`),
     ...sent.failed.map((f) => `Not exported: ${f}`),
+    ...problems,
   ];
-  toast([text, ...rest].join("\n"), bad || sent.failed.length > 0, 8000);
+  toast([text, ...rest].join("\n"), bad || sent.failed.length + problems.length > 0, 8000);
 }
 
 const openProject = (path: string): Promise<void> =>
@@ -1113,9 +1126,12 @@ async function updateOpen(p: ProjectView): Promise<void> {
   const isDone = results.every((r) => r.ok);
   const name = label(p, library?.projects ?? []);
   const refused = isDone ? [] : undefined;
-  keepWarnings({ path: p.path, project: name, lines: linkWarnings(results, names), refused });
+  const lines = [...leftInPart(results), ...linkWarnings(results, names)];
+  // Before anything else that can fail.
+  keepWarnings({ path: p.path, project: name, lines, refused });
+  const problems = await finishOpen(p.path, results);
   const { text, bad } = appliedText(results, names, "updated");
-  toast(text, bad, 8000);
+  toast([text, ...problems].join("\n"), bad || problems.length > 0, 8000);
 }
 
 // In view as long as any picture is there, also when the list is scrolled.
