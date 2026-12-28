@@ -3710,6 +3710,8 @@ pub mod tests {
             let done = done.unwrap();
             let changed = std::fs::read(&project).unwrap() != before;
             assert_eq!(changed, works, "{name} {beside}: {done:?}");
+            // Nothing was cut.
+            assert_eq!(done.cuts, [], "{name} {beside}");
             match done.outcome {
                 Outcome::Done { .. } if works => {
                     let warnings = &done.warnings;

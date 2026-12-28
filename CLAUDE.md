@@ -187,8 +187,8 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
 - Beside a warning about a cut in the note after an update (`Updated::cuts`, `shownParts`): the mesh that the project keeps
   since then, by its revision, so a later update cannot put another part under the words. Only for a cut that is one flat
   plane: the tool says the planes of all pieces together, and with two of them a picture could show a cut where none is, so a line says that there is none.
-  Picture and line belong to the words that they came with (`Shown::lines`): said again about a newer cut, those words go
-  to the new note.
+  Not for a part that was only split: the tool lists it without a plane. Picture and line belong to the words that they came
+  with (`Shown::lines`): said again about a newer cut, those words go to the new note.
   Beside a refusal (`Updated::refused_parts`) stands the part as the project has it by now (`solved`), and goes with the refusal.
   What has no picture is tried again with the next list (`tryNotesAgain`), but a slow part only twice, and once more after a Refresh.
 - The pictures on the create page: first what is on this computer (`get_item_thumb` without `mayAsk`, or drawn from an

@@ -542,7 +542,9 @@ pub struct Noted {
 
 /// The links with a cut that a warning is about, and where that is in the new mesh. The
 /// place only of a cut that is one flat plane: with more of them nothing says which piece
-/// each belongs to, so a picture could show a cut where none is.
+/// each belongs to, so a picture could show a cut where none is. A part that was only
+/// split is in the tool's list, too, without a plane: that is no cut, and nothing else in
+/// the answer tells it from one.
 pub fn noted_cuts(json: &Value) -> Vec<Noted> {
     let list = |key: &str| json[key].as_array().into_iter().flatten();
     let is_about = |f: &Value, cut: &Value| {
@@ -552,6 +554,7 @@ pub fn noted_cuts(json: &Value) -> Vec<Noted> {
             && (f["file"] == cut["link"] || f["file"] == cut["mesh_file"])
     };
     list("cuts")
+        .filter(|cut| cut["planes"].as_array().is_some_and(|p| !p.is_empty()))
         .filter_map(|cut| {
             let mut lines = vec![];
             for said in list("findings").filter(|f| is_about(f, cut)) {
@@ -1182,10 +1185,16 @@ mod tests {
             json!([plane(1.0, 5.0), plane(-1.0, 5.0)]),
             json!([plane(1.0, 5.0), { "normal": [0, 1, 0], "offset_after": 5 }]),
             json!([plane(1.0, 5.0), { "normal": [1, 0, 0], "offset_after": null }]),
-            json!([]),
-            json!(null),
         ] {
             assert_eq!(found(planes.clone(), &warned), without_place, "{planes}");
+        }
+        // A part that was split has no plane, and was never cut.
+        for code in ["cut-body-added", "cut-inferred-split"] {
+            let mut split = warned.clone();
+            split["code"] = code.into();
+            for planes in [json!([]), json!(null)] {
+                assert_eq!(found(planes, &split), [], "{code}");
+            }
         }
         for (key, value) in [("level", "info"), ("code", "paint-lost"), ("file", "l_1")] {
             let mut other = warned.clone();
