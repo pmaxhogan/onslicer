@@ -123,6 +123,25 @@ describe("parts that stayed old and can be updated, too", () => {
     expect(html).not.toMatch(ALL);
     expect(count(html, ONE)).toBe(2);
   });
+
+  const no = { reason: "answered-no" };
+
+  it("keep their own button after a no, but are not taken along with the others", () => {
+    const html = shown(left(1), left(2), left(3, no));
+    expect([...html.matchAll(ALL)].map((m) => m[1])).toEqual(["2"]);
+    expect(count(html, ONE)).toBe(3);
+    expect(count(html, "you said that it does not belong to")).toBe(1);
+    expect(shown(left(1, no), left(2, no))).not.toMatch(ALL);
+  });
+
+  it("can be taken after all when a no has left the link without a part", () => {
+    const row = { ...link({}, "noPart"), left: [left(1, no)] as LinkView["left"] };
+    const html = projectHtml(project("x", [row]), "x");
+    expect(count(html, ONE)).toBe(1);
+    expect(html).not.toContain("update available");
+    // That would add the part a second time, beside this one.
+    expect(html).not.toContain("send the part again");
+  });
 });
 
 it("says when the picture is from before an update", () => {

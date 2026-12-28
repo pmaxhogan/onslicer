@@ -570,6 +570,31 @@ pub mod tests {
         assert!(!links[0].no_part);
     }
 
+    /// Waits for contract 7 of the project tool: the user said of all its parts that they do
+    /// not belong to it. An update could only be refused, but each can still be taken after all.
+    /// Ruled for that contract: `no_part` counts only without any guid and piece.
+    #[test]
+    fn a_link_that_an_answer_left_without_a_part_is_not_followed() {
+        let mut raw = link_json("l_1", &source(), "e:t1", "abc");
+        raw["bind"] = json!({
+            "guids": [], "pieces": [], "not_this": ["g1"], "no_part": true,
+            "left": [{ "guid": "g1", "name": "a.stl", "reason": "answered-no", "by": "shape" }],
+        });
+        let read = parse_link(&raw).unwrap();
+        assert!(read.no_part && !read.followed());
+        assert_eq!(read.left.len(), 1);
+
+        // A program that does not know the mark can carry it over to a link that has a part.
+        for (key, has) in [
+            ("guids", json!(["g2"])),
+            ("pieces", json!([{ "guid": "g2" }])),
+        ] {
+            let mut raw = raw.clone();
+            raw["bind"][key] = has;
+            assert!(parse_link(&raw).unwrap().followed(), "{key}");
+        }
+    }
+
     #[test]
     fn links_are_read_from_a_project_file() {
         let dir = TempDir::new();

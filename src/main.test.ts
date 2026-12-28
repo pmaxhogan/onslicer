@@ -1479,6 +1479,19 @@ describe("projects", () => {
       await settle();
       expect(asked("update_left").map((c) => c.args.guids)).toEqual([["g1", "g2", "g3"], ["g1"]]);
     });
+
+    it("takes one after all that was answered with no, also in a link without a part", async () => {
+      const left = [{ ...old(1), reason: "answered-no" }];
+      const update_left = () => answer({ kind: "done", warnings: [] }, { copies: 1 });
+      await start({ ...ofLinks({ ...link(1), state: "noPart", left }), update_left });
+      one("#view-projects").click();
+      await settle();
+      button("Update this one, too").click();
+      await settle();
+      const calls = asked("update_left").map((c) => c.args);
+      expect(calls).toMatchObject([{ link: "l1", guids: ["g1"] }]);
+      expect(asked("update_project")).toHaveLength(0);
+    });
   });
 
   // Enough work that the clock is looked at.
