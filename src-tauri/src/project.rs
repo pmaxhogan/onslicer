@@ -3311,6 +3311,84 @@ pub mod tests {
         assert!(!before.contains(&after[1]));
     }
 
+    /// Waits for contract 7 of the project tool. Parts that the user said no to are still on
+    /// the plate when the link gets a new part, and nobody asks about them again. Ruled for
+    /// that contract: a closed project gets the answers from here, an open one from the
+    /// program that has it.
+    #[tokio::test]
+    async fn a_new_link_keeps_the_answers_about_parts_that_are_not_its_own() {
+        let dir = TempDir::new();
+        let mut tool = FakeTool::default();
+        let new = parts(&dir.0.join("cache"), &sources("e1", &["JHD"])).await;
+        let made = create(&tool, &dir.0.join("lib"), "box", &dir.0, &new, PER_PART).await;
+        let project = made.unwrap().path.unwrap();
+        let mut data = read_data(&project).unwrap().unwrap();
+        let old =
+            |guid: &str, reason: &str| json!({ "guid": guid, "name": "JHD.stl", "reason": reason });
+        let answered = [old("g1", "answered-no"), old("g2", "not-linked")];
+        let left = json!([answered[0], old("g3", "not-clear"), answered[1]]);
+        let bind = &mut data["links"][0]["bind"];
+        *bind = json!({
+            "guids": ["g8"], "object_names": ["box"], "pieces": [{ "guid": "g9" }],
+            "not_this": ["g1", "g2"], "left": left, "no_part": true,
+        });
+        let link = data["links"][0].clone();
+        write_zip(&project, &[(LINK_ENTRY, data.to_string().as_bytes())]);
+        tool.deleted = vec!["JHD.stl".into()];
+
+        // The program around an open project does it, as it knows what the user has undone.
+        let without = [link["id"].as_str().unwrap().to_string()].into();
+        for open in [InOpen::default(), InOpen::Told(vec![link.clone()], without)] {
+            let staged = stage_add(&tool, &project, &new, PER_PART, &open).await;
+            let staged = staged.unwrap().staged;
+            let bind = &staged.links[0]["bind"];
+            for key in ["not_this", "left", "no_part"] {
+                assert!(bind.get(key).is_none(), "{key} {open:?}");
+            }
+            undo(&staged.swaps).await;
+        }
+        add(&tool, &project, &new, PER_PART).await.unwrap();
+        let data = read_data(&project).unwrap().unwrap();
+        assert_eq!(data["links"].as_array().unwrap().len(), 1);
+        let bind = &data["links"][0]["bind"];
+        assert_eq!(bind["not_this"], json!(["g1", "g2"]));
+        assert_eq!(bind["left"], json!(answered));
+        assert!(bind.get("no_part").is_none());
+        for of_the_old in ["g8", "g9"] {
+            assert!(!bind.to_string().contains(of_the_old), "{of_the_old}");
+        }
+    }
+
+    /// Waits for contract 7 of the project tool, as the test above.
+    #[tokio::test]
+    async fn each_new_link_keeps_only_the_answers_of_its_own_old_one() {
+        let dir = TempDir::new();
+        let mut tool = FakeTool::default();
+        let new = parts(&dir.0.join("cache"), &sources("e1", &["JHD", "JFD"])).await;
+        let made = create(&tool, &dir.0.join("lib"), "box", &dir.0, &new, PER_PART).await;
+        let project = made.unwrap().path.unwrap();
+        let mut data = read_data(&project).unwrap().unwrap();
+        for link in data["links"].as_array_mut().unwrap() {
+            let guid = format!("no to {}", link["source"]["part_id"].as_str().unwrap());
+            let left = json!([{ "guid": guid, "name": "x.stl", "reason": "answered-no" }]);
+            link["bind"] = json!({ "guids": [], "pieces": [], "not_this": [guid], "left": left });
+        }
+        write_zip(&project, &[(LINK_ENTRY, data.to_string().as_bytes())]);
+        tool.deleted = vec!["JHD.stl".into(), "JFD.stl".into()];
+        // In the other order than the old links.
+        let mut again = new;
+        again.reverse();
+        add(&tool, &project, &again, PER_PART).await.unwrap();
+        let data = read_data(&project).unwrap().unwrap();
+        let links = data["links"].as_array().unwrap();
+        assert_eq!(links.len(), 2);
+        for link in links {
+            let guid = format!("no to {}", link["source"]["part_id"].as_str().unwrap());
+            assert_eq!(link["bind"]["not_this"], json!([guid]));
+            assert_eq!(link["bind"]["left"][0]["guid"], json!(guid));
+        }
+    }
+
     #[tokio::test]
     async fn an_open_project_gets_files_and_links_and_can_give_them_back() {
         let dir = TempDir::new();
