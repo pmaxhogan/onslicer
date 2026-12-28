@@ -889,6 +889,8 @@ describe("appliedText", () => {
       "Check the part in the project before you save it.";
     expect({ text, bad }).toEqual({ text: line, bad: true });
     expect(toKeep([r], names, "updated")).toEqual([line]);
+    const said = { ...r, error: "The part is there twice." };
+    expect(toKeep([said], names, "updated")).toEqual([`${line} The part is there twice.`]);
     expect(mayBeThere(r)).toBe(true);
   });
   it("says once that the project was left halfway", () => {

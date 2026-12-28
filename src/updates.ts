@@ -611,7 +611,7 @@ const UNCLEAR = {
 };
 
 function notTaken(r: ApplyResult, verb: "updated" | "added"): string {
-  if (r.unclear) return UNCLEAR[verb];
+  if (r.unclear) return [UNCLEAR[verb], r.error].filter(Boolean).join(" ");
   if (r.code === "split-equal-bodies") return EQUAL_BODIES;
   return r.error || (NOT_TAKEN[r.status] ?? r.status);
 }
