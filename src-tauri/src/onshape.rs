@@ -336,7 +336,7 @@ impl Onshape {
                 *self.waf_agent.lock().unwrap_or_else(|e| e.into_inner()) = passed.user_agent;
                 passed.cookie
             }
-            None => waf::solve(app, url, action == "captcha", used).await?,
+            None => waf::solve(app, url, action == "captcha", used, false).await?,
         };
         self.set_waf_token(token);
         Ok(())

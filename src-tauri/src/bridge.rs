@@ -150,7 +150,7 @@ pub async fn call(app: &AppHandle, command: &str, args: Value) -> Result<Answer,
 
 async fn web_check_here(app: &AppHandle) -> Result<(), String> {
     let url = reqwest::Url::parse(crate::onshape::BASE).map_err(|e| e.to_string())?;
-    let cookie = waf::solve(app, &url, true, None).await?;
+    let cookie = waf::solve(app, &url, true, None, true).await?;
     app.state::<Embedded>().web_check_passed(Passed {
         cookie,
         user_agent: None,

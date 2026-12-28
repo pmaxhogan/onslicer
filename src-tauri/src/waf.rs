@@ -152,7 +152,7 @@ pub async fn selfcheck(app: &AppHandle, client: &reqwest::Client) -> Result<Stri
         ));
     };
     let started = Instant::now();
-    let token = solve(app, &url, wants == "captcha", None).await?;
+    let token = solve(app, &url, wants == "captcha", None, false).await?;
     let took = started.elapsed().as_secs_f32();
     let second = get(Some(format!("{TOKEN_COOKIE}={token}"))).await?;
     match action(&second) {
@@ -166,12 +166,14 @@ pub async fn selfcheck(app: &AppHandle, client: &reqwest::Client) -> Result<Stri
 
 /// Runs the check in a webview and returns the new token. `stale` is the
 /// token the WAF just turned down; the webview's cookie store may still hold
-/// it, so it does not count as an answer.
+/// it, so it does not count as an answer. `clicked`: the user asked for the
+/// window just now, so it comes to the front.
 pub async fn solve(
     app: &AppHandle,
     challenged: &Url,
     captcha: bool,
     stale: Option<&str>,
+    clicked: bool,
 ) -> Result<String, String> {
     let url = probe_url(challenged)?;
     if let Some(old) = app.get_webview_window(LABEL) {
@@ -191,8 +193,8 @@ pub async fn solve(
         .background_throttling(BackgroundThrottlingPolicy::Disabled)
         .build()
         .map_err(|e| format!("could not open the Onshape security check: {e}"))?;
-    if embedded::active(app) {
-        // The user has just clicked for it, in another program (`web_check_here`).
+    if clicked {
+        // In another program, which is in front (`web_check_here`).
         let _ = window.set_focus();
     }
     let started = Instant::now();
@@ -237,15 +239,19 @@ mod tests {
         let (_, solve) = code.split_once("pub async fn solve(").unwrap();
         let at = |call: &str| solve.find(call).unwrap_or_else(|| panic!("no {call}"));
         assert_eq!(code.matches(".set_focus()").count(), 1);
-        assert!(at(".build()") < at("if embedded::active(app) {"));
-        assert!(at("if embedded::active(app) {") < at(".set_focus()"));
+        assert!(at(".build()") < at("if clicked {"));
+        assert!(at("if clicked {") < at(".set_focus()"));
         assert!(at(".set_focus()") < at("let started"));
         // In the engine, `solve` is only for the button: Onshape's own question goes to the
         // program around it.
         let asks = include_str!("onshape.rs");
         assert_eq!(asks.matches("waf::solve(").count(), 1);
-        assert!(asks.contains("None => waf::solve("));
-        assert_eq!(include_str!("bridge.rs").matches("waf::solve(").count(), 1);
+        assert!(asks.contains("None => waf::solve(") && asks.contains("used, false).await?"));
+        let button = include_str!("bridge.rs");
+        assert_eq!(button.matches("waf::solve(").count(), 1);
+        assert!(button.contains("waf::solve(app, &url, true, None, true)"));
+        assert_eq!(code.matches(" solve(app, ").count(), 1);
+        assert!(code.contains("None, false).await?"), "the selftest");
     }
 
     #[test]
