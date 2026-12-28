@@ -978,7 +978,7 @@ function drawShown(path: string, { link, sig, plane }: Shown) {
     const pictures = cutPictures(mesh, [cut], CHANGE.width, CHANGE.height);
     // The page moves before the next one.
     await new Promise((r) => setTimeout(r));
-    return pictures?.[0] ?? NO_PREVIEW;
+    return pictures?.[0] ?? (readStl(mesh) ? TOO_LONG : NO_PREVIEW);
   };
   const failed = (e: unknown) => {
     if (e instanceof TooSlow) return TOO_LONG;

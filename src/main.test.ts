@@ -3,7 +3,7 @@
 // and what is in view can only be seen in a browser.
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type Cut, cutPictures } from "./picture";
+import { type Cut, cutPictures, readStl } from "./picture";
 import type {
   AuthSettings,
   CallStats,
@@ -1039,6 +1039,20 @@ describe("projects", () => {
       const [a, b] = [first, second].map((n) => n.querySelectorAll("canvas"));
       expect([a.length, b.length]).toEqual([1, 1]);
       expect(withSig().map((c) => c.args.sig)).toEqual(["e:2", "e:3"]);
+    });
+
+    it("say that a part is too much work to draw, as the list does", async () => {
+      // Each covers the whole picture, so all of them have to be drawn, by a clock that
+      // stands still.
+      const all = Array.from({ length: 20_000 }, (): Box => [0, 0, 0, 10, 10, 10]);
+      const file = boxes(...all);
+      expect(readStl(file)).not.toBeNull();
+      vi.spyOn(performance, "now").mockReturnValue(0);
+      await update({
+        update_project: () => done(),
+        get_kept_mesh: ({ sig }) => (sig ? file : new ArrayBuffer(0)),
+      });
+      expect(drawn).toEqual(["too long to draw"]);
     });
 
     it("say why a cut has no picture", async () => {
