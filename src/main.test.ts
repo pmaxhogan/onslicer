@@ -899,6 +899,41 @@ describe("projects", () => {
     return { ...own, list_projects: () => view };
   };
 
+  it("keep what the app said of an update also when the engine fails after it", async () => {
+    const path = library.projects[0].path;
+    const error = "Check your project before you save it.";
+    window.wx = {
+      postMessage: (text) => {
+        const { id, type } = JSON.parse(text) as { id: string; type: string };
+        const say = (message: object) => window.onslicerHost?.receive(message);
+        say({ type: "host.result", id, ok: true, methods: ["host.reloadLinked"] });
+        if (type !== "host.reloadLinked") return;
+        const results = [{ linkId: "l1", ok: false, status: "left-in-part", error }];
+        say({ type: "host.applyResult", payload: { projectPath: path, results } });
+      },
+    };
+    try {
+      const update = { linkId: "l1", oldFile: null, newFile: "/lib/box/lid 1.stl", link: {} };
+      await start({
+        ...ofLinks(link(1)),
+        stage_update: () => ({ projectPath: path, updates: [update] }),
+        finish_staged: () => Promise.reject("cannot read the library"),
+      });
+      const now = { path, dirty: false };
+      window.onslicerHost?.receive({ type: "host.projectChanged", payload: now });
+      one("#view-projects").click();
+      await settle();
+      one(".project .update").click();
+      await settle();
+      const told = asked("finish_staged").map((c) => c.args);
+      expect(told).toEqual([{ path, taken: ["l1"], refused: [] }]);
+      expect(one("#notes span").textContent).toBe(`box:\n${error}`);
+      expect(one("#toast").textContent).toBe(`${error}\ncannot read the library`);
+    } finally {
+      Reflect.deleteProperty(window, "wx");
+    }
+  });
+
   it("show the old and the new part beside each other, before anything is updated", async () => {
     await start(ofLinks(link(1)));
     const drawn: number[] = [];
