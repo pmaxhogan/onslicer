@@ -2313,6 +2313,65 @@ pub mod tests {
         assert!(mesh() != before);
     }
 
+    /// Waits for contract 7 of the project tool. Through JSON, as the page sends and gets it.
+    #[tokio::test]
+    async fn only_the_user_says_that_parts_of_a_known_shape_are_pieces() {
+        let dir = TempDir::new();
+        let tool = FakeTool::default();
+        let (project, new) = with_update(&dir.0, &tool).await;
+        let link = new.link.clone();
+        let one = std::slice::from_ref(&new);
+        let mesh = || std::fs::read(project.with_file_name("JHD.stl")).unwrap();
+        let before = mesh();
+        let given = |flag: &str| {
+            let last = tool.calls.lock().unwrap().last().unwrap().clone();
+            let pairs = last.windows(2).filter(|a| a[0] == flag);
+            pairs.map(|a| a[1].clone()).collect::<Vec<_>>()
+        };
+        let next = |answer: (i32, Value)| *tool.answers.lock().unwrap() = vec![answer];
+        let half = |name: &str| json!({ "name": name, "object_name": "box", "piece": "", "size_here": [1, 2, 3] });
+        let question = json!({ "contract": 7, "policy": { "keep_backups": 5 }, "decision": { "unsure": [{
+            "link": link, "mesh_file": "JHD.stl", "reasons": ["cut-found-by-shape"], "bound": true,
+            "same_shape": [half("JHD.stl_A"), half("JHD.stl_B")], "same_shape_id": "5c" }] } });
+
+        // Without the user they stay as they are, and nothing is remembered.
+        next((
+            6,
+            json!({ "skipped": [{ "link": link, "mesh_file": "JHD.stl" }] }),
+        ));
+        update(&tool, &project, one, &Answers::careful())
+            .await
+            .unwrap();
+        assert_eq!(given("--when-unsure"), ["skip"]);
+        assert!(given("--same-shape").is_empty());
+
+        next((4, question.clone()));
+        let asked = update(&tool, &project, one, &Answers::default()).await;
+        let asked = asked.unwrap();
+        let shown = serde_json::to_value(&asked.outcome).unwrap();
+        assert_eq!(shown["kind"], "unsure", "{shown}");
+        assert_eq!(shown["parts"][0]["sameShapeId"], "5c");
+        let names = shown["parts"][0]["sameShape"].as_array().unwrap();
+        assert_eq!((names.len(), &names[1]["name"]), (2, &json!("JHD.stl_B")));
+        assert!(mesh() == before);
+
+        for (yes, wanted) in [(true, "yes:5c"), (false, "no")] {
+            let told = json!({ "sameShape": { &link: { "yes": yes, "id": "5c" } },
+                "projectState": asked.project_state });
+            let answers: Answers = serde_json::from_value(told).unwrap();
+            next((4, question.clone()));
+            update(&tool, &project, one, &answers).await.unwrap();
+            assert_eq!(given("--same-shape"), [format!("{link}={wanted}")]);
+            assert!(given("--when-unsure").is_empty());
+        }
+        // The answer goes by the link.
+        let mut mute = question;
+        mute["decision"]["unsure"][0]["link"] = json!(null);
+        next((4, mute));
+        let done = update(&tool, &project, one, &Answers::default()).await;
+        assert!(matches!(done.unwrap().outcome, Outcome::Failed { .. }));
+    }
+
     fn shown(link: &str, sig: &str) -> Shown {
         Shown {
             link: link.into(),

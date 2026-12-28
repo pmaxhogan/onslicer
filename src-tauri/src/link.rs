@@ -595,6 +595,17 @@ pub mod tests {
         }
     }
 
+    /// The way back for a part without an id beside a mark that was left over: the program
+    /// that has the project open knows its parts.
+    #[test]
+    fn the_open_project_says_that_a_link_has_a_part_after_all() {
+        let mut raw = link_json("l_1", &source(), "e:t1", "abc");
+        raw["bind"] = json!({ "guids": [], "pieces": [], "no_part": true });
+        let mut links = vec![parse_link(&raw).unwrap()];
+        put_open(&mut links, &InOpen::Told(vec![raw], BTreeSet::new()));
+        assert!(!links[0].no_part && links[0].followed());
+    }
+
     #[test]
     fn links_are_read_from_a_project_file() {
         let dir = TempDir::new();
