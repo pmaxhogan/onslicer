@@ -601,7 +601,10 @@ pub mod tests {
     fn the_open_project_says_that_a_link_has_a_part_after_all() {
         let mut raw = link_json("l_1", &source(), "e:t1", "abc");
         raw["bind"] = json!({ "guids": [], "pieces": [], "no_part": true });
-        let mut links = vec![parse_link(&raw).unwrap()];
+        let read = parse_link(&raw).unwrap();
+        // Waits for contract 7 of the project tool.
+        assert!(read.no_part && !read.followed());
+        let mut links = vec![read];
         put_open(&mut links, &InOpen::Told(vec![raw], BTreeSet::new()));
         assert!(!links[0].no_part && links[0].followed());
     }

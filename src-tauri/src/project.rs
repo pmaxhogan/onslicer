@@ -2337,7 +2337,7 @@ pub mod tests {
         // Without the user they stay as they are, and nothing is remembered.
         next((
             6,
-            json!({ "skipped": [{ "link": link, "mesh_file": "JHD.stl" }] }),
+            json!({ "skipped": [{ "link": link, "mesh_file": "JHD.stl" }], "old_entries": [link] }),
         ));
         update(&tool, &project, one, &Answers::careful())
             .await
@@ -2740,6 +2740,28 @@ pub mod tests {
             let wanted: Vec<_> = ids.iter().map(|id| format!("{link}=yes:{id}")).collect();
             assert_eq!(yes, wanted);
         }
+    }
+
+    /// The way back that is promised at the "no": the list still has a button for that part.
+    #[tokio::test]
+    async fn a_part_that_was_answered_with_no_can_be_taken_after_all() {
+        let dir = TempDir::new();
+        let mut no = left_part("a", "1");
+        no["reason"] = json!("answered-no");
+        let tool = FakeTool {
+            left: vec![json!([no, left_part("b", "2")])],
+            ..FakeTool::default()
+        };
+        let (project, link) = with_left(&dir.0, &tool).await;
+        let done = update_left(&tool, &project, &link, &["a"], &Answers::default()).await;
+        let done = done.unwrap();
+        assert!(matches!(done.outcome, Outcome::Done { .. }), "{done:?}");
+        let calls = tool.calls.lock().unwrap();
+        let last = calls.last().unwrap();
+        let yes = last.windows(2).filter(|a| a[0] == "--same-name");
+        let yes: Vec<_> = yes.map(|a| a[1].clone()).collect();
+        assert_eq!(yes, [format!("{link}=yes:1")]);
+        assert!(!last.contains(&"--same-shape".to_string()), "{last:?}");
     }
 
     /// Another part of that link can wait for an answer. Nothing is written until then.
@@ -3415,6 +3437,53 @@ pub mod tests {
         assert!(bind.get("no_part").is_none());
         for of_the_old in ["g8", "g9"] {
             assert!(!bind.to_string().contains(of_the_old), "{of_the_old}");
+        }
+    }
+
+    /// Waits for contract 7 of the project tool, as the test above. Each answer is about a
+    /// part, so those of all old links count, and for a part in both the first one. An open
+    /// question is no answer. A part is named by its guid, or by its id when it has none, and
+    /// capital letters make no other name.
+    #[tokio::test]
+    async fn a_new_link_keeps_the_answers_of_all_old_ones_that_it_replaces() {
+        let old =
+            |guid: &str, reason: &str| json!({ "guid": guid, "name": "JHD.stl", "reason": reason });
+        let by_id =
+            |id: &str, reason: &str| json!({ "id": id, "name": "JHD.stl", "reason": reason });
+        let first = json!([
+            old("g3", "unanswered"),
+            old("g1", "answered-no"),
+            old("g2", "answered-no"),
+            by_id("7a", "answered-no")
+        ]);
+        let second = json!([
+            old("G2", "not-linked"),
+            by_id("7A", "not-linked"),
+            old("g3", "not-linked"),
+            old("g4", "unanswered")
+        ]);
+        let both = json!([first[1], first[2], first[3], second[2]]);
+        let none = json!([old("g4", "unanswered")]);
+        for (lefts, wanted) in [([&first, &second], Some(both)), ([&none, &none], None)] {
+            let dir = TempDir::new();
+            let mut tool = FakeTool::default();
+            let new = parts(&dir.0.join("cache"), &sources("e1", &["JHD"])).await;
+            let made = create(&tool, &dir.0.join("lib"), "box", &dir.0, &new, PER_PART).await;
+            let project = made.unwrap().path.unwrap();
+            let mut data = read_data(&project).unwrap().unwrap();
+            let links = data["links"].as_array_mut().unwrap();
+            let mut twin = links[0].clone();
+            twin["id"] = json!("l_twin");
+            links.push(twin);
+            for (link, left) in links.iter_mut().zip(lefts) {
+                link["bind"] = json!({ "guids": [], "pieces": [], "left": left });
+            }
+            write_zip(&project, &[(LINK_ENTRY, data.to_string().as_bytes())]);
+            tool.deleted = vec!["JHD.stl".into()];
+            add(&tool, &project, &new, PER_PART).await.unwrap();
+            let data = read_data(&project).unwrap().unwrap();
+            assert_eq!(data["links"].as_array().unwrap().len(), 1);
+            assert_eq!(data["links"][0]["bind"].get("left"), wanted.as_ref());
         }
     }
 

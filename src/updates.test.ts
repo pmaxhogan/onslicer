@@ -286,6 +286,9 @@ describe("parts that only have the shape of pieces of a linked one", () => {
     expect(options.map((o) => o.first)).toEqual([true, false, false]);
   });
 
+  // "later" is true as long as the list keeps the button after a no, and the engine sends
+  // the yes: "keep their own button after a no, but are not taken along with the others" in
+  // projects.test.ts, a_part_that_was_answered_with_no_can_be_taken_after_all in project.rs.
   it("say at the no what becomes of them and of the other half", () => {
     expect(all(ask(lid))).toContain(
       "They stay as they are, are not linked to Onshape, and are not asked about again. " +
@@ -310,7 +313,9 @@ describe("parts that only have the shape of pieces of a linked one", () => {
   });
 
   it("keep their answer beside those to the questions after it", () => {
-    const [, yes, no] = ask(lid)?.parts[0].options ?? [];
+    const options = ask(lid)?.parts[0].options ?? [];
+    expect(options).toHaveLength(3);
+    const [, yes, no] = options;
     const pin = { sameShape: { l_pin: { yes: true, id: "9f" } } } as (typeof no)["answers"];
     const both = addAnswers(addAnswers(pin, no.answers), { whenUnsure: "apply" });
     expect(toSend(both)).toMatchObject({
