@@ -2,14 +2,24 @@
 // onslicer/bridge/protocol.json in that program's repo.
 import type { AddParts, ReloadLinked, Undecided } from "./types";
 
+// The same list as in protocol.json. "left-in-part", of host.addParts: not all parts went in,
+// and the project could not be put back, so any of them can be there. All links of the message
+// have it then. A status that is not in this list means the same as "failed".
+export const STATUSES = [
+  "updated",
+  "unchanged",
+  "declined",
+  "refused",
+  "notFound",
+  "failed",
+  "left-in-part",
+] as const;
+
 // What became of one link of host.reloadLinked or host.addParts.
 export interface ApplyResult {
   linkId: string;
   ok: boolean;
-  // "left-in-part", of host.addParts: not all parts went in, and the project could not be
-  // put back, so any of them can be there. All links of the message have it then. One that
-  // is not in this list means the same as "failed".
-  status: "updated" | "unchanged" | "declined" | "refused" | "notFound" | "failed" | "left-in-part";
+  status: (typeof STATUSES)[number];
   error?: string;
   // Of a refusal, for a program.
   code?: string;

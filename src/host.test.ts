@@ -1,5 +1,10 @@
+import { readFileSync } from "node:fs";
+import process from "node:process";
 import { describe, expect, it, vi } from "vitest";
-import { Host } from "./host";
+import { Host, STATUSES } from "./host";
+
+// The contract is in the repo of the program around the page: ci/test.sh, which runs there, names it.
+const contract = process.env.ONSLICER_PROTOCOL;
 
 function host(handlers = {}) {
   const sent: { v: number; id: string; type: string; payload: unknown }[] = [];
@@ -8,6 +13,14 @@ function host(handlers = {}) {
 }
 
 describe("Host", () => {
+  it.skipIf(!contract)("knows each status of the contract, and no other", () => {
+    const file = JSON.parse(readFileSync(String(contract), "utf8")) as {
+      host_to_page: { "host.applyResult": { statuses: string[] } };
+    };
+    const { statuses } = file.host_to_page["host.applyResult"];
+    expect([...statuses].sort()).toEqual([...STATUSES].sort());
+  });
+
   it("matches each answer to its message", async () => {
     const { h, sent } = host();
     const a = h.send("host.openProject", { path: "/a.3mf" });

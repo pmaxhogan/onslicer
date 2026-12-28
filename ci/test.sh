@@ -5,4 +5,5 @@ cd "$(dirname "$0")/.."
 npm ci
 npm run typecheck
 npm run lint
-npm test
+# The page and the program around it have to agree on this file.
+ONSLICER_PROTOCOL="${ONSLICER_PROTOCOL:-$PWD/../bridge/protocol.json}" npm test
