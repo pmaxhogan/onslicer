@@ -61,26 +61,76 @@ describe("notes", () => {
     expect(said(addNote(again, about("a", ["pin: moved", "new"], [no])), "a")).toHaveLength(3);
   });
 
-  it("show where a cut is once, as the last update made it", () => {
-    const cut = (link: string, sig: string) => ({ link, sig, name: link, plane: null });
-    const note = (lines: string[], ...pictures: Shown[]) => ({ ...about("a", lines), pictures });
-    const shown = (notes: Note[]) => notes.map((n) => n.pictures ?? []);
-    const first = addNote([], note(["lid: read off"], cut("l1", "1"), cut("l2", "1")));
-    expect(shown(first)).toEqual([[cut("l1", "1"), cut("l2", "1")]]);
-    expect(addNote(first, note(["lid: read off"], cut("l1", "1")))).toBe(first);
-    // The same words, about a newer mesh.
-    const again = addNote(first, note(["lid: read off"], cut("l1", "2")));
-    expect(shown(again)).toEqual([[cut("l1", "2"), cut("l2", "1")]]);
-    // It stays with its words: the new ones can be about something else.
-    const more = addNote(again, note(["lid: read off", "paint"], cut("l1", "3"), cut("l3", "3")));
-    expect(shown(more)).toEqual([[cut("l1", "3"), cut("l2", "1")], [cut("l3", "3")]]);
-    // Another project can have links of the same name.
-    const other = { ...note(["lid: overlaps"], cut("l2", "9")), path: "b" };
-    expect(shown(addNote(more, other)).slice(0, 2)).toEqual(shown(more));
+  describe("about cuts", () => {
+    const [A, B, C] = ["lid: read off", "lid: near the edge", "pin: read off"];
+    const plane: Shown["plane"] = { normal: [0, 0, 1], offset: 4 };
+    const cut = (link: string, sig: string, ...lines: string[]): Shown => ({
+      ...{ link, sig, name: link, plane, lines },
+    });
+    const note = (...pictures: Shown[]) => ({
+      ...about("a", [...new Set(pictures.flatMap((p) => p.lines))]),
+      pictures,
+    });
+    // Each note: its words, and the parts beside them.
+    const seen = (notes: Note[]) =>
+      notes.map((n) => [n.lines, (n.pictures ?? []).map((p) => `${p.link} ${p.sig}`)]);
+    const first = addNote([], note(cut("l1", "1", A), cut("l2", "1", C)));
+
+    it("have the picture of each beside its words", () => {
+      expect(seen(first)).toEqual([
+        [
+          [A, C],
+          ["l1 1", "l2 1"],
+        ],
+      ]);
+      // The usual order: other words about the next cut.
+      const second = addNote(first, note(cut("l1", "2", B)));
+      expect(seen(second)).toEqual([...seen(first), [[B], ["l1 2"]]]);
+      expect(second[0]).toBe(first[0]);
+    });
+
+    it("have the last cut when the same is said again", () => {
+      expect(addNote(first, note(cut("l1", "1", A)))).toBe(first);
+      const again = addNote(first, note(cut("l1", "2", A)));
+      expect(seen(again)).toEqual([
+        [[C], ["l2 1"]],
+        [[A], ["l1 2"]],
+      ]);
+      const both = addNote([], note(cut("l1", "1", A, B)));
+      expect(seen(addNote(both, note(cut("l1", "2", B))))).toEqual([
+        [[A], ["l1 1"]],
+        [[B], ["l1 2"]],
+      ]);
+      // Nothing is left of the old one.
+      expect(seen(addNote(both, note(cut("l1", "2", A, B))))).toEqual([[[A, B], ["l1 2"]]]);
+    });
+
+    it("get a picture later when the first cut had none", () => {
+      const without = addNote([], note({ ...cut("l1", "1", A), plane: null }));
+      const later = addNote(without, note(cut("l1", "2", A)));
+      expect(later.flatMap((n) => n.pictures)).toEqual([cut("l1", "2", A)]);
+      const never = addNote([], about("a", [A]));
+      expect(seen(addNote(never, note(cut("l1", "1", A))))).toEqual([[[A], ["l1 1"]]]);
+    });
+
+    it("keep the other part that the same words are about", () => {
+      const two = addNote([], note(cut("l1", "1", A), cut("l2", "1", A)));
+      const [last, ...none] = addNote(two, note(cut("l1", "2", A)));
+      expect(none).toEqual([]);
+      expect(seen([last])).toEqual([[[A], ["l1 2", "l2 1"]]]);
+    });
+
+    it("leave refusals and other projects as they are", () => {
+      const refused = [{ ...first[0], refused: [no] }, ...addNote([], { ...first[0], path: "b" })];
+      const next = addNote(refused, note(cut("l1", "2", A), cut("l2", "2", C)));
+      expect(said(next, "a").sort()).toEqual([A, C, no].sort());
+      expect(next[0]).toMatchObject({ lines: [], refused: [no] });
+      expect(next[1]).toBe(refused[1]);
+    });
   });
 
   it("show what was refused as long as they say so", () => {
-    const refusedPictures = [{ link: "l1", sig: "1", name: "lid", plane: null }];
+    const refusedPictures = [{ link: "l1", sig: "1", name: "lid", plane: null, lines: [] }];
     const refused = (...reasons: string[]) => ({ ...about("a", [], reasons), refusedPictures });
     const shown = (notes: Note[]) => notes.flatMap((n) => n.refusedPictures ?? []);
     const first = addNote([about("a", ["pin: moved"])], refused(no));

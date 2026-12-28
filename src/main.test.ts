@@ -906,7 +906,7 @@ describe("projects", () => {
       problems: [],
       outcome: { kind: "done", warnings: [read] },
       projectState: "s1",
-      cuts: [{ link: "l1", sig: "e:2", plane }],
+      cuts: [{ link: "l1", sig: "e:2", plane, lines: [read] }],
       ...more,
     });
     const update = async (answers: Record<string, Answer>) => {
@@ -1004,7 +1004,7 @@ describe("projects", () => {
         warnings: [],
         outcome: { kind: "refused", reasons: [no] },
         cuts: [],
-        refusedParts: [{ link: "l1", sig: "e:1", plane: null }],
+        refusedParts: [{ link: "l1", sig: "e:1", plane: null, lines: [] }],
       };
       await update({ update_project: () => done(refused) });
       expect(one("#notes").textContent).toContain(no);
@@ -1017,10 +1017,34 @@ describe("projects", () => {
       expect(one("#notes").textContent).not.toContain("Yellow");
     });
 
+    it("stay beside the words that they came with", async () => {
+      const next = ["lid_A: near the edge"];
+      let calls = 0;
+      await update({
+        update_project: () =>
+          calls++
+            ? done({
+                warnings: next,
+                outcome: { kind: "done", warnings: next },
+                cuts: [{ link: "l1", sig: "e:3", plane, lines: next }],
+              })
+            : done(),
+        get_kept_mesh: ({ sig }) => mesh(sig === "e:3" ? 30 : 10),
+      });
+      one(".project .update").click();
+      await settle();
+      const [first, second] = [...one("#notes").children];
+      expect(first.textContent).toContain(read);
+      expect(second.textContent).toContain(next[0]);
+      const [a, b] = [first, second].map((n) => n.querySelectorAll("canvas"));
+      expect([a.length, b.length]).toEqual([1, 1]);
+      expect(withSig().map((c) => c.args.sig)).toEqual(["e:2", "e:3"]);
+    });
+
     it("say why a cut has no picture", async () => {
       const cuts = [
-        { link: "l1", sig: "e:2", plane },
-        { link: "l2", sig: "e:2", plane: null },
+        { link: "l1", sig: "e:2", plane, lines: [read] },
+        { link: "l2", sig: "e:2", plane: null, lines: [read, "other"] },
       ];
       const why = "No picture for lid 2: only a single flat cut can be shown.";
       await update({ update_project: () => done({ cuts }) });
@@ -1050,7 +1074,7 @@ describe("projects", () => {
     });
 
     it("are as they were after a reload", async () => {
-      const shown = { link: "l1", sig: "e:1", name: "lid", plane: null };
+      const shown = { link: "l1", sig: "e:1", name: "lid", plane: null, lines: [read] };
       const note = {
         path: "/lib/box/box.3mf",
         project: "box",
@@ -1071,7 +1095,7 @@ describe("projects", () => {
 
     it("show neither when an update does not come to its end", async () => {
       const parts = [{ link: "l2", meshFile: "lid 2.stl", cut: false, stay: "s", follow: "f" }];
-      const refusedParts = [{ link: "l1", sig: "e:1", plane: null }];
+      const refusedParts = [{ link: "l1", sig: "e:1", plane: null, lines: [] }];
       const more = { outcome: { kind: "moved", parts }, refused: ["no"], refusedParts, cuts: [] };
       await update({ update_project: () => done(more) });
       one("#question-close").click();

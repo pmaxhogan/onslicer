@@ -423,6 +423,8 @@ export interface PartShown {
   link: string;
   sig: string;
   plane: Plane | null;
+  // Those of the warnings that are about this cut.
+  lines: string[];
 }
 
 export interface ProjectUpdate {

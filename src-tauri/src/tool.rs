@@ -495,20 +495,26 @@ fn about(json: &Value, finding: &Value) -> Option<String> {
     entry["mesh_file"].as_str().map(String::from)
 }
 
-/// The findings of one of `levels`, with the part each is about.
+/// A finding with the part that it is about.
+fn line(json: &Value, finding: &Value) -> String {
+    let mut said = text(&finding["text"]);
+    if finding["level"] == "refuse" {
+        said = refusal(finding, said);
+    }
+    match about(json, finding) {
+        Some(part) => format!("{part}: {said}"),
+        None => said,
+    }
+}
+
+/// The findings of one of `levels`, as lines.
 fn findings(json: &Value, levels: &[&str]) -> Vec<String> {
     let mut all = vec![];
     for f in json["findings"].as_array().into_iter().flatten() {
         if !levels.contains(&f["level"].as_str().unwrap_or_default()) {
             continue;
         }
-        let mut said = text(&f["text"]);
-        if f["level"] == "refuse" {
-            said = refusal(f, said);
-        }
-        if let Some(part) = about(json, f) {
-            said = format!("{part}: {said}");
-        }
+        let said = line(json, f);
         // Copies of a part have the same name.
         if !all.contains(&said) {
             all.push(said);
@@ -526,26 +532,45 @@ pub fn changed(json: &Value) -> Vec<String> {
         .collect()
 }
 
+/// A cut that `lines` say something about.
+#[derive(Debug, PartialEq)]
+pub struct Noted {
+    pub link: String,
+    pub plane: Option<Plane>,
+    pub lines: Vec<String>,
+}
+
 /// The links with a cut that a warning is about, and where that is in the new mesh. The
 /// place only of a cut that is one flat plane: with more of them nothing says which piece
 /// each belongs to, so a picture could show a cut where none is.
-pub fn noted_cuts(json: &Value) -> Vec<(String, Option<Plane>)> {
+pub fn noted_cuts(json: &Value) -> Vec<Noted> {
     let list = |key: &str| json[key].as_array().into_iter().flatten();
-    let warned = |cut: &Value| {
-        list("findings").any(|f| {
-            f["level"] == "warn"
-                && f["code"].as_str().is_some_and(|c| c.starts_with("cut-"))
-                && f["file"].is_string()
-                && (f["file"] == cut["link"] || f["file"] == cut["mesh_file"])
-        })
+    let is_about = |f: &Value, cut: &Value| {
+        f["level"] == "warn"
+            && f["code"].as_str().is_some_and(|c| c.starts_with("cut-"))
+            && f["file"].is_string()
+            && (f["file"] == cut["link"] || f["file"] == cut["mesh_file"])
     };
     list("cuts")
-        .filter(|cut| warned(cut))
         .filter_map(|cut| {
+            let mut lines = vec![];
+            for said in list("findings").filter(|f| is_about(f, cut)) {
+                let said = line(json, said);
+                if !lines.contains(&said) {
+                    lines.push(said);
+                }
+            }
+            if lines.is_empty() {
+                return None;
+            }
             let all = planes(&cut["planes"], "offset_after");
             let first = all.first();
             let place = first.filter(|first| all.iter().all(|p| first.is_same(p)));
-            Some((cut["link"].as_str()?.into(), place.cloned()))
+            Some(Noted {
+                link: cut["link"].as_str()?.into(),
+                plane: place.cloned(),
+                lines,
+            })
         })
         .collect()
 }
@@ -1123,7 +1148,7 @@ mod tests {
     #[test]
     fn a_warning_about_a_cut_says_where_that_is() {
         let plane = |x: f64, after: f64| json!({ "normal": [x, 0.0, 0.0], "offset_before": 1.0, "offset_after": after });
-        let warned = json!({ "level": "warn", "code": "cut-inferred-cut", "file": "l_0" });
+        let warned = json!({ "level": "warn", "code": "cut-inferred-cut", "file": "l_0", "text": "read off" });
         let found = |planes: Value, finding: &Value| {
             noted_cuts(&json!({
                 "cuts": [{ "link": "l_0", "mesh_file": "lid.stl", "planes": planes }],
@@ -1134,8 +1159,14 @@ mod tests {
             normal: [1.0, 0.0, 0.0],
             offset: 5.0,
         };
-        let there = [("l_0".to_string(), Some(good))];
-        let without_place = [("l_0".to_string(), None)];
+        let noted = |plane: Option<&Plane>| {
+            [Noted {
+                link: "l_0".into(),
+                plane: plane.cloned(),
+                lines: vec!["lid.stl: read off".into()],
+            }]
+        };
+        let (there, without_place) = (noted(Some(&good)), noted(None));
         let one = json!([plane(1.0, 5.0)]);
         assert_eq!(found(one.clone(), &warned), there);
         // Each of two pieces names it, from its own side.
@@ -1161,6 +1192,32 @@ mod tests {
             other[key] = value.into();
             assert_eq!(found(one.clone(), &other), [], "{other}");
         }
+
+        // Word for word as in the warnings, and only those about this cut.
+        let answer = json!({
+            "cuts": [
+                { "link": "l_0", "mesh_file": "lid.stl", "planes": one },
+                { "link": "l_1", "mesh_file": "pin.stl", "planes": one },
+            ],
+            "findings": [
+                warned,
+                { "level": "warn", "text": "paint is lost", "file": "l_0" },
+                { "level": "warn", "code": "cut-connector", "file": "l_0", "name": "lid_A",
+                    "text": "near the edge" },
+                warned,
+                { "level": "warn", "code": "cut-connector", "file": "l_1", "text": "other" },
+            ],
+        });
+        let lines = |i: usize| noted_cuts(&answer)[i].lines.clone();
+        assert_eq!(lines(0), ["lid.stl: read off", "lid_A: near the edge"]);
+        assert_eq!(lines(1), ["pin.stl: other"]);
+        let Outcome::Done { warnings } = outcome(6, &answer) else {
+            panic!("not done");
+        };
+        assert!([lines(0), lines(1)]
+            .concat()
+            .iter()
+            .all(|l| warnings.contains(l)));
     }
 
     #[test]

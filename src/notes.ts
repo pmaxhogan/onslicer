@@ -33,36 +33,44 @@ function withoutRefusals(notes: Note[], path: string): Note[] {
     .filter((n) => n.lines.length || n.refused?.length);
 }
 
-// With `pictures` in place of older ones of the same parts, beside the words that they came
-// with: only the last cut holds. The same array when nothing changes.
-function withPictures(notes: Note[], { path, pictures = [] }: Note): Note[] {
-  const last = (old: Shown) =>
-    pictures.find((p) => p.link === old.link && p.sig !== old.sig) ?? old;
-  const next = notes.map((n) =>
-    n.path === path && n.pictures?.some((p) => last(p) !== p)
-      ? { ...n, pictures: n.pictures.map(last) }
-      : n,
-  );
-  return next.every((n, i) => n === notes[i]) ? notes : next;
+const isSame = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const isOfCut = (a: Shown) => (b: Shown) =>
+  a.link === b.link && a.sig === b.sig && isSame(a.plane, b.plane);
+const isBeside = (lines: string[]) => (p: Shown) => p.lines.some((l) => lines.includes(l));
+
+// What is said again about a newer cut goes out of the old notes, so that it is said once,
+// beside the last one. `other`: parts that the same words are about, too. The same array
+// when nothing changes.
+function withoutSaidAgain(notes: Note[], { path, pictures = [] }: Note) {
+  const other: Shown[] = [];
+  const left = notes.map((n) => {
+    const newer = pictures.filter((p) => !n.pictures?.some(isOfCut(p)));
+    const lines = n.lines.filter((l) => !newer.some(isBeside([l])));
+    if (n.path !== path || lines.length === n.lines.length) return n;
+    const kept = n.pictures?.filter(isBeside(lines));
+    const gone = n.pictures?.filter((p) => !kept?.includes(p)) ?? [];
+    other.push(...gone.filter((p) => !pictures.some((o) => o.link === p.link)));
+    return { ...n, lines, pictures: kept };
+  });
+  if (left.every((n, i) => n === notes[i])) return { left: notes, other };
+  return { left: left.filter((n) => n.lines.length || n.refused?.length), other };
 }
 
 // The notes with `said`, and nothing twice. Its refusals take the place of earlier
 // ones of that project; without a list of them those stay. The same array when
 // nothing is new.
 export function addNote(notes: Note[], said: Note): Note[] {
-  const mine = notes.filter((n) => n.path === said.path);
+  const { left, other } = withoutSaidAgain(notes, said);
+  const mine = left.filter((n) => n.path === said.path);
   const there = mine.flatMap((n) => n.lines);
   const before = mine.flatMap((n) => n.refused ?? []);
   const refused = said.refused ?? before;
   const lines = said.lines.filter((l) => !there.includes(l));
-  const isNew = lines.length > 0;
-  const old = withPictures(notes, said);
-  const isThere = (p: Shown) => mine.some((n) => n.pictures?.some((o) => o.link === p.link));
-  const own = { ...said, lines, pictures: said.pictures?.filter((p) => !isThere(p)) };
-  if (refused.join("\n") === before.join("\n"))
-    return isNew ? [...old, { ...own, ...NO_REFUSAL }] : old;
-  const rest = withoutRefusals(old, said.path);
-  return isNew || refused.length ? [...rest, own] : rest;
+  const pictures = [...(said.pictures ?? []), ...other].filter(isBeside(lines));
+  const own = { ...said, lines, pictures };
+  if (isSame(refused, before)) return lines.length ? [...left, { ...own, ...NO_REFUSAL }] : left;
+  const rest = withoutRefusals(left, said.path);
+  return lines.length || refused.length ? [...rest, own] : rest;
 }
 
 // Without the refusals of projects that have nothing left to update: they can be

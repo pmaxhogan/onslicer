@@ -21,8 +21,8 @@ use crate::pinned::{self, Pinned, Snapshots};
 use crate::settings::now_iso;
 use crate::source::{sig16, Kind, Source};
 use crate::tool::{
-    changed, noted_cuts, outcome, say_what_can_wait, skipped, Answers, Chosen, Moved, Outcome,
-    Plane, Skipped, Told, Tool, Unsure,
+    changed, noted_cuts, outcome, say_what_can_wait, skipped, Answers, Chosen, Moved, Noted,
+    Outcome, Plane, Skipped, Told, Tool, Unsure,
 };
 
 /// One write at a time, so that two sends cannot pick the same names.
@@ -484,6 +484,7 @@ fn as_kept(data: &Value, changes: &[Change]) -> Vec<Shown> {
             link: l["id"].as_str()?.into(),
             sig: l["applied"]["sig"].as_str()?.into(),
             plane: None,
+            lines: vec![],
         })
     })
     .collect()
@@ -559,6 +560,8 @@ pub struct Shown {
     pub link: String,
     pub sig: String,
     pub plane: Option<Plane>,
+    /// Those of `warnings` that are about this cut.
+    pub lines: Vec<String>,
 }
 
 impl Updated {
@@ -1018,12 +1021,13 @@ async fn update_once(
     } else {
         cuts.clear();
     }
-    let shown = |(link, plane): (String, Option<Plane>)| {
+    let shown = |Noted { link, plane, lines }: Noted| {
         let swap = kept.iter().find(|swap| swap.link == link)?;
         Some(Shown {
             sig: swap.entry["applied"]["sig"].as_str()?.into(),
             link,
             plane,
+            lines,
         })
     };
     Ok(Updated {
@@ -2314,6 +2318,7 @@ pub mod tests {
             link: link.into(),
             sig: sig.into(),
             plane: None,
+            lines: vec![],
         }
     }
 
@@ -2526,6 +2531,7 @@ pub mod tests {
                     link: changes[i].link.clone(),
                     sig: changes[i].part.sig.clone(),
                     plane: Some(plane.clone()),
+                    lines: vec!["x.stl: read off".into()],
                 })
                 .collect();
             assert_eq!(done.unwrap().cuts, expected, "{which}, {left}");

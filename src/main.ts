@@ -1033,7 +1033,11 @@ async function updateProject(p: ProjectView): Promise<void> {
   };
   const look = ({ warnings: said, cuts: made = [] }: ProjectUpdate) => {
     said.forEach((w) => warnings.add(w));
-    made.forEach((cut) => cuts.set(cut.link, named(cut)));
+    for (const cut of made) {
+      const key = JSON.stringify([cut.link, cut.sig, cut.plane]);
+      const lines = [...(cuts.get(key)?.lines ?? []), ...cut.lines];
+      cuts.set(key, { ...named(cut), lines });
+    }
   };
   try {
     if (openInHost(p.path)) return await updateOpen(p);
