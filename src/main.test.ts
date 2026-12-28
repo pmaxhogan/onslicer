@@ -676,6 +676,20 @@ describe("the page to send parts", () => {
       expect(one("#notes span").textContent).toBe(`box:\n${error}`);
     });
 
+    it("keeps the mesh file of a part that may be there after an unknown answer", async () => {
+      const told = await add([
+        { linkId: "l1", ok: true, status: "half-done" },
+        { linkId: "l2", ok: false, status: "of a later app" },
+      ]);
+      expect(told).toEqual([{ path, taken: ["l1"], refused: ["l2"] }]);
+      const line =
+        "lid 1: the app answered something this version does not know. " +
+        "Check whether the part is in the project before you save it.";
+      expect(one("#toast").textContent).toBe(`${line}\nlid 2: failed`);
+      expect(one("#toast").className).toContain("err");
+      expect(one("#notes span").textContent).toBe(`box:\n${line}`);
+    });
+
     // Whether the engine got the call is not known then.
     it("keeps files and words also when the engine fails after the app has answered", async () => {
       const fails = { finish_staged: () => Promise.reject("cannot read the library") };

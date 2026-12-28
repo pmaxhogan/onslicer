@@ -15,6 +15,7 @@ import {
   partHtml,
   question,
   skippedYes,
+  toKeep,
   toSend,
   updatedText,
   updateKeys,
@@ -808,6 +809,16 @@ describe("appliedText", () => {
     expect(failed("no cut")).toEqual({ text: "A part: no cut", bad: true });
     expect(failed().text).toBe("A part: failed");
     expect(appliedText([], names, "added").text).toBe("Nothing changed");
+  });
+  it("does not count an answer that this page does not know as done", () => {
+    const r = { linkId: "l_1", ok: false, status: "failed", unclear: true } as const;
+    const { text, bad } = appliedText([r], names, "updated");
+    const line =
+      "lid: the app answered something this version does not know. " +
+      "Check the part in the project before you save it.";
+    expect({ text, bad }).toEqual({ text: line, bad: true });
+    expect(toKeep([r], names, "updated")).toEqual([line]);
+    expect(mayBeThere(r)).toBe(true);
   });
   it("says once that the project was left halfway", () => {
     const half = (linkId: string, error?: string) =>

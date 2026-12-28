@@ -175,7 +175,9 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
 - After an update that was refused or declined, the old mesh is put back beside the project: never advise "Reload from
   disk" there.
 - "left-in-part" from the host (`mayBeThere` in `updates.ts`): the parts went in only in part, and the project could not be put
-  back. Then their mesh files stay beside it. After any other status that is not `ok`, also an unknown one, they are taken back.
+  back. Then their mesh files stay beside it. They also stay after `ok` with a status that is not in `STATUSES`, which never
+  counts as done (`unclear`, set in `host.ts`). After anything else that is not `ok` they are taken back.
+- What the host said is kept as a note before the engine is told of it (`finishOpen` in `main.ts`): that call can fail.
 - What the host can do is what it lists in `methods`; never call `host.reloadLinked` or `host.addParts` without that.
 - A picture stands beside a sentence, never instead of it: without a mesh, its place in a question stays empty and all else is
   the same. All room for pictures is there when the question opens, so that no answer moves under the pointer. The

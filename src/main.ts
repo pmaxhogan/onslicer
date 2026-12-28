@@ -34,9 +34,8 @@ import { emptyText, filterProjects, projectHtml, updatable, usesDocument } from 
 import {
   addAnswers,
   appliedText,
-  leftInPart,
-  linkWarnings,
   mayBeThere,
+  toKeep,
   closedText,
   CUT_LEGEND,
   REFUSED_LEGEND,
@@ -565,7 +564,7 @@ async function addToOpen(sent: Sent, staged: AddParts): Promise<void> {
   const to = fileName(staged.projectPath).replace(/\.3mf$/i, "");
   const answer = await applyToOpen("host.addParts", staged, [...names.keys()], to);
   const results = answer ?? [];
-  const lines = [...leftInPart(results), ...linkWarnings(results, names)];
+  const lines = toKeep(results, names, "added");
   // Before anything else that can fail.
   keepWarnings({ path: staged.projectPath, project: to, lines });
   const problems = answer ? await finishOpen(staged.projectPath, answer) : [];
@@ -1126,7 +1125,7 @@ async function updateOpen(p: ProjectView): Promise<void> {
   const isDone = results.every((r) => r.ok);
   const name = label(p, library?.projects ?? []);
   const refused = isDone ? [] : undefined;
-  const lines = [...leftInPart(results), ...linkWarnings(results, names)];
+  const lines = toKeep(results, names, "updated");
   // Before anything else that can fail.
   keepWarnings({ path: p.path, project: name, lines, refused });
   const problems = await finishOpen(p.path, results);

@@ -4,7 +4,7 @@ import type { AddParts, ReloadLinked, Undecided } from "./types";
 
 // The same list as in protocol.json. "left-in-part", of host.addParts: not all parts went in,
 // and the project could not be put back, so any of them can be there. All links of the message
-// have it then. A status that is not in this list means the same as "failed".
+// have it then. A status that is not in this list becomes "failed" when it arrives.
 export const STATUSES = [
   "updated",
   "unchanged",
@@ -20,6 +20,9 @@ export interface ApplyResult {
   linkId: string;
   ok: boolean;
   status: (typeof STATUSES)[number];
+  // Only in this page: the host said `ok` with a status that is not in the list. Not done,
+  // for all that is known, but the project may have the part.
+  unclear?: boolean;
   error?: string;
   // Of a refusal, for a program.
   code?: string;
@@ -31,6 +34,11 @@ export interface Applied {
   results: ApplyResult[];
   // Then nothing changed yet: the same message goes again with the answer.
   question?: Undecided;
+}
+
+function known(r: ApplyResult): ApplyResult {
+  if (STATUSES.includes(r.status)) return r;
+  return { ...r, ok: false, status: "failed", ...(r.ok ? { unclear: true } : {}) };
 }
 
 export interface HostMessages {
@@ -121,7 +129,7 @@ export class Host {
       this.handlers[m.type]?.(m.payload as HostEvents["host.projectChanged"]);
     } else if (m.type === "host.applyResult") {
       const { projectPath, results, question } = m.payload as HostEvents["host.applyResult"];
-      this.applying.get(projectPath)?.({ results: results ?? [], question });
+      this.applying.get(projectPath)?.({ results: (results ?? []).map(known), question });
       this.applying.delete(projectPath);
     }
   }

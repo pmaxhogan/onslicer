@@ -601,7 +601,17 @@ const EQUAL_BODIES =
   "it is one of several equal bodies of its mesh, and nothing says which one. " +
   "Delete all its parts and pieces, save, and add the part again here.";
 
-function notTaken(r: ApplyResult): string {
+const UNCLEAR = {
+  added:
+    "the app answered something this version does not know. " +
+    "Check whether the part is in the project before you save it.",
+  updated:
+    "the app answered something this version does not know. " +
+    "Check the part in the project before you save it.",
+};
+
+function notTaken(r: ApplyResult, verb: "updated" | "added"): string {
+  if (r.unclear) return UNCLEAR[verb];
   if (r.code === "split-equal-bodies") return EQUAL_BODIES;
   return r.error || (NOT_TAKEN[r.status] ?? r.status);
 }
@@ -611,7 +621,11 @@ const LEFT_IN_PART = "The project may be changed in part. Check it before you sa
 const isLeftInPart = (r: ApplyResult): boolean => !r.ok && r.status === "left-in-part";
 
 // Whether the project has the part, or may have it: then its mesh file has to stay.
-export const mayBeThere = (r: ApplyResult): boolean => r.ok || isLeftInPart(r);
+export const mayBeThere = (r: ApplyResult): boolean =>
+  r.ok || isLeftInPart(r) || Boolean(r.unclear);
+
+const named = (names: Map<string, string>, r: ApplyResult): string =>
+  names.get(r.linkId) ?? "A part";
 
 // What the host says when it left the project halfway. That is about all parts together,
 // so it is said once, whichever part it stands at.
@@ -621,9 +635,21 @@ export const leftInPart = (results: ApplyResult[]): string[] => [
 
 // What the host says about links it changed.
 export function linkWarnings(results: ApplyResult[], names: Map<string, string>): string[] {
-  return results.flatMap((r) =>
-    (r.warnings ?? []).map((w) => `${names.get(r.linkId) ?? "A part"}: ${w}`),
-  );
+  return results.flatMap((r) => (r.warnings ?? []).map((w) => `${named(names, r)}: ${w}`));
+}
+
+// What is to be read also when the notice is gone.
+export function toKeep(
+  results: ApplyResult[],
+  names: Map<string, string>,
+  verb: "updated" | "added",
+): string[] {
+  const unclear = results.filter((r) => r.unclear);
+  return [
+    ...leftInPart(results),
+    ...unclear.map((r) => `${named(names, r)}: ${notTaken(r, verb)}`),
+    ...linkWarnings(results, names),
+  ];
 }
 
 // The same for the project that is open around this page.
@@ -637,8 +663,8 @@ export function appliedText(
   const lines = ok ? [`${plural(ok, "part")} ${verb}. Save the project to keep it.`] : [];
   lines.push(...halfway);
   let bad = halfway.length > 0;
-  for (const r of results.filter((r) => !mayBeThere(r))) {
-    lines.push(`${names.get(r.linkId) ?? "A part"}: ${notTaken(r)}`);
+  for (const r of results.filter((r) => !r.ok && !isLeftInPart(r))) {
+    lines.push(`${named(names, r)}: ${notTaken(r, verb)}`);
     // The user's own answer is not an error.
     bad ||= r.status !== "declined";
   }

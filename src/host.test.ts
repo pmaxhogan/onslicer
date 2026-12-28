@@ -76,6 +76,25 @@ describe("Host", () => {
     await expect(add).rejects.toBe("not open");
   });
 
+  it("takes no status that it does not know for done", async () => {
+    const { h } = host();
+    const add = h.apply("host.addParts", { projectPath: "/a.3mf", parts: [], oneObject: null });
+    h.receive({ type: "host.result", id: "1", ok: true });
+    const results = [
+      { linkId: "l_1", ok: true, status: "half-done" },
+      { linkId: "l_2", ok: false, status: "of a later app" },
+      { linkId: "l_3", ok: true, status: "unchanged" },
+    ];
+    h.receive({ type: "host.applyResult", payload: { projectPath: "/a.3mf", results } });
+    await expect(add).resolves.toEqual({
+      results: [
+        { linkId: "l_1", ok: false, status: "failed", unclear: true },
+        { linkId: "l_2", ok: false, status: "failed" },
+        { linkId: "l_3", ok: true, status: "unchanged" },
+      ],
+    });
+  });
+
   it("hands on what the user has to decide first", async () => {
     const { h } = host();
     const change = h.apply("host.reloadLinked", { projectPath: "/a.3mf", updates: [] });
