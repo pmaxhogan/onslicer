@@ -144,6 +144,29 @@ describe("notes", () => {
     expect(shown(solved(first, [{ path: "a", links } as ProjectView]))).toEqual([]);
   });
 
+  it("show what was refused in the version that the project has by now", () => {
+    const part = (sig: string) => ({ link: "l1", sig, name: "lid", plane: null, lines: [] });
+    const refused = (sig: string) => ({ ...about("a", [], [no]), refusedPictures: [part(sig)] });
+    const shown = (notes: Note[]) => notes.map((n) => n.refusedPictures);
+    const other = { ...refused("1"), path: "b" };
+    const first = addNote([about("a", ["pin: moved"]), other], refused("1"));
+    // The same words again, but the project was updated in the slicer meanwhile.
+    expect(shown(addNote(first, refused("2")))).toEqual([undefined, [part("1")], [part("2")]]);
+    expect(said(addNote(first, refused("2")), "a")).toEqual(["pin: moved", no]);
+
+    // Without another refusal, the list says it.
+    const list = (links: object[], error: string | null = null) =>
+      [{ path: "a", error, links }] as ProjectView[];
+    const link = (sig: string | null) => ({ id: "l1", state: "updateAvailable", sig });
+    expect(shown(solved(first, list([link("2")])))).toEqual([undefined, [part("1")], [part("2")]]);
+    for (const same of [list([link("1")]), list([link(null)]), list([], "unreadable"), []]) {
+      expect(solved(first, same)).toBe(first);
+    }
+    // The part is not in the project any more.
+    const gone = [{ ...link("1"), id: "l2" }];
+    expect(shown(solved(first, list(gone)))).toEqual([undefined, [part("1")], []]);
+  });
+
   it("lose a refusal when an update of that project ends without it", () => {
     const notes = [about("a", ["pin: moved"], [no]), about("a", [], ["x"]), about("b", [], [no])];
     const after = addNote(notes, about("a", [], []));

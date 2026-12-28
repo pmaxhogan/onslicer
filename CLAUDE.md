@@ -189,7 +189,7 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   plane: the tool says the planes of all pieces together, and with two of them a picture could show a cut where none is, so a line says that there is none.
   Picture and line belong to the words that they came with (`Shown::lines`): said again about a newer cut, those words go
   to the new note.
-  Beside a refusal (`Updated::refused_parts`) stands the part as the project has it, and goes with the refusal.
+  Beside a refusal (`Updated::refused_parts`) stands the part as the project has it by now (`solved`), and goes with the refusal.
 - The pictures on the create page: first what is on this computer (`get_item_thumb` without `mayAsk`, or drawn from an
   export of the same version, `get_part_mesh`), else one request per part, for rows in view only. With API keys only after a
   click on a button that says how many calls it can cost (`offer.ts`). `cache/thumbs/parts` keeps the last 3 versions of each.

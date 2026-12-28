@@ -56,6 +56,28 @@ function withoutSaidAgain(notes: Note[], { path, pictures = [] }: Note) {
   return { left: left.filter((n) => n.lines.length || n.refused?.length), other };
 }
 
+// The same refusals, of the parts as the project has them now.
+function withRefused(notes: Note[], { path, refusedPictures }: Note): Note[] {
+  const isOld = (n: Note) =>
+    n.path === path && n.refused?.length && !isSame(n.refusedPictures, refusedPictures);
+  if (!refusedPictures || !notes.some(isOld)) return notes;
+  return notes.map((n) => (isOld(n) ? { ...n, refusedPictures } : n));
+}
+
+// The refused parts in the version that the project has by now: the slicer can have
+// updated them. The same array when nothing changes.
+function asInProject(notes: Note[], { path, links, error }: ProjectView): Note[] {
+  if (error !== null) return notes;
+  return notes.reduce((all, { path: of, refusedPictures: old }) => {
+    if (of !== path || !old) return all;
+    const now = old.flatMap((part) => {
+      const link = links.find((l) => l.id === part.link);
+      return link ? [{ ...part, sig: link.sig ?? part.sig }] : [];
+    });
+    return withRefused(all, { path, project: "", lines: [], refusedPictures: now });
+  }, notes);
+}
+
 // The notes with `said`, and nothing twice. Its refusals take the place of earlier
 // ones of that project; without a list of them those stay. The same array when
 // nothing is new.
@@ -68,20 +90,25 @@ export function addNote(notes: Note[], said: Note): Note[] {
   const lines = said.lines.filter((l) => !there.includes(l));
   const pictures = [...(said.pictures ?? []), ...other].filter(isBeside(lines));
   const own = { ...said, lines, pictures };
-  if (isSame(refused, before)) return lines.length ? [...left, { ...own, ...NO_REFUSAL }] : left;
+  if (isSame(refused, before)) {
+    const same = withRefused(left, said);
+    return lines.length ? [...same, { ...own, ...NO_REFUSAL }] : same;
+  }
   const rest = withoutRefusals(left, said.path);
   return lines.length || refused.length ? [...rest, own] : rest;
 }
 
-// Without the refusals of projects that have nothing left to update: they can be
-// updated without a click, or in the slicer.
+// What the list of projects says of the notes: without the refusals of those that have
+// nothing left to update (that can happen without a click, or in the slicer), and the
+// others as they are now.
 export function solved(notes: Note[], projects: ProjectView[]): Note[] {
   const isCurrent = ({ links }: ProjectView) =>
     links.length > 0 && links.every((l) => l.state === "current" || l.state === "inOpenProject");
   const done = projects.filter(
     (p) => isCurrent(p) && notes.some((n) => n.path === p.path && n.refused?.length),
   );
-  return done.reduce((left, p) => withoutRefusals(left, p.path), notes);
+  const left = done.reduce((all, p) => withoutRefusals(all, p.path), notes);
+  return projects.reduce(asInProject, left);
 }
 
 // The lines of `text` that are not in `noted`.
