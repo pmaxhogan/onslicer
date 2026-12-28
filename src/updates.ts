@@ -1,6 +1,7 @@
 // The pure half of bringing projects up to date: what is new, what the open
 // project already has, and what is said about a result.
 import type { ApplyResult } from "./host";
+import type { PartName } from "./notes";
 import type { Cut } from "./picture";
 import type {
   Answers,
@@ -108,9 +109,16 @@ export function besideLegend(changed: boolean, pictures: number, marked = true):
 export const CUT_LEGEND =
   "Yellow and violet are the two sides of the cut, in the part from Onshape. The pictures do not show the pieces in your project.";
 
-// The other cuts, by the names of their parts.
-export const notPictured = (names: string[]): string =>
-  `No picture for ${names.join(", ")}: only a single flat cut can be shown.`;
+// The other cuts, by the names of their parts. Those with a shared name are counted.
+export function notPictured(parts: PartName[]): string {
+  const names = parts.flatMap((p) => (p.sharedName === undefined ? [p.name] : []));
+  const shared = parts.flatMap((p) => p.sharedName ?? []);
+  for (const name of new Set(shared)) {
+    const count = shared.filter((s) => s === name).length;
+    names.push(`${plural(count, "part")} named ${name}`);
+  }
+  return `No picture for ${names.join(", ")}: only a single flat cut can be shown.`;
+}
 
 export const REFUSED_LEGEND =
   "Not updated: shown in the version that the project has, without cuts.";

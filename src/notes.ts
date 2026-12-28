@@ -1,10 +1,26 @@
 // Warnings about a project stay until the user dismisses them: most matter before a
 // print, and they are said only once. What was refused stays too, as only that says
 // what to do, but no longer than it holds: the same advice can be wrong later on.
-import type { PartShown, ProjectUpdate, ProjectView } from "./types";
+import type { LinkView, PartShown, ProjectUpdate, ProjectView } from "./types";
 
-// `name`: of the part.
-export type Shown = PartShown & { name: string };
+// `sharedName`: that of the part, when its place is all that tells it from others.
+export interface PartName {
+  name: string;
+  sharedName?: string;
+}
+export type Shown = PartShown & PartName;
+
+// The name of a part of a project, or that of its mesh file when others have it, too.
+export function partName(links: LinkView[], id: string): PartName {
+  const link = links.find((l) => l.id === id);
+  if (!link) return { name: "" };
+  const { part_name: name } = link.source;
+  const same = links.filter((l) => l.source.part_name === name);
+  if (same.length < 2) return { name };
+  if (link.meshFile && same.filter((l) => l.meshFile === link.meshFile).length < 2)
+    return { name: link.meshFile };
+  return { name: `${name}, ${same.indexOf(link) + 1} of ${same.length}`, sharedName: name };
+}
 
 export interface Note {
   // Two projects can have one name.

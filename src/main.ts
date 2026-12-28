@@ -11,6 +11,7 @@ import {
   addNote,
   label,
   type Note,
+  partName,
   readNotes,
   refusals,
   type Shown,
@@ -952,7 +953,7 @@ function drawNotes(): void {
       if (flat.length) shown.append(shownParts(note.path, flat, CUT_LEGEND));
       if (flat.length < cuts.length) {
         const why = document.createElement("div");
-        why.textContent = notPictured(cuts.filter((c) => !c.plane).map((c) => c.name));
+        why.textContent = notPictured(cuts.filter((c) => !c.plane));
         shown.append(why);
       }
       if (refused?.length) shown.append(shownParts(note.path, refused, REFUSED_LEGEND));
@@ -1051,10 +1052,7 @@ async function updateProject(p: ProjectView): Promise<void> {
   let refused: string[] | undefined;
   let refusedPictures: Shown[] | undefined;
   const cuts = new Map<string, Shown>();
-  const named = (part: PartShown): Shown => {
-    const link = p.links.find((l) => l.id === part.link);
-    return { ...part, name: link?.source.part_name ?? "" };
-  };
+  const named = (part: PartShown): Shown => ({ ...part, ...partName(p.links, part.link) });
   const look = ({ warnings: said, cuts: made = [] }: ProjectUpdate) => {
     said.forEach((w) => warnings.add(w));
     for (const cut of made) {

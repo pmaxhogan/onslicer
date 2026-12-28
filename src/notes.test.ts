@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   addNote,
   label,
+  partName,
   type Note,
   readNotes,
   refusals,
@@ -165,6 +166,26 @@ describe("notes", () => {
     // The part is not in the project any more.
     const gone = [{ ...link("1"), id: "l2" }];
     expect(shown(solved(first, list(gone)))).toEqual([undefined, [part("1")], []]);
+  });
+
+  it("name a part so that it cannot be taken for another one", () => {
+    const names = (...parts: [name: string, file: string][]) => {
+      const links = parts.map(([part_name, meshFile], i) => ({
+        ...{ id: `l${i}`, source: { part_name }, meshFile },
+      }));
+      return links.map(({ id }) => partName(links as LinkView[], id));
+    };
+    const [lid, file] = ["lid", "lid.stl"];
+    expect(names([lid, file], ["pin", "pin.stl"])).toEqual([{ name: lid }, { name: "pin" }]);
+    expect(names([lid, file], [lid, "lid_2.stl"])).toEqual([{ name: file }, { name: "lid_2.stl" }]);
+    // Nothing tells them apart but their place.
+    const same = (i: number, n: number) => ({ name: `lid, ${i} of ${n}`, sharedName: lid });
+    expect(names([lid, file], [lid, file], ["pin", ""], [lid, file])).toEqual([
+      ...[same(1, 3), same(2, 3)],
+      ...[{ name: "pin" }, same(3, 3)],
+    ]);
+    expect(names([lid, ""], [lid, ""])).toEqual([same(1, 2), same(2, 2)]);
+    expect(partName([], "l1")).toEqual({ name: "" });
   });
 
   it("lose a refusal when an update of that project ends without it", () => {

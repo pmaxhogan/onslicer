@@ -1119,6 +1119,41 @@ describe("projects", () => {
       expect(legend()).toBe("");
     });
 
+    it("count the parts that nothing tells apart", async () => {
+      const cuts = [1, 2, 3, 4].map((n) => ({
+        ...{ link: `l${n}`, sig: "e:2", lines: [read] },
+        plane: n === 2 ? plane : null,
+      }));
+      const same = { source: { ...source, part_name: "lid" }, meshFile: "lid.stl" };
+      const links = [1, 2, 3, 4].map((n) => ({ ...link(n), ...(n < 4 && same) }));
+      await update({
+        list_projects: () => ({ ...library, projects: [{ ...library.projects[0], links }] }),
+        update_project: () => done({ cuts }),
+        get_kept_mesh: () => mesh(10),
+      });
+      expect(all("#notes figure").map((f) => f.textContent)).toEqual(["lid, 2 of 3"]);
+      expect(one("#notes").textContent).toContain(
+        "No picture for lid 4, 2 parts named lid: only a single flat cut can be shown.",
+      );
+    });
+
+    it("tell parts of one name apart", async () => {
+      const cuts = [1, 2, 3].map((n) => ({
+        ...{ link: `l${n}`, sig: "e:2", lines: [read] },
+        plane: n === 1 ? plane : null,
+      }));
+      const same = { ...source, part_name: "lid" };
+      const links = [1, 2, 3].map((n) => ({ ...link(n), source: same, meshFile: `lid_${n}.stl` }));
+      const view = { ...library, projects: [{ ...library.projects[0], links }] };
+      await update({
+        list_projects: () => view,
+        update_project: () => done({ cuts }),
+        get_kept_mesh: () => mesh(10),
+      });
+      expect(all("#notes figure").map((f) => f.textContent)).toEqual(["lid_1.stl"]);
+      expect(one("#notes").textContent).toContain("No picture for lid_2.stl, lid_3.stl: only");
+    });
+
     it("say why a cut has no picture", async () => {
       const cuts = [
         { link: "l1", sig: "e:2", plane, lines: [read] },
