@@ -2,6 +2,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { check } from "@tauri-apps/plugin-updater";
 import * as api from "./api";
 import { configFormHtml, picksFrom } from "./config";
+import { NOT_RUNNING } from "./engine";
 import { Host, type ApplyResult } from "./host";
 import { Line, type Place } from "./line";
 import { firstOf, noPictures, Offer } from "./offer";
@@ -546,8 +547,10 @@ async function applyToOpen(
 async function finishOpen(path: string, results: ApplyResult[]): Promise<string[]> {
   const of = (there: boolean) =>
     results.filter((r) => mayBeThere(r) === there).map((r) => r.linkId);
+  const tell = () => api.finishStaged(path, of(true), of(false));
   try {
-    await api.finishStaged(path, of(true), of(false));
+    // The same again does no harm: what the engine has done is off its list.
+    await tell().catch((e: unknown) => (e === NOT_RUNNING ? tell() : Promise.reject(e)));
     return [];
   } catch (e) {
     return [errMsg(e)];

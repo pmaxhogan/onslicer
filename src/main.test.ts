@@ -29,6 +29,8 @@ type Answer = (args: Args) => unknown;
 
 const html = readFileSync("src/index.html", "utf8").replace(/<script.*?<\/script>/gs, "");
 const forever = () => new Promise(() => {});
+// An answer that throws this: the engine never got the call.
+const notReached = new TypeError("Failed to fetch");
 const settle = async () => {
   for (let i = 0; i < 12; i++) await new Promise((done) => setTimeout(done));
 };
@@ -190,6 +192,7 @@ async function start(own: Record<string, Answer>, keys = false): Promise<void> {
       const answer = await (answers[command]?.(args) ?? null);
       return answer instanceof ArrayBuffer ? new Response(answer) : Response.json(answer);
     } catch (e) {
+      if (e === notReached) throw e;
       return Response.json({ error: String(e) }, { status: 422 });
     }
   });
@@ -713,6 +716,27 @@ describe("the page to send parts", () => {
       expect(one("#notes span").textContent).toBe(`box:\n${error}`);
       expect(one("#toast").textContent).toBe(`${error}\ncannot read the library`);
       expect(one("#toast").className).toContain("err");
+    });
+
+    it("says the same to the engine once more when that did not get it", async () => {
+      const results = [
+        { linkId: "l1", ok: true, status: "updated" },
+        { linkId: "l2", ok: false, status: "failed", error: "no" },
+      ];
+      const same = { path, taken: ["l1"], refused: ["l2"] };
+      let lost = 1;
+      const finish_staged = () => (lost-- > 0 ? Promise.reject(notReached) : null);
+      expect(await add(results, { finish_staged })).toEqual([same, same]);
+      expect(one("#toast").textContent).toBe(
+        "1 part added. Save the project to keep it.\nlid 2: no",
+      );
+    });
+
+    it("gives up when the engine does not get it the second time either", async () => {
+      const finish_staged = () => Promise.reject(notReached);
+      const results = [{ linkId: "l1", ok: true, status: "updated" }];
+      expect(await add(results, { finish_staged })).toHaveLength(2);
+      expect(one("#toast").textContent).toContain("is not running");
     });
 
     it("takes them back after a failure, also one of a kind that it does not know", async () => {

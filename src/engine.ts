@@ -9,6 +9,9 @@ export interface Engine {
   pending(after?: number): Promise<Pending>;
 }
 
+// Thrown when a call did not get an answer: most likely it did not get there.
+export const NOT_RUNNING = "The Onshape part of the app is not running";
+
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
 async function failure(res: Response): Promise<string> {
@@ -30,7 +33,7 @@ export function httpEngine(token: string, fetchFn: Fetch): Engine {
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       });
     } catch {
-      throw "The Onshape part of the app is not running";
+      throw NOT_RUNNING;
     }
     if (!res.ok) throw await failure(res);
     return res;
