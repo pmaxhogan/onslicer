@@ -3,7 +3,7 @@
 // and what is in view can only be seen in a browser.
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type Cut, cutPictures, readStl } from "./picture";
+import { type Cut, cutPictures } from "./picture";
 import type {
   AuthSettings,
   CallStats,
@@ -14,6 +14,16 @@ import type {
   ProjectView,
 } from "./types";
 
+// Really drawing too much takes seconds, and many more with coverage: picture.test.ts has
+// that the drawing is given up. Here only what the page says then.
+const drawing = vi.hoisted(() => ({ isTooMuch: false }));
+vi.mock(import("./picture"), async (importOriginal) => {
+  const real = await importOriginal();
+  const cutPictures: typeof real.cutPictures = (...args) =>
+    drawing.isTooMuch ? null : real.cutPictures(...args);
+  return { ...real, cutPictures };
+});
+
 type Args = Record<string, unknown>;
 type Answer = (args: Args) => unknown;
 
@@ -22,6 +32,8 @@ const forever = () => new Promise(() => {});
 const settle = async () => {
   for (let i = 0; i < 12; i++) await new Promise((done) => setTimeout(done));
 };
+// For tests that draw much: with coverage, on a slow computer, 5 seconds are not enough.
+const DRAWS_MUCH = { timeout: 60_000 };
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47]).buffer;
 const NONE = new ArrayBuffer(0);
 
@@ -187,6 +199,7 @@ async function start(own: Record<string, Answer>, keys = false): Promise<void> {
 
 beforeEach(() => {
   vi.resetModules();
+  drawing.isTooMuch = false;
   calls = [];
   pending = null;
   pen = () => ({ putImageData() {}, clearRect() {}, fillText() {} });
@@ -1134,15 +1147,10 @@ describe("projects", () => {
 
     const legend = () => one("#notes .shown span").style.visibility;
     it("say that a part is too much work to draw, as the list does", async () => {
-      // Each covers the whole picture, so all of them have to be drawn, by a clock that
-      // stands still.
-      const all = Array.from({ length: 20_000 }, (): Box => [0, 0, 0, 10, 10, 10]);
-      const file = boxes(...all);
-      expect(readStl(file)).not.toBeNull();
-      vi.spyOn(performance, "now").mockReturnValue(0);
+      drawing.isTooMuch = true;
       await update({
         update_project: () => done(),
-        get_kept_mesh: ({ sig }) => (sig ? file : new ArrayBuffer(0)),
+        get_kept_mesh: ({ sig }) => (sig ? mesh(10) : new ArrayBuffer(0)),
       });
       expect(drawn).toEqual(["too long to draw"]);
       expect(legend()).toBe("hidden");
@@ -1513,7 +1521,7 @@ describe("projects", () => {
     await settle();
   };
 
-  it("try once more to draw a change that took too long", async () => {
+  it("try once more to draw a change that took too long", DRAWS_MUCH, async () => {
     await start({ ...own, ...large });
     slowFor(1);
     one("#view-projects").click();
@@ -1536,7 +1544,7 @@ describe("projects", () => {
     expect(looks()).toBe(before);
   });
 
-  it("draw what took too long twice once more after a Refresh", async () => {
+  it("draw what took too long twice once more after a Refresh", DRAWS_MUCH, async () => {
     vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) =>
       done({ arrayBuffer: async () => PNG } as Blob),
     );
