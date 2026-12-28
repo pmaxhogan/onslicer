@@ -1061,20 +1061,13 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_tool_that_is_too_old_is_told_at_the_start() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = crate::files::tests::TempDir::new();
-        let file = dir.0.join("tool");
-        let says = |version: &str| {
-            std::fs::write(&file, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
-            std::fs::set_permissions(&file, PermissionsExt::from_mode(0o700)).unwrap();
-            problem(Ok(Cli(file.clone())))
-        };
-        let old = says(r#"{"contract": 2}"#).await.unwrap();
+        // Files of this repo: macOS checks each new program, so a test makes none.
+        let programs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
+        let of = |name: &str| problem(Ok(Cli(programs.join(name))));
+        let old = of("tool-old.sh").await.unwrap();
         assert!(old.contains("older than the app expects"), "{old}");
-        let new =
-            says(r#"{"contract": 6, "features": ["reading", "same-part", "same-name"]}"#).await;
-        assert_eq!(new, None);
-        assert!(says("").await.is_some());
+        assert_eq!(of("tool-new.sh").await, None);
+        assert!(of("tool-silent.sh").await.is_some());
         assert_eq!(problem(Err("missing".into())).await, Some("missing".into()));
     }
 

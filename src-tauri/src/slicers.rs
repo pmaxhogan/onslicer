@@ -721,21 +721,15 @@ mod tests {
     use std::collections::HashSet;
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    /// A stand-in for a slicer that writes down how it was started.
+    /// A stand-in for a slicer writes down how it was started. It is a file of this repo: macOS
+    /// checks each new program, so a test makes none, and removes none that was just started.
     #[cfg(unix)]
     #[test]
     fn a_project_is_opened_as_the_only_argument_from_its_folder() {
-        use std::os::unix::fs::PermissionsExt;
         let tree = TempTree::new();
         let project = tree.file(&tree.0, "my box/my box.3mf");
-        let stub = tree.0.join("stub");
-        let log = tree.0.join("log");
-        let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$#\" \"$1\" \"$(pwd -P)\" > '{0}.tmp' && mv '{0}.tmp' '{0}'\n",
-            log.display()
-        );
-        std::fs::write(&stub, script).unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let log = tree.0.join("my box/started");
+        let stub = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs/slicer.sh");
         start(&stub, Path::new(&project)).unwrap();
         for _ in 0..100 {
             if log.is_file() {
