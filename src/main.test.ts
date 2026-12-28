@@ -1041,6 +1041,7 @@ describe("projects", () => {
       expect(withSig().map((c) => c.args.sig)).toEqual(["e:2", "e:3"]);
     });
 
+    const legend = () => one("#notes .shown span").style.visibility;
     it("say that a part is too much work to draw, as the list does", async () => {
       // Each covers the whole picture, so all of them have to be drawn, by a clock that
       // stands still.
@@ -1053,6 +1054,7 @@ describe("projects", () => {
         get_kept_mesh: ({ sig }) => (sig ? file : new ArrayBuffer(0)),
       });
       expect(drawn).toEqual(["too long to draw"]);
+      expect(legend()).toBe("hidden");
     });
 
     it("draw later what was slow once", async () => {
@@ -1069,6 +1071,7 @@ describe("projects", () => {
       one("#refresh").click();
       await settle();
       expect(typeof drawn.at(-1)).toBe("object");
+      expect(legend()).toBe("");
       const tries = withSig().length;
       one("#refresh").click();
       await settle();
@@ -1094,6 +1097,26 @@ describe("projects", () => {
       one("#refresh").click();
       await settle();
       expect(withSig()).toHaveLength(tries + 1);
+    });
+
+    it("have a legend only beside a picture, and keep its place", async () => {
+      const cuts = [1, 2].map((n) => ({ link: `l${n}`, sig: "e:2", plane, lines: [read] }));
+      let has: string[] = [];
+      await update({
+        check_projects: () => library,
+        update_project: () => done({ cuts }),
+        get_kept_mesh: ({ link, sig }) =>
+          sig && has.includes(String(link)) ? mesh(10) : new ArrayBuffer(0),
+      });
+      expect(all("#notes canvas")).toHaveLength(2);
+      expect(drawn.every((d) => d === "no preview")).toBe(true);
+      expect(legend()).toBe("hidden");
+      // One of the two is enough. The next list looks again.
+      has = ["l2"];
+      one("#refresh").click();
+      await settle();
+      expect(drawn.filter((d) => typeof d !== "string")).toHaveLength(1);
+      expect(legend()).toBe("");
     });
 
     it("say why a cut has no picture", async () => {

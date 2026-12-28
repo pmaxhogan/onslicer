@@ -1010,6 +1010,9 @@ function tryNotesAgain(): void {
 // nothing can be drawn: the buttons of the list below must not move.
 function shownParts(path: string, parts: Shown[], text: string): HTMLElement {
   const box = document.createElement("div");
+  const legend = document.createElement("span");
+  legend.textContent = text;
+  const without = new Set<Shown>();
   for (const part of parts) {
     const figure = document.createElement("figure");
     figure.innerHTML = `${canvasHtml(CHANGE)}<figcaption>${esc(part.name)}</figcaption>`;
@@ -1019,15 +1022,17 @@ function shownParts(path: string, parts: Shown[], text: string): HTMLElement {
       const picture = await drawShown(path, part);
       if (typeof picture !== "string") {
         putPicture(canvas, picture);
+        without.delete(part);
       } else {
         sayNoPreview(canvas, picture);
+        without.add(part);
         unpictured.add(() => canvas.isConnected && void draw());
       }
+      // It speaks of pictures, and keeps its place without any.
+      legend.style.visibility = without.size === parts.length ? "hidden" : "";
     };
     void draw();
   }
-  const legend = document.createElement("span");
-  legend.textContent = text;
   box.append(legend);
   return box;
 }
