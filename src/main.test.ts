@@ -1721,11 +1721,12 @@ describe("the first page", () => {
   });
 
   it("has no word of missing documents below it when the projects are read first", async () => {
-    const later = new Promise((done) => setTimeout(() => done(nothing), 60));
+    let answer = () => {};
+    const later = new Promise((done) => (answer = () => done(nothing)));
     await first({ get_auth_settings: () => later });
     expect(asked("list_projects")).not.toHaveLength(0);
     expect([one("#welcome").hidden, one("#empty").hidden]).toEqual([true, true]);
-    await later;
+    answer();
     await settle();
     expect([one("#welcome").hidden, one("#empty").hidden]).toEqual([false, true]);
   });
