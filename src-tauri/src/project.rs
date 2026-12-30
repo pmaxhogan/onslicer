@@ -3667,6 +3667,16 @@ pub mod tests {
 
     /// Changes one text file inside a project.
     fn rewrite(project: &Path, name: &str, change: impl Fn(String) -> String) {
+        rewrite_all(project, |at, bytes| {
+            if at != name {
+                return Some(bytes);
+            }
+            Some(change(String::from_utf8(bytes).unwrap()).into_bytes())
+        });
+    }
+
+    /// Changes the files inside a project; the ones without an answer are removed.
+    fn rewrite_all(project: &Path, change: impl Fn(&str, Vec<u8>) -> Option<Vec<u8>>) {
         use std::io::Read;
         let mut zip = zip::ZipArchive::new(std::fs::File::open(project).unwrap()).unwrap();
         let mut entries = vec![];
@@ -3674,10 +3684,9 @@ pub mod tests {
             let (mut entry, mut bytes) = (zip.by_index(i).unwrap(), vec![]);
             entry.read_to_end(&mut bytes).unwrap();
             let at = entry.name().unwrap().to_string();
-            if at == name {
-                bytes = change(String::from_utf8(bytes).unwrap()).into_bytes();
+            if let Some(bytes) = change(&at, bytes) {
+                entries.push((at, bytes));
             }
-            entries.push((at, bytes));
         }
         let entries: Vec<_> = entries.iter().map(|(n, b)| (n.as_str(), &b[..])).collect();
         write_zip(project, &entries);
@@ -3879,40 +3888,20 @@ pub mod tests {
     }
 
     /// On `same-name` of `ONSLICER_SAMPLE`: the linked part was 40 mm wide and
-    /// is 52 now. Parts that only have its name are 36 and 48. In the first case the
-    /// link lost the guid of its part, and the other part has none at all.
+    /// is 52 now. Parts that only have its name are 36 and 48.
     #[tokio::test]
     #[ignore = "needs onslicer-cli"]
     async fn the_real_tool_asks_whether_a_part_with_the_name_is_the_linked_one() {
         let tool = crate::tool::Cli::find().unwrap();
         let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap()).join("same-name");
         // The widths before, and after a yes to all.
-        type Case = (&'static str, bool, bool, &'static [f64], &'static [f64]);
-        let cases: [Case; 4] = [
-            (
-                "beside-the-linked-part",
-                true,
-                true,
-                &[40.0, 36.0],
-                &[52.0, 52.0],
-            ),
-            ("linked-part-gone", false, true, &[36.0], &[52.0]),
-            (
-                "linked-part-gone-no-mesh-file",
-                false,
-                false,
-                &[36.0],
-                &[52.0],
-            ),
-            (
-                "linked-part-gone-two",
-                false,
-                true,
-                &[36.0, 48.0],
-                &[52.0, 52.0],
-            ),
+        type Case = (&'static str, bool, &'static [f64], &'static [f64]);
+        let cases: [Case; 3] = [
+            ("linked-part-gone", true, &[36.0], &[52.0]),
+            ("linked-part-gone-no-mesh-file", false, &[36.0], &[52.0]),
+            ("linked-part-gone-two", true, &[36.0, 48.0], &[52.0, 52.0]),
         ];
-        for (name, bound, known_size, before, after) in cases {
+        for (name, known_size, before, after) in cases {
             let cache = TempDir::new();
             let longer = [new_mesh(&cache.0, "l_a", &sample.join("longer/part.stl")).await];
             let shorter = [new_mesh(&cache.0, "l_a", &sample.join("../part.stl")).await];
@@ -3929,13 +3918,9 @@ pub mod tests {
                 panic!("{name}: {asked:?}");
             };
             let named = &parts[0].same_name;
-            assert_eq!(
-                (parts.len(), named.len()),
-                (1, before.len() - usize::from(bound)),
-                "{name}"
-            );
+            assert_eq!((parts.len(), named.len()), (1, before.len()), "{name}");
             for part in named {
-                assert_eq!(part.bound, bound, "{name}");
+                assert!(!part.bound, "{name}");
                 assert_eq!(!part.size_linked.is_empty(), known_size, "{name}");
             }
             let told = |ids: &[String]| Answers {
@@ -4012,22 +3997,145 @@ pub mod tests {
         assert_eq!(widths(&tool, &project).await, [52.0, 36.0]);
     }
 
+    /// The link lost the guid of its part, and the other part has none at all. The mesh
+    /// that the project keeps tells which one is the linked part, so nobody is asked.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_knows_the_linked_part_by_the_kept_mesh() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap()).join("same-name");
+        for answers in [Answers::default(), Answers::careful()] {
+            let dir = TempDir::new();
+            let (project, cache) = (dir.0.join("p.3mf"), dir.0.join("cache"));
+            linked_sample(&sample.join("beside-the-linked-part.3mf"), &project);
+            know_only_a_part_that_is_gone(&project);
+            let new = [new_mesh(&cache, "l_a", &sample.join("longer/part.stl")).await];
+            let done = update(&tool, &project, &new, &answers).await.unwrap();
+            assert_left_and_named(&done);
+            assert_eq!((done.updated, done.skipped), (1, 0), "{done:?}");
+            assert_eq!(widths(&tool, &project).await, [52.0, 36.0]);
+
+            // The link knows its part from now on.
+            let new = [new_mesh(&cache, "l_a", &sample.join("../part.stl")).await];
+            let done = update(&tool, &project, &new, &answers).await.unwrap();
+            assert_left_and_named(&done);
+            let now = widths(&tool, &project).await;
+            assert!(now[0] != 52.0 && now[1] == 36.0, "{now:?}");
+        }
+    }
+
+    /// The same when the linked part got the new mesh by hand in the slicer.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_knows_the_linked_part_by_the_new_mesh() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap()).join("same-name");
+        let longer = sample.join("longer/part.stl");
+        // The other part has a guid, or none: then the engine names it by its place.
+        for (answers, has_guid) in [
+            (Answers::default(), true),
+            (Answers::default(), false),
+            (Answers::careful(), true),
+            (Answers::careful(), false),
+        ] {
+            let dir = TempDir::new();
+            let (project, cache) = (dir.0.join("p.3mf"), dir.0.join("cache"));
+            let mesh = std::fs::read(&longer).unwrap();
+            let from = sample.join("linked-part-gone.3mf");
+            with_named(&tool, &from, &mesh, &project).await;
+            if !has_guid {
+                rewrite(&project, "Metadata/model_settings.config", |text| {
+                    assert!(text.contains(" uuid=\"guid-other0-0\""));
+                    text.replace(" uuid=\"guid-other0-0\"", "")
+                });
+            }
+            know_only_a_part_that_is_gone(&project);
+            assert_eq!(widths(&tool, &project).await, [36.0, 52.0]);
+            let new = [new_mesh(&cache, "l_a", &longer).await];
+            let done = update(&tool, &project, &new, &answers).await.unwrap();
+            assert_eq!(widths(&tool, &project).await, [36.0, 52.0], "{done:?}");
+            assert_left_and_named(&done);
+            assert_eq!(done.skipped, 0, "{done:?}");
+            let link = &linked(&project).links[0];
+            let taken = new[0].part.pinned.export.sig.as_str();
+            assert_eq!(link.sig.as_deref(), Some(taken));
+
+            // The link knows its part from now on.
+            let new = [new_mesh(&cache, "l_a", &sample.join("../part.stl")).await];
+            let done = update(&tool, &project, &new, &answers).await.unwrap();
+            assert_left_and_named(&done);
+            assert_eq!((done.updated, done.skipped), (1, 0), "{done:?}");
+            let now = widths(&tool, &project).await;
+            assert!(now[0] == 36.0 && now[1] != 52.0, "{now:?}");
+        }
+    }
+
+    /// Nobody is asked, and the user reads in the words of the tool what stayed as it was.
+    fn assert_left_and_named(done: &Updated) {
+        let said = "part.stl: another part has the same name as the linked one, but another \
+                    shape, so it was not updated";
+        let Outcome::Done { warnings } = &done.outcome else {
+            panic!("{done:?}");
+        };
+        assert!(warnings.iter().any(|w| w == said), "{done:?}");
+        assert_eq!(&done.warnings, warnings, "{done:?}");
+    }
+
+    /// The first part has the guid that the link lists, but its paint is too deep for the
+    /// slicer, and no mesh is kept. Then nothing tells whose a copy without a guid is.
+    async fn with_copy_of_a_part_the_slicer_refuses(
+        tool: &impl Tool,
+        sample: &Path,
+        project: &Path,
+    ) {
+        let kept = crate::link::read_kept_mesh(sample, "l_a", Some("e:1"));
+        with_other(tool, sample, &kept.unwrap().unwrap(), project, |text| {
+            let (before, id) = text.rsplit_once(" uuid=\"").unwrap();
+            (before.to_string() + id.split_once('"').unwrap().1).replace("other.stl", "part.stl")
+        })
+        .await;
+        rewrite(project, LINK_ENTRY, |text| {
+            let mut data: Value = serde_json::from_str(&text).unwrap();
+            let applied = data["links"][0]["applied"].as_object_mut().unwrap();
+            assert!(applied.remove("src_entry").is_some());
+            data.to_string()
+        });
+        rewrite_all(project, |at, bytes| {
+            (!at.starts_with("Auxiliaries/Onshape/src/")).then_some(bytes)
+        });
+        rewrite(project, "3D/Objects/object_1.model", |text| {
+            let paint = "4".repeat(66) + &"1".repeat(65);
+            text.replacen(
+                "<triangle ",
+                &format!("<triangle paint_supports=\"{paint}\" "),
+                1,
+            )
+        });
+    }
+
     /// No answer of the page may promise that the rest of a file is updated while one part
     /// waits: "skip" leaves all of the link, also the part that is the linked one beyond
-    /// doubt (it has the mesh that the project keeps).
+    /// doubt (it has the guid that the link lists).
     #[tokio::test]
     #[ignore = "needs onslicer-cli"]
     async fn the_real_tool_leaves_the_whole_link_while_a_name_waits() {
         let tool = crate::tool::Cli::find().unwrap();
         let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap()).join("same-name");
-        for (name, before) in [
-            ("beside-the-linked-part", [40.0, 36.0]),
-            ("linked-part-gone-two", [36.0, 48.0]),
-        ] {
+        let cases: [(&str, &[f64]); 2] = [
+            ("beside-the-linked-part", &[40.0, 36.0, 40.0]),
+            ("linked-part-gone-two", &[36.0, 48.0]),
+        ];
+        for (name, before) in cases {
             let dir = TempDir::new();
             let project = dir.0.join("p.3mf");
-            linked_sample(&sample.join(format!("{name}.3mf")), &project);
-            know_only_a_part_that_is_gone(&project);
+            let from = sample.join(format!("{name}.3mf"));
+            let bound = name == "beside-the-linked-part";
+            if bound {
+                with_copy_of_a_part_the_slicer_refuses(&tool, &from, &project).await;
+            } else {
+                linked_sample(&from, &project);
+                know_only_a_part_that_is_gone(&project);
+            }
             let cache = dir.0.join("cache");
             let new = [new_mesh(&cache, "l_a", &sample.join("longer/part.stl")).await];
             let asked = update(&tool, &project, &new, &Answers::default()).await;
@@ -4035,10 +4143,12 @@ pub mod tests {
             let Outcome::Unsure { parts } = &asked.outcome else {
                 panic!("{name}: {asked:?}");
             };
-            let bound = name == "beside-the-linked-part";
-            assert_eq!(parts[0].same_name[0].bound, bound, "{name}");
+            assert!(
+                parts[0].same_name.iter().all(|n| n.bound == bound),
+                "{name}: {asked:?}"
+            );
             let waiting = parts[0].same_name.len();
-            assert_eq!(waiting, before.len() - usize::from(bound), "{name}");
+            assert_eq!(waiting, if bound { 1 } else { 2 }, "{name}: {asked:?}");
             let file = std::fs::read(&project).unwrap();
 
             let skip = Answers {
@@ -4723,7 +4833,7 @@ pub mod tests {
         assert_ne!(links[0].sig.as_deref(), Some("e:old"));
     }
 
-    /// Two calls, as the parts have other answers about moving: a part that only has
+    /// Two calls, as the links have other answers about moving: a part that only has
     /// the name in one, and a cut that changed a lot in the other.
     #[tokio::test]
     #[ignore = "needs onslicer-cli"]
@@ -4736,9 +4846,9 @@ pub mod tests {
         let cube = std::fs::read(sample.join("cube.stl")).unwrap();
         let from = sample.join("two-questions.3mf");
         with_other(&tool, &from, &shorter(&cube), &project, |text| {
-            // Without a guid, as an older version of the slicer saves it.
-            let (before, id) = text.rsplit_once(" uuid=\"").unwrap();
-            (before.to_string() + id.split_once('"').unwrap().1).replace("other.stl", "cube.stl")
+            // The linked cube has another name now, so only the name of the new one fits.
+            let text = text.replace("cube.stl", "spare.stl");
+            text.replace("other.stl", "cube.stl")
         })
         .await;
         rewrite(&project, LINK_ENTRY, |text| {
@@ -4753,7 +4863,6 @@ pub mod tests {
         ];
         let ask = async |answers: Answers| update(&tool, &project, &new, &answers).await.unwrap();
         let asked = ask(Answers::default()).await;
-        assert!(matches!(asked.outcome, Outcome::Moved { .. }), "{asked:?}");
         let answers = |when_unsure: Option<&str>, asked: &Updated| Answers {
             moves: [
                 ("l_0".into(), "stay".into()),
