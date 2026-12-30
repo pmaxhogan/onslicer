@@ -69,7 +69,7 @@ describe("an old cut that can be read in several ways", () => {
     expect(options?.map((o) => o.label)).toEqual([
       "cut at x = 1 - the likely one",
       "cut at x = 3",
-      "Leave this part as it is",
+      "Leave all parts from this file as they are",
     ]);
     expect(options?.map((o) => o.answers)).toEqual([
       { readings: [{ link: "l_bar", n: 1 }] },
@@ -252,6 +252,63 @@ describe("a body of a split part that may be another one now", () => {
   });
 });
 
+describe("a doubt that only the tool can put into words", () => {
+  const ask = (...parts: UnsurePart[]) => question({ kind: "unsure", parts });
+  const sizes = { sizeBefore: [1, 2, 3], sizeAfter: [4, 5, 6] };
+  const lid = {
+    ...unsure("lid"),
+    ...sizes,
+    reasons: ["cut-found-by-shape", "cut-large-change"],
+    said: ["lid_A has the shape of a piece of lid.stl.", "lid_B has it, too."],
+  };
+  const pin = { ...unsure("pin"), ...sizes, reasons: ["cut-large-change"], said: [] };
+  const rod = { ...unsure("rod"), reasons: ["cut-older-place"], said: ["As in an older version."] };
+
+  it("offers no update of parts that only have the shape of pieces", () => {
+    const asked = ask(lid);
+    expect(asked?.parts[0].lines).toEqual(lid.said);
+    expect(asked?.parts[0].compare).toBe(false);
+    expect(asked?.text).toContain("No answer here updates them");
+    expect(asked?.text).toContain("send the part again");
+    expect(asked?.choices).toEqual([
+      { label: "Leave this file as it is", answers: { leave: ["l_lid"] } },
+    ]);
+    // It is not in the next call, so nobody is asked twice.
+    expect(nextAnswers({}, asked!.choices[0].answers)).toMatchObject({ leave: ["l_lid"] });
+  });
+
+  it("is said in its words, with the careful answer first", () => {
+    const asked = ask(rod);
+    expect(asked?.parts[0].lines).toEqual(rod.said);
+    expect(asked?.text).not.toContain("You cut");
+    expect(asked?.choices.map((c) => [c.label, c.answers.whenUnsure])).toEqual([
+      ["Leave this file as it is", "skip"],
+      ["Update anyway", "apply"],
+    ]);
+  });
+
+  it("stands beside a cut that changed a lot", () => {
+    const asked = ask(pin, lid, rod);
+    expect(asked?.text).toContain("changed a lot");
+    expect(asked?.text).toContain("No answer here updates them");
+    expect(asked?.parts.map((p) => p.lines)).toEqual([
+      ["Before: 1 x 2 x 3 mm", "After: 4 x 5 x 6 mm"],
+      lid.said,
+      rod.said,
+    ]);
+    expect(asked?.parts.map((p) => p.compare)).toEqual([true, false, false]);
+    expect(asked?.choices.map((c) => c.label)).toEqual([
+      "Leave these files as they are",
+      "Update anyway",
+    ]);
+    // By what is in doubt, also when the tool has no words for it.
+    expect(ask({ ...rod, said: undefined })?.text).not.toContain("You cut");
+    // The part was not found in the new mesh at all.
+    const lost = ask({ ...pin, sizeAfter: [] }, lid);
+    expect(lost?.choices.map((c) => c.label)).toEqual(["Leave these files as they are"]);
+  });
+});
+
 describe("a part that only has the name of the linked one", () => {
   const part = (id: string, bound = false) => ({
     id,
@@ -315,65 +372,19 @@ describe("a part that only has the name of the linked one", () => {
     ]);
   });
 
-  describe("beside the linked part, with nothing else in doubt", () => {
-    const [here, gone] = [part("7a", true), part("9c")];
-    const asked = ask(
-      { ...lid, sameName: [here, { ...here, id: "7b", object: "plate" }], notNow: true },
-      { ...unsure("pin"), sameName: [gone], notNow: false },
-    )!;
-    const pick = (...chosen: RegExp[]) =>
-      chosen
-        .map((want, i) => asked.parts[i].options?.find((o) => want.test(o.label))?.answers ?? {})
-        .reduce(addAnswers, {});
-
-    it("can wait while the rest is updated, and does unless the user says yes", () => {
-      expect(asked.parts.map((p) => p.options?.map((o) => o.label))).toEqual([
-        ...[1, 2].map(() => [
-          "Not now: leave this one as it is and update the rest",
-          "Yes: update it and link it again",
-        ]),
-        ["Decide later: leave it as it is for now", "Yes: update it and link it again"],
-      ]);
-      expect(asked.parts.map((p) => p.options?.map((o) => o.first))).toEqual(
-        asked.parts.map(() => [true, false]),
-      );
-      const first = pick(/^Not now/, /^Not now/, /^Decide later/);
-      expect(notKept(asked, first)).toBeNull();
-      const sent = toSend(first);
-      expect(sent.whenUnsure).toBe("skip");
-      expect(sent.sameName).toEqual([]);
-      expect(sent.leave).toEqual(["l_pin"]);
-      expect(sent).not.toHaveProperty("notNow");
-      // It holds for the questions after it, too.
-      expect(nextAnswers(sent, { moves: { l_lid: "stay" } }).whenUnsure).toBe("skip");
-    });
-    it("is not left alone beside a yes about the same file", () => {
-      const both = pick(/^Yes/, /^Not now/, /^Yes/);
-      expect(notKept(asked, both)).toMatch(
-        /^lid in box, lid in plate: .*another part.*"Not now" for all of them/,
-      );
-      // Should it get there all the same, nothing of that file is sent.
-      const sent = toSend(both);
-      expect(sent.leave).toEqual(["l_lid"]);
-      expect(sent.sameName).toEqual([{ link: "l_pin", id: "9c" }]);
-      expect(sent).not.toHaveProperty("whenUnsure");
-      expect(notKept(asked, pick(/^Not now/, /^Not now/, /^Yes/))).toBeNull();
-      const yes = pick(/^Yes/, /^Yes/, /^Yes/);
-      expect(notKept(asked, yes)).toBeNull();
-      expect(toSend(yes)).not.toHaveProperty("whenUnsure");
-    });
-    it("updates the rest also when a yes was given to an earlier question", () => {
-      const before = {
-        sameName: [
-          { link: "l_lid", id: "5e" },
-          { link: "l_pin", id: "9c" },
-        ],
-      };
-      const next = nextAnswers(before, { notNow: ["l_lid"] });
-      expect(next.sameName).toEqual([{ link: "l_pin", id: "9c" }]);
-      expect(next.whenUnsure).toBe("skip");
-      expect(next.leave ?? []).toEqual([]);
-    });
+  it("holds back all from its file until every one has an answer, and says where a no goes", () => {
+    const here = part("7a", true);
+    const asked = ask({ ...lid, sameName: [here, { ...here, id: "7b", object: "plate" }] })!;
+    expect(asked.text).toContain("there you can answer No");
+    const labels = asked.parts.flatMap((p) => p.options?.map((o) => o.label) ?? []);
+    expect(labels.join()).not.toMatch(/the rest/);
+    const [first, second] = asked.parts.map((p) => p.options!.map((o) => o.answers));
+    const waits = toSend(addAnswers(first[0], second[0]));
+    expect(waits.leave).toEqual(["l_lid", "l_lid"]);
+    // "skip" would be for all other files, too.
+    expect(waits).not.toHaveProperty("whenUnsure");
+    expect(notKept(asked, addAnswers(first[1], second[0]))).toContain("nothing from the same file");
+    expect(notKept(asked, addAnswers(first[1], second[1]))).toBeNull();
   });
 
   it("is answered anew when it is asked again", () => {
@@ -465,7 +476,10 @@ describe("question", () => {
       "After: 30 x 20 x 9 mm",
       "41% of the old surface is still there",
     ]);
-    expect(asked?.choices.map((c) => c.label)).toEqual(["Skip this part", "Update anyway"]);
+    expect(asked?.choices.map((c) => c.label)).toEqual([
+      "Leave this file as it is",
+      "Update anyway",
+    ]);
     const lost = question({ kind: "unsure", parts: [{ ...part, sizeAfter: [], stayed: null }] });
     expect(lost?.parts[0].lines[1]).toBe("After: not known");
     expect(lost?.choices).toHaveLength(1);
@@ -485,7 +499,7 @@ describe("question", () => {
     const two = question({ kind: "unsure", parts: [...parts, { ...part, stayed: null }] });
     expect(two?.parts[1].lines).toHaveLength(2);
     expect(two?.choices[0]).toEqual({
-      label: "Skip these parts",
+      label: "Leave this file as it is",
       answers: { whenUnsure: "skip", leaveCut: ["l_a", "l_a"] },
     });
   });
@@ -667,7 +681,7 @@ describe("answers about parts of one file", () => {
       chosen
         .map((want, i) => ask(cut).parts[i].options?.find((o) => want.test(o.label))?.answers ?? {})
         .reduce(addAnswers, {});
-    const left = /^(Leave this part|Not the same)/;
+    const left = /^(Leave all|Not the same)/;
 
     it("a yes is taken when the cut is left as it is", () => {
       for (const cut of [stuck, known]) {

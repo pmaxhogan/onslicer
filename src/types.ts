@@ -345,8 +345,10 @@ export interface UnsurePart {
     sizeLinked: number[];
     bound: boolean;
   }[];
-  // All of `sameName` can wait while the rest is updated.
-  notNow?: boolean;
+  // All that is in doubt, in the tool's codes, and what it says about those that
+  // nothing else here describes. Only for closed projects.
+  reasons?: string[];
+  said?: string[];
   // How many of the projects from before an update are kept.
   backups?: number | null;
   sizeBefore: number[];

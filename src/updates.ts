@@ -32,8 +32,6 @@ export function updateKeys(projects: ProjectView[]): string[] {
 export interface Picked extends Answers {
   leaveCut?: string[];
   leaveSplit?: string[];
-  // Links whose `sameName` wait while the rest is updated.
-  notNow?: string[];
 }
 
 interface Option {
@@ -181,7 +179,7 @@ function readingOptions(part: UnsurePart): Option[] {
       ...(cuts ? { cut: cuts[i] } : {}),
     })),
     {
-      label: "Leave this part as it is",
+      label: "Leave all parts from this file as they are",
       answers: leaveCut(part),
       first: waits,
       ...(cuts ? { cut: { planes: [], sides: false } } : {}),
@@ -210,7 +208,7 @@ function sameOptions(part: UnsurePart): Option[] {
       first: false,
     },
     {
-      label: `Not the same: leave ${sameName?.length ? "the split parts" : "all parts from this file"} as they are`,
+      label: "Not the same: leave all parts from this file as they are",
       answers: { ...leaveCut(part), ...(sameName?.length ? { leaveSplit: [link] } : {}) },
       first: true,
     },
@@ -218,9 +216,9 @@ function sameOptions(part: UnsurePart): Option[] {
 }
 
 // One question for each part that only has the name of the linked one. Until
-// the user knows, everything from that file waits, or only these parts when nothing
-// else is in doubt (`notNow`). No label may say that such a part is left for good: an
-// update of the open project does not ask.
+// the user knows, everything from that file waits: the tool updates nothing of a link
+// while one of them is in doubt, also not the linked part itself. It takes no "no", but
+// the program that has the project open does.
 function namedParts(part: UnsurePart): Question["parts"] {
   const { link, meshFile, sameName = [] } = part;
   const cut = part.unclear || Boolean(part.replaced?.length);
@@ -239,17 +237,11 @@ function namedParts(part: UnsurePart): Question["parts"] {
           : "No other part in the project is linked to this one in Onshape.",
       ],
       options: [
-        part.notNow
-          ? {
-              label: "Not now: leave this one as it is and update the rest",
-              answers: { notNow: [link] },
-              first: true,
-            }
-          : {
-              label: `Decide later: leave ${all} for now`,
-              answers: { leave: [link] },
-              first: true,
-            },
+        {
+          label: `Decide later: leave ${all} for now`,
+          answers: { leave: [link] },
+          first: true,
+        },
         {
           label: "Yes: update it and link it again",
           answers: { sameName: [{ link, id }] },
@@ -267,13 +259,6 @@ function yesBesideSplit(all: Answers, more: Picked): string[] {
   const yes = new Set(all.sameName?.map((s) => s.link));
   const split = new Set([...(more.leaveSplit ?? []), ...Object.keys(all.samePart ?? {})]);
   return (more.leaveCut ?? []).filter((link) => yes.has(link) && split.has(link));
-}
-
-// Files with a yes about one part and "Not now" about another one. Parts that share a
-// mesh cannot get different answers, and nothing here says which ones do.
-function yesBesideNotNow(all: Picked): string[] {
-  const yes = new Set(all.sameName?.map((s) => s.link));
-  return [...new Set(all.notNow)].filter((link) => yes.has(link));
 }
 
 // Why the answers cannot be taken like that, if so.
@@ -296,13 +281,6 @@ export function notKept(asked: Question, picked: Picked): string | null {
       "for now. Otherwise answer for all of them."
     );
   }
-  const some = of(yesBesideNotNow(picked));
-  if (some.length) {
-    return (
-      `${names(some)}: these have the same name, so one answer goes for all of them. ` +
-      'If one is another part, or you are not sure, choose "Not now" for all of them.'
-    );
-  }
   const mixed = of(yesBesideSplit(picked, picked));
   if (!mixed.length) return null;
   const named = mixed.filter((p) => p.options?.some((o) => o.answers.sameName));
@@ -316,13 +294,10 @@ export function notKept(asked: Question, picked: Picked): string | null {
 // The answers in the tool's words. A yes is kept also when the tool skips
 // the cut of the same file. "skip" holds for the whole update: another cut that
 // changed a lot is then left as it is, too, and asked about at the next one.
-export function toSend({ leaveCut = [], leaveSplit, notNow = [], ...answers }: Picked): Answers {
-  const wait = [
-    ...yesBesideSplit(answers, { leaveCut, leaveSplit }),
-    ...yesBesideNotNow({ ...answers, notNow }),
-  ];
+export function toSend({ leaveCut = [], leaveSplit, ...answers }: Picked): Answers {
+  const wait = yesBesideSplit(answers, { leaveCut, leaveSplit });
   const leave = [...(answers.leave ?? []), ...wait];
-  const skips = [...leaveCut, ...notNow].some((link) => !leave.includes(link));
+  const skips = leaveCut.some((link) => !leave.includes(link));
   return {
     ...answers,
     ...(wait.length
@@ -344,7 +319,6 @@ export function skippedYes(all: Answers, more: Picked): string | null {
 export function addAnswers(all: Picked, more: Picked): Picked {
   const leaveCut = [...(all.leaveCut ?? []), ...(more.leaveCut ?? [])];
   const leaveSplit = [...(all.leaveSplit ?? []), ...(more.leaveSplit ?? [])];
-  const notNow = [...(all.notNow ?? []), ...(more.notNow ?? [])];
   return {
     ...all,
     ...more,
@@ -355,14 +329,13 @@ export function addAnswers(all: Picked, more: Picked): Picked {
     ...(all.moves || more.moves ? { moves: { ...all.moves, ...more.moves } } : {}),
     ...(leaveCut.length ? { leaveCut } : {}),
     ...(leaveSplit.length ? { leaveSplit } : {}),
-    ...(notNow.length ? { notNow } : {}),
   };
 }
 
 // The same with the answers to the next question: when it is about the same
 // names again, the ones from before were for something that has changed.
 export function nextAnswers(all: Answers, more: Picked): Answers {
-  const again = new Set([...(more.sameName ?? []).map((s) => s.link), ...(more.notNow ?? [])]);
+  const again = new Set((more.sameName ?? []).map((s) => s.link));
   const before = all.sameName?.filter((s) => !again.has(s.link));
   return toSend(addAnswers({ ...all, sameName: before }, more));
 }
@@ -436,6 +409,71 @@ function movedQuestion(moved: MovedPart[], oneAnswer: boolean): Question {
   };
 }
 
+const ONLY_SHAPE = "cut-found-by-shape";
+const LARGE = "cut-large-change";
+// Those of which only the tool can say what is in doubt (`said`).
+const SAID = ["cut-older-place", ONLY_SHAPE];
+
+// The tool leaves all of a link when anything of it is left.
+const leaveFiles = (files: number): string =>
+  files > 1 ? "Leave these files as they are" : "Leave this file as it is";
+
+// Doubts that only the tool can put into words (`said`), also beside a cut that changed a
+// lot. One answer goes for all: "apply" or "skip". Neither updates a part that only has the
+// shape of a piece.
+function saidQuestion(parts: UnsurePart[], skip: Question["choices"][number]): Question {
+  const has = (p: UnsurePart, code: string) => Boolean(p.reasons?.includes(code));
+  const shape = parts.filter((p) => has(p, ONLY_SHAPE));
+  const others = parts.filter((p) => !has(p, ONLY_SHAPE));
+  const large = others.some((p) => has(p, LARGE));
+  const text = [
+    ...(others.length
+      ? [
+          (large
+            ? "You cut a part in the slicer, and it changed a lot in Onshape since. The cuts may " +
+              "end up in the wrong place. "
+            : "") + "Look at what is in doubt before you update.",
+        ]
+      : []),
+    ...(shape.length
+      ? [
+          "Some parts only have the shape of a piece of a linked part. No answer here updates " +
+            "them, nor anything else from the same file. Open the project in the slicer and " +
+            "update it there: it asks you whether they are pieces. Or delete them, save, and " +
+            "send the part again.",
+        ]
+      : []),
+  ];
+  return {
+    text: text.join("\n\n"),
+    pictures: NOT_PROJECT,
+    parts: parts.map((p) => {
+      const sizes = has(p, LARGE) && !has(p, ONLY_SHAPE);
+      return {
+        name: partName(p.meshFile),
+        ...(p.link ? { link: p.link, compare: sizes && p.sizeAfter.length > 0 } : {}),
+        lines: [
+          ...(p.said ?? []),
+          ...(sizes ? [`Before: ${size(p.sizeBefore)}`, `After: ${size(p.sizeAfter)}`] : []),
+        ],
+      };
+    }),
+    choices: others.length
+      ? [
+          skip,
+          ...(others.some((p) => !has(p, LARGE) || p.sizeAfter.length)
+            ? [{ label: "Update anyway", answers: { whenUnsure: "apply" as const } }]
+            : []),
+        ]
+      : [
+          {
+            label: leaveFiles(parts.length),
+            answers: { leave: parts.map((p) => p.link) },
+          },
+        ],
+  };
+}
+
 // What the user has to decide before the update can go on, if anything. The
 // first choice is the careful one. The program around the page takes only one
 // answer for all moved parts (`oneAnswer`).
@@ -455,7 +493,8 @@ export function question(outcome: Outcome, oneAnswer = false): Question | null {
       "after a large change? If not, delete the old one in the slicer and update again.";
     const name =
       "A part here has the name of a linked part, but nothing else says that it is that part. " +
-      "Is it?";
+      "Is it? If it is another part, open the project in the slicer and update it there: " +
+      "there you can answer No.";
     const kept = parts.find((p) => p.backups)?.backups;
     const wayBack =
       " A yes cannot be undone here, but the project from before is kept beside it, in " +
@@ -503,8 +542,11 @@ export function question(outcome: Outcome, oneAnswer = false): Question | null {
     const many = outcome.parts.length > 1;
     // With a code the program around the page asks the rest itself, after "apply".
     const asks = (p: UnsurePart) => Boolean(p.code);
+    // The program around the page asks about single parts, and says itself what it left.
+    const fromHost = outcome.parts.some((p) => p.message || asks(p));
+    const files = new Set(outcome.parts.map((p) => p.link)).size;
     const skip = {
-      label: many ? "Skip these parts" : "Skip this part",
+      label: fromHost ? (many ? "Skip these parts" : "Skip this part") : leaveFiles(files),
       answers: { whenUnsure: "skip" as const, leaveCut: outcome.parts.map((p) => p.link) },
     };
     const apply = (label: string) => ({ label, answers: { whenUnsure: "apply" as const } });
@@ -518,6 +560,8 @@ export function question(outcome: Outcome, oneAnswer = false): Question | null {
         choices: [skip, apply("Continue")],
       };
     }
+    if (outcome.parts.some((p) => p.reasons?.some((r) => SAID.includes(r))))
+      return saidQuestion(outcome.parts, skip);
     // The program around the page asks once for all parts of a file, and its numbers
     // can be those of another one than its text is about. So never both, and no
     // picture either.
