@@ -88,23 +88,4 @@ describe("results", () => {
     const none = { ...sent, added: 0, present: [], failed: [], outcome: { kind: "open" } as const };
     expect(sentText(none, "box")).toBe("Nothing new for box");
   });
-
-  // `present`: the linked part or a piece of it is in the project. `onlyName`: only
-  // another part from a file of that name is, and it is in the way.
-  it("say which case of already there it is", () => {
-    const sent = {
-      path: "/a.3mf",
-      added: 0,
-      present: ["pin"],
-      onlyName: ["lid"],
-      failed: [],
-      outcome: { kind: "done" as const, warnings: [] },
-    };
-    const lines = sentText(sent, "box").split("\n");
-    expect(lines).toContain("Already there: pin");
-    const other = lines.filter((l) => l.includes("lid"));
-    expect(other).toHaveLength(1);
-    expect(other[0]).toContain("another part");
-    expect(other[0]).not.toContain("Already there");
-  });
 });

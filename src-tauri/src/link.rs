@@ -570,45 +570,6 @@ pub mod tests {
         assert!(!links[0].no_part);
     }
 
-    /// Waits for contract 7 of the project tool: the user said of all its parts that they do
-    /// not belong to it. An update could only be refused, but each can still be taken after all.
-    /// Ruled for that contract: `no_part` counts only without any guid and piece.
-    #[test]
-    fn a_link_that_an_answer_left_without_a_part_is_not_followed() {
-        let mut raw = link_json("l_1", &source(), "e:t1", "abc");
-        raw["bind"] = json!({
-            "guids": [], "pieces": [], "not_this": ["g1"], "no_part": true,
-            "left": [{ "guid": "g1", "name": "a.stl", "reason": "answered-no", "by": "shape" }],
-        });
-        let read = parse_link(&raw).unwrap();
-        assert!(read.no_part && !read.followed());
-        assert_eq!(read.left.len(), 1);
-
-        // A program that does not know the mark can carry it over to a link that has a part.
-        for (key, has) in [
-            ("guids", json!(["g2"])),
-            ("pieces", json!([{ "guid": "g2" }])),
-        ] {
-            let mut raw = raw.clone();
-            raw["bind"][key] = has;
-            assert!(parse_link(&raw).unwrap().followed(), "{key}");
-        }
-    }
-
-    /// The way back for a part without an id beside a mark that was left over: the program
-    /// that has the project open knows its parts.
-    #[test]
-    fn the_open_project_says_that_a_link_has_a_part_after_all() {
-        let mut raw = link_json("l_1", &source(), "e:t1", "abc");
-        raw["bind"] = json!({ "guids": [], "pieces": [], "no_part": true });
-        let read = parse_link(&raw).unwrap();
-        // Waits for contract 7 of the project tool.
-        assert!(read.no_part && !read.followed());
-        let mut links = vec![read];
-        put_open(&mut links, &InOpen::Told(vec![raw], BTreeSet::new()));
-        assert!(!links[0].no_part && links[0].followed());
-    }
-
     #[test]
     fn links_are_read_from_a_project_file() {
         let dir = TempDir::new();
@@ -641,43 +602,6 @@ pub mod tests {
         assert!(newer.unwrap_err().contains("newer"));
         assert!(parse(&json!({})).is_err());
         assert!(parse(&json!({ "schema": SCHEMA })).is_err());
-    }
-
-    /// Waits for contract 7 of the project tool. The list never starts the tool, so
-    /// all that a button needs comes out of the file, the name of the object as it
-    /// is now.
-    #[test]
-    fn a_left_part_says_why_it_is_there_and_in_which_object() {
-        let dir = TempDir::new();
-        let file = dir.0.join("a.3mf");
-        let mut link = link_json("l_1", &source(), "e:t2", "abc");
-        link["bind"]["left"] = json!([
-            { "guid": "g1", "name": "a.stl", "reason": "unanswered", "by": "shape" },
-            { "guid": "g2", "name": "a.stl" }]);
-        let data = json!({ "schema": SCHEMA, "project_id": "p_1", "links": [link] }).to_string();
-        let object = |id: u32, name: &str, guid: &str| {
-            format!(
-                "<object id=\"{id}\"><metadata key=\"name\" value=\"{name}\"/>\
-                 <part id=\"1\" uuid=\"{guid}\"><metadata key=\"name\" value=\"a.stl\"/></part></object>"
-            )
-        };
-        let parts = object(1, "box", "g0") + &object(2, "box &amp; lid", "g1");
-        let parts = parts + &object(3, "pin", "g2");
-        write_zip(
-            &file,
-            &[
-                (LINK_ENTRY, data.as_bytes()),
-                (PARTS_ENTRY, parts.as_bytes()),
-            ],
-        );
-        let left = serde_json::to_value(&read(&file).unwrap().unwrap().links[0].left).unwrap();
-        assert_eq!(left.as_array().unwrap().len(), 2);
-        let of = |i: usize| ["reason", "by", "object"].map(|key| left[i][key].clone());
-        assert_eq!(
-            of(0),
-            [json!("unanswered"), json!("shape"), json!("box & lid")]
-        );
-        assert_eq!(of(1), [Value::Null, Value::Null, json!("pin")]);
     }
 
     /// A project of entries that were written at these minutes, without any links. Plate

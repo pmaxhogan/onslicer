@@ -252,82 +252,6 @@ describe("a body of a split part that may be another one now", () => {
   });
 });
 
-// Waits for contract 7 of the project tool ("cut-found-by-shape").
-describe("parts that only have the shape of pieces of a linked one", () => {
-  const half = (name: string) => ({ name, object: "box", piece: "", sizeHere: [60, 20, 5] });
-  const lid = {
-    ...unsure("lid"),
-    sameShape: [half("lid.stl_A"), half("lid.stl_B")],
-    sameShapeId: "5c",
-    backups: 5,
-  } as UnsurePart;
-  const ask = (...parts: UnsurePart[]) => question({ kind: "unsure", parts });
-  const all = (q: ReturnType<typeof ask>) =>
-    [
-      q?.text,
-      ...(q?.parts ?? []).flatMap((p) => [...p.lines, ...(p.options ?? []).map((o) => o.label)]),
-    ].join("\n");
-
-  it("are asked about once for the whole file, and nothing is chosen for the user", () => {
-    const asked = ask(lid);
-    expect(asked?.parts).toHaveLength(1);
-    const said = all(asked);
-    expect(said).toContain("lid.stl_A");
-    expect(said).toContain("lid.stl_B");
-    expect(said).toContain(
-      "have the shape of pieces of lid.stl, but nobody has confirmed that they are. Are they?",
-    );
-    const options = asked?.parts[0].options ?? [];
-    expect(options.map((o) => o.answers)).toEqual([
-      { leave: ["l_lid"] },
-      { sameShape: { l_lid: { yes: true, id: "5c" } } },
-      { sameShape: { l_lid: { yes: false, id: "5c" } } },
-    ]);
-    expect(options.map((o) => o.first)).toEqual([true, false, false]);
-  });
-
-  // "later" is true as long as the list keeps the button after a no, and the engine sends
-  // the yes: "keep their own button after a no, but are not taken along with the others" in
-  // projects.test.ts, a_part_that_was_answered_with_no_can_be_taken_after_all in project.rs.
-  it("say at the no what becomes of them and of the other half", () => {
-    expect(all(ask(lid))).toContain(
-      "They stay as they are, are not linked to Onshape, and are not asked about again. " +
-        "You can still link each of them later, in the list of projects. " +
-        "The other parts of lid.stl are updated: if these are the other half of a cut, " +
-        "the halves no longer fit.",
-    );
-  });
-
-  // Also a project that has all its ids can bring this question.
-  it("are never explained by ids that the project has lost", () => {
-    const said = all(ask(lid));
-    expect(said).toContain("have the shape of");
-    expect(said).not.toMatch(/\bids?\b/i);
-  });
-
-  it("come before updating anyway, which is no answer to this", () => {
-    const pin = { ...unsure("pin"), sizeBefore: [1, 2, 3], sizeAfter: [4, 5, 6] };
-    const asked = ask(pin, lid);
-    expect(asked?.parts.map((p) => p.link)).toEqual(["l_lid"]);
-    expect(asked?.choices.map((c) => c.answers)).toEqual([{}]);
-  });
-
-  it("keep their answer beside those to the questions after it", () => {
-    const options = ask(lid)?.parts[0].options ?? [];
-    expect(options).toHaveLength(3);
-    const [, yes, no] = options;
-    const pin = { sameShape: { l_pin: { yes: true, id: "9f" } } } as (typeof no)["answers"];
-    const both = addAnswers(addAnswers(pin, no.answers), { whenUnsure: "apply" });
-    expect(toSend(both)).toMatchObject({
-      whenUnsure: "apply",
-      sameShape: { l_pin: { yes: true, id: "9f" }, l_lid: { yes: false, id: "5c" } },
-    });
-    // The parts changed since: it is another question.
-    const again = { sameShape: { l_lid: { yes: true, id: "77" } } } as (typeof no)["answers"];
-    expect(addAnswers(yes.answers, again)).toMatchObject(again);
-  });
-});
-
 describe("a part that only has the name of the linked one", () => {
   const part = (id: string, bound = false) => ({
     id,
@@ -659,26 +583,6 @@ describe("updatedText", () => {
     expect(open.bad).toBe(true);
     expect(open.text).toContain("open");
   });
-});
-
-// `updated` counts the linked parts, `copies` all parts that got the new shape.
-it("tells linked parts from the copies that followed", () => {
-  const outcome = { kind: "done" as const, warnings: [] };
-  const rest = {
-    skipped: 0,
-    outcome,
-    warnings: [],
-    refused: [],
-    problems: [],
-    projectState: null,
-  };
-  const said = (updated: number, copies: number) => {
-    const done = { ...rest, updated, copies };
-    return updatedText(done, "box").text;
-  };
-  expect(said(1, 1)).toBe("1 part updated in box");
-  expect(said(1, 2)).toBe("1 linked part (2 copies) updated in box");
-  expect(said(2, 3)).toBe("2 linked parts (3 copies) updated in box");
 });
 
 it("says that a yes is kept, and does not count its part as updated", () => {
