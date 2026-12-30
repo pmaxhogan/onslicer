@@ -4024,20 +4024,16 @@ pub mod tests {
         }
     }
 
-    /// The same when the linked part got the new mesh by hand in the slicer.
+    /// One part got the new mesh by hand in the slicer. That does not tell whether the other
+    /// one is the linked part, so the user is asked about it, and nothing is written.
     #[tokio::test]
     #[ignore = "needs onslicer-cli"]
-    async fn the_real_tool_knows_the_linked_part_by_the_new_mesh() {
+    async fn the_real_tool_asks_about_a_part_beside_one_with_the_new_mesh() {
         let tool = crate::tool::Cli::find().unwrap();
         let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap()).join("same-name");
         let longer = sample.join("longer/part.stl");
         // The other part has a guid, or none: then the engine names it by its place.
-        for (answers, has_guid) in [
-            (Answers::default(), true),
-            (Answers::default(), false),
-            (Answers::careful(), true),
-            (Answers::careful(), false),
-        ] {
+        for has_guid in [true, false] {
             let dir = TempDir::new();
             let (project, cache) = (dir.0.join("p.3mf"), dir.0.join("cache"));
             let mesh = std::fs::read(&longer).unwrap();
@@ -4049,24 +4045,56 @@ pub mod tests {
                     text.replace(" uuid=\"guid-other0-0\"", "")
                 });
             }
+            // The mesh of the added part is of no link, so any call would clean it away.
+            rewrite_all(&project, |at, bytes| {
+                (at != "Auxiliaries/Onshape/src/other.stl").then_some(bytes)
+            });
             know_only_a_part_that_is_gone(&project);
             assert_eq!(widths(&tool, &project).await, [36.0, 52.0]);
             let new = [new_mesh(&cache, "l_a", &longer).await];
-            let done = update(&tool, &project, &new, &answers).await.unwrap();
-            assert_eq!(widths(&tool, &project).await, [36.0, 52.0], "{done:?}");
-            assert_left_and_named(&done);
-            assert_eq!(done.skipped, 0, "{done:?}");
-            let link = &linked(&project).links[0];
-            let taken = new[0].part.pinned.export.sig.as_str();
-            assert_eq!(link.sig.as_deref(), Some(taken));
+            let before = std::fs::read(&project).unwrap();
+            let ask = async |answers: Answers| {
+                let done = update(&tool, &project, &new, &answers).await;
+                done.unwrap()
+            };
+            let asked = ask(Answers::default()).await;
+            assert!(std::fs::read(&project).unwrap() == before, "{asked:?}");
+            let Outcome::Unsure { parts } = &asked.outcome else {
+                panic!("{asked:?}");
+            };
+            // All that the page shows about it.
+            let [part] = &parts[..] else {
+                panic!("{asked:?}");
+            };
+            assert_eq!(part.reasons, ["same-name-other-shape"], "{asked:?}");
+            let [named] = &part.same_name[..] else {
+                panic!("{asked:?}");
+            };
+            assert_eq!(
+                (named.name.as_str(), named.object.as_str(), named.bound),
+                ("part.stl", "other0", false)
+            );
+            assert_eq!((named.size_here[0], named.size_linked[0]), (36.0, 40.0));
 
-            // The link knows its part from now on.
-            let new = [new_mesh(&cache, "l_a", &sample.join("../part.stl")).await];
-            let done = update(&tool, &project, &new, &answers).await.unwrap();
-            assert_left_and_named(&done);
+            // Without a user it stays as it is, and the question stays.
+            let left = ask(Answers::careful()).await;
+            assert_eq!((left.updated, left.skipped), (0, 1), "{left:?}");
+            assert!(!left.warnings.is_empty(), "{left:?}");
+            assert!(std::fs::read(&project).unwrap() == before, "{left:?}");
+            assert_eq!(ask(Answers::default()).await.outcome, asked.outcome);
+
+            let yes = Told {
+                link: "l_a".into(),
+                id: named.id.clone(),
+            };
+            let done = ask(Answers {
+                same_name: vec![yes],
+                project_state: asked.project_state.clone(),
+                ..Answers::default()
+            })
+            .await;
             assert_eq!((done.updated, done.skipped), (1, 0), "{done:?}");
-            let now = widths(&tool, &project).await;
-            assert!(now[0] == 36.0 && now[1] != 52.0, "{now:?}");
+            assert_eq!(widths(&tool, &project).await, [52.0, 52.0]);
         }
     }
 
