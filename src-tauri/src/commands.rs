@@ -562,7 +562,7 @@ pub async fn untrack_export(app: AppHandle, key: String) -> Result<(), String> {
 pub async fn open_exports(app: AppHandle) -> Result<(), String> {
     let dir = data::exports_dir(&app)?;
     let program = if cfg!(windows) { "explorer" } else { "open" };
-    std::process::Command::new(program)
+    crate::plain_log::quiet(program)
         .arg(&dir)
         .spawn()
         .map(|_| ())

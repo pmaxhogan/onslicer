@@ -148,12 +148,12 @@ pub fn reveal(file: &Path) -> Result<(), String> {
         use std::os::windows::process::CommandExt;
         // Explorer wants the quotes around the path only, not around the
         // whole argument. A Windows path cannot contain a quote.
-        std::process::Command::new("explorer")
+        crate::plain_log::quiet("explorer")
             .raw_arg(format!("/select,\"{}\"", file.display()))
             .spawn()
     };
     #[cfg(not(windows))]
-    let started = std::process::Command::new("/usr/bin/open")
+    let started = crate::plain_log::quiet("/usr/bin/open")
         .arg("-R")
         .arg(file)
         .spawn();

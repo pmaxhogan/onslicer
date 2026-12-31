@@ -6,8 +6,10 @@
 //! The program around the engine has the same rule for its own log.
 
 use std::backtrace::Backtrace;
+use std::ffi::OsStr;
 use std::fmt::Arguments;
 use std::io::Write;
+use std::process::{Command, Stdio};
 
 /// `eprintln!`, with the names taken out (`without_names`).
 macro_rules! say {
@@ -31,6 +33,13 @@ pub fn mask_panics() {
             say!("stack backtrace:\n{}", Backtrace::force_capture());
         }
     }));
+}
+
+/// A program whose error output is not kept: it would go into the same file as ours, as it is.
+pub fn quiet(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.stderr(Stdio::null());
+    command
 }
 
 fn home_folder() -> String {
@@ -169,7 +178,7 @@ pub fn without_names(text: &str, home: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::{Command, Output};
+    use std::process::Output;
     use std::time::{Duration, Instant};
 
     const ROLE: &str = "ONSLICER_PLAIN_LOG_TEST";
@@ -208,6 +217,14 @@ mod tests {
     fn the_other_run() {
         match std::env::var(ROLE).as_deref() {
             Ok("line") => say!("{}", file_error()),
+            Ok("child") => {
+                let mut child = quiet(std::env::current_exe().unwrap());
+                child
+                    .args(["plain_log::tests::the_other_run", "--exact", "--ignored"])
+                    .args(["--nocapture", "--test-threads=1"])
+                    .env(ROLE, "line");
+                assert!(child.status().unwrap().success());
+            }
             Ok("panic") => {
                 mask_panics();
                 panic!("{}", file_error());
@@ -248,6 +265,13 @@ mod tests {
         let code = include_str!("lib.rs");
         let at = |part: &str| code.find(part).unwrap();
         assert!(at("plain_log::mask_panics();") < at("match embedded_mode()"));
+    }
+
+    #[test]
+    fn a_quiet_program_writes_nothing_to_the_error_output() {
+        let (out, text) = again("child");
+        assert!(out.status.success(), "{text}");
+        assert_eq!(text, "");
     }
 
     #[test]
