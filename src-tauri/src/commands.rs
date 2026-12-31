@@ -394,7 +394,7 @@ pub async fn send_to_project(
             let written = project::create(tool, &library, name, template, &parts, layout).await?;
             if let Some(path) = &written.path {
                 if let Err(e) = library::know(&app, path).await {
-                    eprintln!("a new project counts as somebody else's: {e}");
+                    say!("a new project counts as somebody else's: {e}");
                 }
             }
             written

@@ -490,7 +490,7 @@ pub async fn run(app: AppHandle) {
     let mut shown = None;
     loop {
         let idle = idle(&app).await.unwrap_or_else(|e| {
-            eprintln!("cannot look for changes: {e}");
+            say!("cannot look for changes: {e}");
             Some("Cannot read the settings or projects.")
         });
         let now = Instant::now();

@@ -292,7 +292,7 @@ async fn listen(port: u16, receive: Receive, problem: impl Fn(Option<String>) + 
                 Err(e) if ip.is_ipv6() && not_there(&e) => {}
                 Err(e) => {
                     if !said {
-                        eprintln!("not listening for Onshape's menu item on {ip} port {port}: {e}");
+                        say!("not listening for Onshape's menu item on {ip} port {port}: {e}");
                     }
                     taken.push(ip);
                 }

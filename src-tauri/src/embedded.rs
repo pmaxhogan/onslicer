@@ -212,7 +212,7 @@ impl Embedded {
         let open = slot.open.is_some_and(|heard| now < heard + PICK_TIMEOUT);
         if open || slot.not_before.is_some_and(|t| now < t) {
             if !slot.said {
-                eprintln!("dropped what the menu item sent: too soon after the one before");
+                say!("dropped what the menu item sent: too soon after the one before");
             }
             slot.said = true;
             return if open {
@@ -327,7 +327,7 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
             Ok(listener) => server::serve(listener, &token, engine).await,
             Err(e) => Err(e),
         };
-        eprintln!("server stopped: {served:?}");
+        say!("server stopped: {served:?}");
         std::process::exit(1);
     });
     let ready = json!({
@@ -359,7 +359,7 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
     let page = app.clone();
     tauri::async_runtime::spawn(async move {
         if let Some(problem) = tool::problem(tool::Cli::find()).await {
-            eprintln!("{problem}");
+            say!("{problem}");
             page.state::<Embedded>().tool_problem(Some(problem));
         }
     });

@@ -419,7 +419,7 @@ impl Onshape {
                 self.count_request(app);
             }
             if let Some(left) = remaining(res.headers()).filter(|l| onshape && *l < FEW_LEFT) {
-                eprintln!("Onshape takes {left} more requests for now");
+                say!("Onshape takes {left} more requests for now");
             }
             if let Some(action) = waf::action(&res) {
                 if !onshape {

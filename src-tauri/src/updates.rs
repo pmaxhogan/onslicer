@@ -94,7 +94,7 @@ pub async fn locate(
     }
     if found != before {
         if let Err(e) = data::write_json(&found_path(dir), &found).await {
-            eprintln!("{e}");
+            say!("{e}");
         }
     }
     out

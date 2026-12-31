@@ -444,7 +444,7 @@ impl Auth {
         match (self.write)(account, value) {
             // Signed in all the same, until the program ends.
             Err(e) if account == SESSION && value.is_some() => {
-                eprintln!("the Onshape session is kept in memory only: {e}");
+                say!("the Onshape session is kept in memory only: {e}");
             }
             result => result?,
         }

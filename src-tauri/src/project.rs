@@ -340,7 +340,7 @@ impl Swap {
                 .map_err(|e| e.to_string()),
         };
         if let Err(e) = undone {
-            eprintln!("cannot put {} back: {e}", self.file.display());
+            say!("cannot put {} back: {e}", self.file.display());
         }
     }
 }

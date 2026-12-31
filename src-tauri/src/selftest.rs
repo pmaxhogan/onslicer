@@ -106,7 +106,7 @@ async fn isolated_steps(app: &AppHandle, out: &mut Vec<Step>) -> Result<(), Stri
         .map_err(|e| format!("cannot prepare {}: {e}", scratch.display()))?;
     let res = steps(app, out).await;
     if let Err(e) = remove_dir(&scratch) {
-        eprintln!("selftest: cannot remove {}: {e}", scratch.display());
+        say!("selftest: cannot remove {}: {e}", scratch.display());
     }
     let after = user_files(&real).map_err(|e| format!("cannot read {}: {e}", real.display()))?;
     out.push(Step {
@@ -170,13 +170,13 @@ pub async fn run_and_exit(app: AppHandle) {
     let _ = stdout.flush();
     let mut code = if report.ok { 0 } else { 1 };
     if let Err(e) = write_result(&app, &report) {
-        eprintln!("selftest: {e}");
+        say!("selftest: {e}");
         code = 1;
     }
     // The call counter autosaves on a debounce that exiting now would cut short.
     if report.api_calls > 0 {
         if let Err(e) = settings::flush(&app) {
-            eprintln!("selftest: {e}");
+            say!("selftest: {e}");
         }
     }
     std::process::exit(code);

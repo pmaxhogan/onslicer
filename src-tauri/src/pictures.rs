@@ -42,7 +42,7 @@ pub async fn kept_or_asked<S: Future<Output = Result<(), String>>>(
     };
     // It can be shown all the same, and may have cost a call.
     if let Err(e) = store(bytes.clone()).await {
-        eprintln!("cannot keep a picture: {e}");
+        say!("cannot keep a picture: {e}");
     }
     Ok(Some(bytes))
 }
