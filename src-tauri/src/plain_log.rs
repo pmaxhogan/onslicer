@@ -24,7 +24,7 @@ pub fn say(line: Arguments) {
     let _ = writeln!(std::io::stderr().lock(), "{line}");
 }
 
-/// Makes a panic say the same as before, without the names.
+/// Makes a panic say what happened and where, without the names.
 pub fn mask_panics() {
     std::panic::set_hook(Box::new(|panic| {
         let thread = std::thread::current();
@@ -272,6 +272,23 @@ mod tests {
         let (out, text) = again("child");
         assert!(out.status.success(), "{text}");
         assert_eq!(text, "");
+        // Both runs have run their test.
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(said.matches("1 passed").count(), 2, "{said}");
+    }
+
+    #[test]
+    fn the_file_manager_is_started_quietly() {
+        let body = |code: &'static str, function: &str| {
+            let start = &code[code.find(function).unwrap()..];
+            &start[..start.find("\n}\n").unwrap()]
+        };
+        let reveal = body(include_str!("slicers.rs"), "pub fn reveal(");
+        let open = body(include_str!("commands.rs"), "pub async fn open_exports(");
+        for (code, starts) in [(reveal, 2), (open, 1)] {
+            assert_eq!(code.matches("plain_log::quiet(").count(), starts, "{code}");
+            assert!(!code.contains("Command::new("), "{code}");
+        }
     }
 
     #[test]
@@ -443,6 +460,14 @@ mod tests {
         ] {
             assert_eq!(without_names(text, home), clean, "{text}");
         }
+    }
+
+    #[test]
+    fn a_name_is_taken_out_as_a_whole() {
+        // "_" and "%" are part of a name.
+        assert_eq!(without_names("bob_smith@example.com", ""), "*");
+        assert_eq!(without_names("b%20o@example.com", ""), "*");
+        assert_eq!(without_names("/data/bob_x/a", "/data/bob"), "/data/bob_x/a");
     }
 
     #[test]
