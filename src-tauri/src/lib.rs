@@ -72,6 +72,7 @@ fn embedded_mode() -> Result<Option<embedded::Embedded>, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    plain_log::mask_panics();
     let embedded = match embedded_mode() {
         Ok(embedded) => embedded,
         Err(e) => {

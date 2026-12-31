@@ -5,6 +5,7 @@
 //! "Users" or "home", or looks like an address: "icon@2x.png" does, "part@0.2mm.3mf" does not.
 //! The program around the engine has the same rule for its own log.
 
+use std::backtrace::Backtrace;
 use std::fmt::Arguments;
 use std::io::Write;
 
@@ -19,6 +20,17 @@ pub fn say(line: Arguments) {
     let line = without_names(&line.to_string(), &home_folder());
     // Nothing is left to tell it to when this fails.
     let _ = writeln!(std::io::stderr().lock(), "{line}");
+}
+
+/// Makes a panic say the same as before, without the names.
+pub fn mask_panics() {
+    std::panic::set_hook(Box::new(|panic| {
+        let thread = std::thread::current();
+        say!("thread '{}' {panic}", thread.name().unwrap_or("<unnamed>"));
+        if std::env::var_os("RUST_BACKTRACE").is_some_and(|v| v != "0") {
+            say!("stack backtrace:\n{}", Backtrace::force_capture());
+        }
+    }));
 }
 
 fn home_folder() -> String {
@@ -194,8 +206,13 @@ mod tests {
     #[test]
     #[ignore = "run by the tests that read its error output"]
     fn the_other_run() {
-        if std::env::var(ROLE).as_deref() == Ok("line") {
-            say!("{}", file_error());
+        match std::env::var(ROLE).as_deref() {
+            Ok("line") => say!("{}", file_error()),
+            Ok("panic") => {
+                mask_panics();
+                panic!("{}", file_error());
+            }
+            _ => {}
         }
     }
 
@@ -208,6 +225,29 @@ mod tests {
         // The rest still says what is wrong.
         assert!(text.contains("onslicer-is-not-here"), "{text}");
         assert!(text.starts_with("cannot read ~"), "{text}");
+    }
+
+    #[test]
+    fn a_panic_has_no_names_and_ends_the_run_as_before() {
+        let (out, text) = again("panic");
+        assert_eq!(out.status.code(), Some(101), "{text}");
+        assert!(!text.contains("made.up"), "{text}");
+        assert!(!text.contains("1234567890"), "{text}");
+        // The thread, the place and the message.
+        assert!(
+            text.starts_with("thread 'plain_log::tests::the_other_run' panicked at src"),
+            "{text}"
+        );
+        assert!(text.contains("plain_log.rs:"), "{text}");
+        assert!(text.contains("cannot read ~"), "{text}");
+        assert!(!text.contains("stack backtrace"), "{text}");
+    }
+
+    #[test]
+    fn the_program_masks_panics_before_anything_else() {
+        let code = include_str!("lib.rs");
+        let at = |part: &str| code.find(part).unwrap();
+        assert!(at("plain_log::mask_panics();") < at("match embedded_mode()"));
     }
 
     #[test]
